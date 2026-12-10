@@ -2,9 +2,11 @@
 
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  Check,
+  ChevronDown,
   Eye,
   Inbox,
   Loader2,
@@ -64,6 +66,13 @@ const ICON_BTN =
 const ICON_BTN_PRIMARY = `${ICON_BTN} hover:text-primary`;
 const ICON_BTN_DANGER = `${ICON_BTN} hover:bg-red-50 hover:text-red-500`;
 
+const STATUS_OPTIONS = [
+  { value: '', label: '全部状态' },
+  { value: 'PUBLISHED', label: '已发布' },
+  { value: 'DRAFT', label: '草稿' },
+  { value: 'SCHEDULED', label: '定时发布' },
+];
+
 export default function PostsPage() {
   const [input, setInput] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -79,6 +88,10 @@ export default function PostsPage() {
   const [fields, setFields] = useState<{ key: string; label: string; width?: number }[]>([]);
   const [error, setError] = useState('');
 
+  // 状态筛选下拉
+  const [statusOpen, setStatusOpen] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
+
   // 搜索防抖
   useEffect(() => {
     const t = setTimeout(() => {
@@ -87,6 +100,23 @@ export default function PostsPage() {
     }, 400);
     return () => clearTimeout(t);
   }, [input]);
+
+  // 点击外部或 Esc 关闭状态下拉
+  useEffect(() => {
+    if (!statusOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!statusRef.current?.contains(event.target as Node)) setStatusOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setStatusOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [statusOpen]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -171,18 +201,8 @@ export default function PostsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="anim-fade-in-up flex flex-wrap items-center justify-end gap-3">
-        <Link
-          href="/console/posts/new"
-          className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
-        >
-          <Plus className="h-4 w-4" />
-          新建文章
-        </Link>
-      </div>
-
       {/* 筛选栏 */}
-      <div className="anim-fade-in-up flex flex-col gap-3 sm:flex-row sm:items-center" style={{ animationDelay: '0.05s' }}>
+      <div className="anim-fade-in-up relative z-20 flex flex-col gap-3 sm:flex-row sm:items-center" style={{ animationDelay: '0.05s' }}>
         <div className="relative flex-1 sm:max-w-xs">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
           <input
@@ -192,18 +212,54 @@ export default function PostsPage() {
             className="w-full rounded border border-line bg-bg py-2 pl-9 pr-3 text-sm outline-none transition-all duration-200 placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
-        <select
-          value={status}
-          onChange={(e) => {
-            setStatus(e.target.value);
-            setPage(1);
-          }}
-          className="rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary"
-        >
-          <option value="">全部状态</option>
-          <option value="PUBLISHED">已发布</option>
-          <option value="DRAFT">草稿</option>
-        </select>
+        <div ref={statusRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setStatusOpen((open) => !open)}
+            aria-haspopup="listbox"
+            aria-expanded={statusOpen}
+            aria-label="按状态筛选"
+            className="flex h-[38px] min-w-[118px] cursor-pointer items-center justify-between gap-2 rounded border border-line bg-bg pl-3 pr-2.5 text-sm outline-none transition-all duration-200 hover:border-primary/50 hover:bg-bg-secondary/40 focus:border-primary focus:ring-2 focus:ring-blue-500/20 active:scale-[0.99]"
+          >
+            <span>{STATUS_OPTIONS.find((option) => option.value === status)?.label ?? '全部状态'}</span>
+            <ChevronDown
+              className={`h-4 w-4 text-fg-muted transition-transform duration-300 ${statusOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {statusOpen && (
+            <div
+              role="listbox"
+              aria-label="按状态筛选"
+              className="anim-dropdown absolute left-0 z-50 mt-2 w-40 overflow-hidden rounded-xl border border-line bg-bg p-1.5 shadow-[0_12px_30px_rgba(15,23,42,0.12)]"
+            >
+              {STATUS_OPTIONS.map((option, index) => {
+                const active = option.value === status;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => {
+                      setStatus(option.value);
+                      setPage(1);
+                      setStatusOpen(false);
+                    }}
+                    style={{ animationDelay: `${index * 25}ms` }}
+                    className={`anim-dropdown-item flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ${
+                      active
+                        ? 'bg-primary/10 font-medium text-primary'
+                        : 'text-fg hover:bg-bg-secondary'
+                    }`}
+                  >
+                    {option.label}
+                    {active && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {error && (

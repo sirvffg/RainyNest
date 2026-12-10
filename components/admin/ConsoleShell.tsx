@@ -7,12 +7,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
+import ContentTabs from '@/components/admin/ContentTabs';
 import {
   BarChart3,
   ChevronDown,
   CloudRain,
   DatabaseBackup,
-  ExternalLink,
   FileStack,
   FileText,
   FolderOpen,
@@ -26,6 +26,7 @@ import {
   MessageSquare,
   Paperclip,
   Palette,
+  Plus,
   Puzzle,
   RefreshCw,
   Search,
@@ -66,8 +67,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: '内容',
     items: [
       { href: '/console/posts', title: '文章', icon: FileText },
-      { href: '/console/categories', title: '分类', icon: FolderOpen },
-      { href: '/console/tags', title: '标签', icon: Tags },
       { href: '/console/comments', title: '评论', icon: MessageSquare },
       { href: '/console/pages', title: '页面', icon: FileStack },
       { href: '/console/moments', title: '说说', icon: Sparkles },
@@ -110,12 +109,25 @@ const ROLE_LABELS: Record<string, string> = {
   reader: '读者',
 };
 
+const POST_LIST_ROUTES = new Set(['/console/posts', '/console/posts/article']);
+
+const CONTENT_TITLES: { prefix: string; title: string; icon: LucideIcon }[] = [
+  { prefix: '/console/posts/article', title: '文章', icon: FileText },
+  { prefix: '/console/posts/categories', title: '分类', icon: FolderOpen },
+  { prefix: '/console/posts/tags', title: '标签', icon: Tags },
+  { prefix: '/console/categories', title: '分类', icon: FolderOpen },
+  { prefix: '/console/tags', title: '标签', icon: Tags },
+];
+
 function isActive(pathname: string, href: string): boolean {
   if (href === '/console') return pathname === '/console';
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
 function resolveTitle(pathname: string, pluginNav: PluginNavItem[]): { title: string; icon: LucideIcon } {
+  for (const item of CONTENT_TITLES) {
+    if (isActive(pathname, item.prefix)) return { title: item.title, icon: item.icon };
+  }
   let title = '控制台';
   let icon: LucideIcon = LayoutDashboard;
   let bestLen = 0;
@@ -137,6 +149,16 @@ function resolveTitle(pathname: string, pluginNav: PluginNavItem[]): { title: st
   }
   return { title, icon };
 }
+
+// 内容管理页显示统一的「文章 / 分类 / 标签」切换
+const CONTENT_TAB_ROUTES = new Set([
+  '/console/posts',
+  '/console/posts/article',
+  '/console/categories',
+  '/console/posts/categories',
+  '/console/tags',
+  '/console/posts/tags',
+]);
 
 export default function ConsoleShell({
   user,
@@ -316,13 +338,20 @@ export default function ConsoleShell({
 
         {/* Logo */}
         <div className="anim-fade-in-down relative flex h-16 shrink-0 items-center gap-2.5 px-6">
-          <span className="nav-logo-badge flex h-9 w-9 items-center justify-center rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6)]">
-            <CloudRain className="h-6 w-6 text-primary drop-shadow-[0_1px_3px_color-mix(in_srgb,var(--color-primary)_38%,transparent)]" strokeWidth={1.8} />
-          </span>
-          <div>
-            <div className="text-base font-bold leading-tight">RainyNest</div>
-            <div className="text-[10px] leading-tight text-fg-muted">博客控制台</div>
-          </div>
+          <Link
+            href="/"
+            target="_blank"
+            title="访问前台"
+            className="flex items-center gap-2.5 rounded-xl pr-2 transition-all duration-200 hover:opacity-80 active:scale-[0.98]"
+          >
+            <span className="nav-logo-badge flex h-9 w-9 items-center justify-center rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6)]">
+              <CloudRain className="h-6 w-6 text-primary drop-shadow-[0_1px_3px_color-mix(in_srgb,var(--color-primary)_38%,transparent)]" strokeWidth={1.8} />
+            </span>
+            <div>
+              <div className="text-base font-bold leading-tight">RainyNest</div>
+              <div className="text-[10px] leading-tight text-fg-muted">博客控制台</div>
+            </div>
+          </Link>
           {/* 移动端关闭按钮 */}
           <button
             onClick={() => setDrawerOpen(false)}
@@ -474,20 +503,26 @@ export default function ConsoleShell({
               <span className="truncate leading-none">{pageTitle.title}</span>
             </span>
           </h1>
-
-          {/* 访问前台 */}
-          <Link
-            href="/"
-            target="_blank"
-            title="访问前台"
-            className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded transition-all duration-200 text-fg-muted hover:bg-bg-secondary hover:text-primary active:scale-90"
-          >
-            <ExternalLink className="h-4 w-4" />
-          </Link>
         </header>
 
         <main className="px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-6xl">{children}</div>
+          <div className="mx-auto max-w-6xl">
+            {CONTENT_TAB_ROUTES.has(pathname) && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <ContentTabs />
+                {POST_LIST_ROUTES.has(pathname) && (
+                  <Link
+                    href="/console/posts/new"
+                    className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="h-4 w-4" />
+                    新建文章
+                  </Link>
+                )}
+              </div>
+            )}
+            {children}
+          </div>
         </main>
       </div>
     </div>

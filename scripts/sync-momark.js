@@ -22,9 +22,26 @@ function copyDir(src, dest) {
   }
 }
 
+// 额外同步 mermaid ESM 产物（Momark 内核默认走 CDN，这里改为本地加载）
+const MERMAID_SRC = path.join(ROOT, 'node_modules', 'mermaid', 'dist');
+const MERMAID_DEST = path.join(DEST, 'mermaid');
+
+function syncMermaid() {
+  const entry = path.join(MERMAID_SRC, 'mermaid.esm.min.mjs');
+  if (!fs.existsSync(entry)) {
+    console.warn('[sync-momark] 未找到 mermaid dist，跳过本地化');
+    return;
+  }
+  fs.mkdirSync(MERMAID_DEST, { recursive: true });
+  fs.copyFileSync(entry, path.join(MERMAID_DEST, 'mermaid.esm.min.mjs'));
+  const chunks = path.join(MERMAID_SRC, 'chunks', 'mermaid.esm.min');
+  if (fs.existsSync(chunks)) copyDir(chunks, path.join(MERMAID_DEST, 'chunks', 'mermaid.esm.min'));
+}
+
 try {
   fs.rmSync(DEST, { recursive: true, force: true });
   copyDir(SRC, DEST);
+  syncMermaid();
   console.log('[sync-momark] ✓ 已同步 Momark 资源到 public/momark');
 } catch (err) {
   console.error('[sync-momark] 同步失败:', err.message);

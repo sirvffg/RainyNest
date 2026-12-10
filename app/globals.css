@@ -446,6 +446,50 @@ body {
   }
 }
 
+/* 紧凑尺寸：内容管理页的 文章 / 分类 / 标签 切换 */
+.glass-tabs--sm {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 16px;
+}
+.glass-tabs--sm .glass-tabs-indicator {
+  left: 4px;
+  top: 4px;
+  height: calc(100% - 8px);
+  border-radius: 12px;
+}
+.glass-tabs--sm .glass-tabs-item {
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+@media (max-width: 480px) {
+  .glass-tabs--sm .glass-tabs-item {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+}
+
+/* 下拉菜单：出现动画 + 选项逐条浮现 */
+@keyframes dropdown-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.anim-dropdown {
+  transform-origin: top left;
+  animation: dropdown-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+@keyframes dropdown-item-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.anim-dropdown-item {
+  animation: dropdown-item-in 0.24s ease both;
+}
+
 /* ═══════════════ 液态玻璃按钮 ═══════════════ */
 .liquid-btn {
   --mx: 50%;
