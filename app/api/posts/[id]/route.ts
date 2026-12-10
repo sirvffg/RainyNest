@@ -28,7 +28,8 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   if (!session && post.status !== 'PUBLISHED') {
     return NextResponse.json({ error: '文章不存在' }, { status: 404 });
   }
-  return NextResponse.json(post);
+  // 关联表结构 [{ postId, tagId, tag }] 扁平化为标签对象数组，调用方按 { name } 使用
+  return NextResponse.json({ ...post, tags: post.tags?.map((t) => t.tag) ?? [] });
 }
 
 // 更新（保存草稿时标题与正文可为空，发布时标题必填）

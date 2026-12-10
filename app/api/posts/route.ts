@@ -56,6 +56,7 @@ async function listPosts(opts: {
         category: true,
         tags: { include: { tag: true } },
         author: { select: { id: true, username: true, displayName: true, avatar: true } },
+        _count: { select: { comments: true } },
       },
       orderBy: [{ isTop: 'desc' }, { createdAt: 'desc' }],
       skip: (opts.page - 1) * opts.size,
@@ -66,7 +67,12 @@ async function listPosts(opts: {
   // 插件扩展点：postListItemOperation（行操作按钮，降级为链接型 href 模板）
   let operations: unknown[] = [];
   let fields: { key: string; label: string; width?: number; sortable?: boolean }[] = [];
-  let rows: unknown[] = list;
+  // 关联表结构 [{ postId, tagId, tag }] 扁平化为标签对象数组，前端按 { name } 使用
+  const flatten = (post: (typeof list)[number]) => ({
+    ...post,
+    tags: post.tags?.map((t) => t.tag) ?? [],
+  });
+  let rows: unknown[] = list.map(flatten);
   try {
     const { collectPostOperations, collectListFields, renderListFieldValues } = await import('@/lib/plugin/ui');
     operations = await collectPostOperations(opts.permissions);
@@ -74,14 +80,13 @@ async function listPosts(opts: {
     fields = defs.map(({ key, label, width, sortable }) => ({ key, label, width, sortable }));
     if (defs.length > 0) {
       rows = await Promise.all(
-        list.map(async (post) => ({
-          ...post,
-          // 插件列表字段的渲染结果（扁平化标签结构，便于插件读取）
-          _fields: await renderListFieldValues(defs, {
-            ...post,
-            tags: post.tags?.map((t) => t.tag) ?? [],
-          }),
-        }))
+        list.map(async (post) => {
+          const flat = flatten(post);
+          return {
+            ...flat,
+            _fields: await renderListFieldValues(defs, flat),
+          };
+        })
       );
     }
   } catch { /* 插件系统未就绪 */ }
@@ -212,7 +217,10 @@ export async function POST(req: NextRequest) {
       await fireExtensionPoint('afterSavePost', post as unknown as Record<string, unknown>);
     } catch { /* ignore */ }
     revalidatePath('/', 'layout');
-    return NextResponse.json(post, { status: 201 });
+    return NextResponse.json(
+      { ...post, tags: post.tags?.map((t) => t.tag) ?? [] },
+      { status: 201 }
+    );
   } catch (err) {
     const e = err as { code?: string };
     if (e.code === 'P2002') {

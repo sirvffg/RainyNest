@@ -501,7 +501,10 @@ export default function ConsoleShell({
           >
             <Menu className="h-5 w-5" />
           </button>
-          <h1 key={pageTitle.title} className="anim-fade-in-down min-w-0 text-xl font-bold">
+          <h1
+            key={pageTitle.title}
+            className={`anim-fade-in-down min-w-0 text-xl font-bold ${immersiveEditor ? 'hidden sm:block' : ''}`}
+          >
             <span className="flex -translate-y-px items-center gap-2">
               <pageTitle.icon className="h-5 w-5 shrink-0" />
               <span className="truncate leading-none">{pageTitle.title}</span>
@@ -515,12 +518,12 @@ export default function ConsoleShell({
           className={
             immersiveEditor
               ? 'h-[calc(100dvh-3.5rem)] overflow-hidden'
-              : 'px-4 py-6 sm:px-6 lg:px-8'
+              : 'px-4 py-5 sm:px-6 lg:px-8'
           }
         >
-          <div className={immersiveEditor ? 'h-full' : 'mx-auto max-w-6xl'}>
+          <div className={immersiveEditor ? 'h-full' : 'w-full'}>
             {CONTENT_TAB_ROUTES.has(pathname) && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <ContentTabs />
                 {POST_LIST_ROUTES.has(pathname) && (
                   <Link

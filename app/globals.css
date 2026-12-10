@@ -50,6 +50,15 @@ body {
   background: var(--color-fg-muted);
 }
 
+/* 隐藏滚动条（仍可滚动） */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* ═══════════════ 通用动画 ═══════════════ */
 @keyframes fade-in {
   from { opacity: 0; }

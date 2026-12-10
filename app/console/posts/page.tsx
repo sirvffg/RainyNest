@@ -7,7 +7,6 @@ import Link from 'next/link';
 import {
   Check,
   ChevronDown,
-  Eye,
   Inbox,
   Loader2,
   Pencil,
@@ -18,7 +17,6 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { api, formatDate } from '@/components/admin/utils';
 
@@ -30,10 +28,12 @@ interface PostItem {
   hasPendingChanges?: boolean;
   isTop: boolean;
   views: number;
+  coverImage?: string | null;
   createdAt: string;
   publishedAt: string | null;
   category: { name: string; slug: string } | null;
   tags: { name: string }[];
+  _count?: { comments: number };
   /** 插件 postListItemField 渲染结果 */
   _fields?: Record<string, string>;
 }
@@ -73,6 +73,27 @@ const STATUS_OPTIONS = [
   { value: 'DRAFT', label: '草稿' },
   { value: 'SCHEDULED', label: '定时发布' },
 ];
+
+// 状态颜色图例：与标题前圆点一致
+const STATUS_DOT: Record<string, string> = {
+  DRAFT: 'bg-slate-400',
+  PUBLISHED: 'bg-blue-500',
+  SCHEDULED: 'bg-amber-500',
+};
+const STATUS_TEXT: Record<string, string> = {
+  DRAFT: '草稿',
+  PUBLISHED: '已发布',
+  SCHEDULED: '定时发布',
+};
+
+function statusDotClass(status: string) {
+  return STATUS_DOT[status] ?? 'bg-slate-300';
+}
+
+function statusTitle(status: string, hasPendingChanges?: boolean) {
+  if (status === 'PUBLISHED' && hasPendingChanges) return '已发布，发布后又有新的保存';
+  return STATUS_TEXT[status] ?? status;
+}
 
 export default function PostsPage() {
   const [input, setInput] = useState('');
@@ -201,7 +222,7 @@ export default function PostsPage() {
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
-    <div className="space-y-5">
+    <div className="flex min-h-[calc(100dvh-10.5rem)] flex-col gap-3 md:h-[calc(100dvh-10.5rem)]">
       {/* 筛选栏 */}
       <div className="anim-fade-in-up relative z-20 flex flex-col gap-3 sm:flex-row sm:items-center" style={{ animationDelay: '0.05s' }}>
         <div className="relative flex-1 sm:max-w-xs">
@@ -213,6 +234,7 @@ export default function PostsPage() {
             className="w-full rounded border border-line bg-bg py-2 pl-9 pr-3 text-sm outline-none transition-all duration-200 placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
+        <div className="flex flex-1 items-center justify-between gap-3">
         <div ref={statusRef} className="relative shrink-0">
           <button
             type="button"
@@ -261,6 +283,20 @@ export default function PostsPage() {
             </div>
           )}
         </div>
+        {/* 状态颜色图例 */}
+        <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1 sm:gap-x-2">
+          {(['DRAFT', 'PUBLISHED', 'SCHEDULED'] as const).map((key, index) => (
+            <span
+              key={key}
+              style={{ animationDelay: `${0.12 + index * 0.06}s` }}
+              className="anim-fade-in inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-line/70 bg-bg-secondary px-1.5 py-0.5 text-[11px] leading-4 text-fg-muted transition-all duration-200 hover:border-line hover:text-fg"
+            >
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[key]}`} />
+              {STATUS_TEXT[key]}
+            </span>
+          ))}
+        </div>
+        </div>
       </div>
 
       {error && (
@@ -291,16 +327,13 @@ export default function PostsPage() {
         <>
           {/* 桌面端表格 */}
           <div
-            className="anim-fade-in-up hidden overflow-hidden rounded-lg border border-line bg-bg md:block"
+            className="anim-fade-in-up hidden overflow-y-auto rounded-lg border border-line bg-bg md:block md:min-h-0 md:flex-1"
             style={{ animationDelay: '0.1s' }}
           >
             <table className="w-full text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-bg-secondary shadow-[0_1px_0_var(--color-border)]">
                 <tr className="border-b border-line bg-bg-secondary text-left text-xs text-fg-muted">
                   <th className="px-4 py-3 font-medium">标题</th>
-                  <th className="px-4 py-3 font-medium">分类 / 标签</th>
-                  <th className="px-4 py-3 font-medium">状态</th>
-                  <th className="px-4 py-3 font-medium">浏览</th>
                   <th className="px-4 py-3 font-medium">发布时间</th>
                   {fields.map((f) => (
                     <th key={f.key} className="px-4 py-3 font-medium" style={f.width ? { width: f.width } : undefined}>
@@ -313,45 +346,41 @@ export default function PostsPage() {
               <tbody className="stagger divide-y divide-line">
                 {list.map((post) => (
                   <tr key={post.id} className="transition-colors duration-200 hover:bg-bg-secondary/70">
-                    <td className="max-w-[280px] px-4 py-3">
-                      <Link
-                        href={`/console/posts/${post.id}/edit`}
-                        className="flex items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
-                      >
-                        {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                        <span className={`truncate ${post.status !== 'PUBLISHED' ? 'text-red-500' : ''}`}>{post.title || '未命名文章'}</span>
-                      </Link>
-                      <div className="mt-0.5 truncate font-mono text-xs text-fg-muted">/{post.slug}</div>
-                    </td>
                     <td className="px-4 py-3">
-                      <div className="text-xs">
-                        {post.category ? (
-                          post.category.name
-                        ) : (
-                          <span className="text-fg-muted">未分类</span>
+                      <div className="flex max-w-[360px] items-center gap-3">
+                        {post.coverImage && (
+                          <img
+                            src={post.coverImage}
+                            alt=""
+                            loading="lazy"
+                            className="h-11 w-16 shrink-0 rounded-md border border-line object-cover transition-transform duration-300 hover:scale-105"
+                          />
                         )}
-                      </div>
-                      {post.tags.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {post.tags.slice(0, 3).map((t, ti) => (
+                        <div className="min-w-0">
+                          <Link
+                            href={`/console/posts/${post.id}/edit`}
+                            className="flex items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
+                          >
+                            {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
                             <span
-                              key={`${typeof t === 'string' ? t : t?.name}-${ti}`}
-                              className="rounded border border-line bg-bg-secondary px-1.5 py-0.5 text-[11px] text-fg-muted"
-                            >
-                              {typeof t === 'string' ? t : t?.name}
+                              title={statusTitle(post.status, post.hasPendingChanges)}
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(post.status)}`}
+                            />
+                            <span className="group relative flex min-w-0 items-center">
+                              <span className="truncate">{post.title || '未命名文章'}</span>
+                              <span className="pointer-events-none absolute left-full top-1/2 z-30 ml-2 -translate-x-1 -translate-y-1/2 whitespace-nowrap rounded-md bg-fg px-2 py-1 font-mono text-[11px] font-normal text-bg opacity-0 shadow-[0_6px_20px_rgba(15,23,42,0.18)] transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100">
+                                /{post.slug}
+                              </span>
                             </span>
-                          ))}
+                          </Link>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+                            <span>分类：{post.category?.name ?? '未分类'}</span>
+                            <span>访问量 {post.views.toLocaleString('zh-CN')}</span>
+                            <span>评论 {post._count?.comments ?? 0}</span>
+                            {post.isTop && <span>已置顶</span>}
+                          </div>
                         </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusBadge status={post.status} hasPendingChanges={post.hasPendingChanges} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="inline-flex items-center gap-1 text-fg-muted">
-                        <Eye className="h-3.5 w-3.5" />
-                        {post.views.toLocaleString('zh-CN')}
-                      </span>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-fg-muted">
                       {post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}
@@ -415,27 +444,20 @@ export default function PostsPage() {
                     className="flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
                   >
                     {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                    <span className={`truncate ${post.status !== 'PUBLISHED' ? 'text-red-500' : ''}`}>{post.title || '未命名文章'}</span>
+                    <span
+                      title={statusTitle(post.status, post.hasPendingChanges)}
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(post.status)}`}
+                    />
+                    <span className="truncate">{post.title || '未命名文章'}</span>
                   </Link>
-                  <StatusBadge status={post.status} hasPendingChanges={post.hasPendingChanges} />
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
-                  <span>{post.category?.name ?? '未分类'}</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Eye className="h-3 w-3" />
-                    {post.views.toLocaleString('zh-CN')}
-                  </span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+                  <span>分类：{post.category?.name ?? '未分类'}</span>
+                  <span>访问量 {post.views.toLocaleString('zh-CN')}</span>
+                  <span>评论 {post._count?.comments ?? 0}</span>
                   <span>{post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}</span>
+                  {post.isTop && <span>已置顶</span>}
                 </div>
-                {post.tags.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {post.tags.map((t, ti) => (
-                      <span key={`${typeof t === 'string' ? t : t?.name}-${ti}`} className="rounded border border-line bg-bg-secondary px-1.5 py-0.5 text-[11px]">
-                        {typeof t === 'string' ? t : t?.name}
-                      </span>
-                    ))}
-                  </div>
-                )}
                 {fields.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-fg-muted">
                     {fields.map((f) => (
@@ -488,7 +510,7 @@ export default function PostsPage() {
           </div>
 
           {/* 分页 */}
-          <div className="anim-fade-in flex items-center justify-between text-sm text-fg-muted">
+          <div className="anim-fade-in mt-auto flex items-center justify-between text-sm text-fg-muted md:-mb-5">
             <span>
               第 {page} / {maxPage} 页
             </span>
