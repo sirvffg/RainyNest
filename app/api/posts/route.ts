@@ -89,12 +89,12 @@ async function listPosts(opts: {
   return NextResponse.json({ list: rows, total, operations, fields });
 }
 
-// 创建文章
+// 创建文章（保存草稿时标题与正文可为空，发布时标题必填）
 const postSchema = z.object({
-  title: z.string().min(1, '标题不能为空').max(200),
+  title: z.string().max(200).optional(),
   slug: z.string().min(1, 'Slug 不能为空').max(200),
   summary: z.string().max(1000).optional().nullable(),
-  content: z.string().min(1, '内容不能为空'),
+  content: z.string().optional(),
   coverImage: z.string().optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'SCHEDULED']).optional(),
   isTop: z.boolean().optional(),
@@ -150,29 +150,35 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
   const input = parsed.data;
+  const title = (input.title ?? '').trim();
+  const content = input.content ?? '';
+  const status = input.status ?? 'DRAFT';
+  if (status === 'PUBLISHED' && !title) {
+    return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });
+  }
 
   // 构造 data，先跑插件扩展点（插件可写 meta.patch 覆盖字段）
   let html: string | null = null;
   try {
-    html = await renderMarkdown(input.content);
+    html = await renderMarkdown(content);
   } catch {
     html = null;
   }
 
   const data: Record<string, unknown> = {
     authorId: session.user.id,
-    title: input.title,
+    title,
     slug: input.slug,
     summary: input.summary ?? null,
-    content: input.content,
+    content,
     html,
     coverImage: input.coverImage ?? null,
-    status: input.status ?? 'DRAFT',
+    status,
     isTop: input.isTop ?? false,
     allowComment: input.allowComment ?? true,
     categoryId: input.categoryId ?? null,
-    words: input.content.length,
-    publishedAt: (input.status ?? 'DRAFT') === 'PUBLISHED' ? new Date() : null,
+    words: content.length,
+    publishedAt: status === 'PUBLISHED' ? new Date() : null,
   };
 
   const meta = { patch: {} as Record<string, unknown> };
@@ -186,7 +192,7 @@ export async function POST(req: NextRequest) {
   // 摘要生成扩展点：未填摘要时让插件生成（首个生效，兜底截取纯文本前 160 字）
   if (!data.summary) {
     try {
-      const excerpt = await firstWins('excerptGenerator', input.content, 160);
+      const excerpt = await firstWins('excerptGenerator', content, 160);
       if (typeof excerpt === 'string' && excerpt.trim()) data.summary = excerpt.trim();
     } catch { /* 插件系统未就绪 */ }
   }

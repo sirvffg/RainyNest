@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowRightLeft, Inbox, Loader2, Pencil, Plus, Save, Tags as TagsIcon, Trash2 } from 'lucide-react';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import Modal from '@/components/admin/Modal';
+import ToastProvider, { useToast } from '@/components/admin/Toast';
 import { api, pickList, slugify } from '@/components/admin/utils';
 
 interface TagItem {
@@ -18,6 +19,15 @@ const INPUT_CLS =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-blue-500/20';
 
 export default function TagsPage() {
+  return (
+    <ToastProvider>
+      <TagsPageInner />
+    </ToastProvider>
+  );
+}
+
+function TagsPageInner() {
+  const toast = useToast();
   const [list, setList] = useState<TagItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
@@ -25,14 +35,12 @@ export default function TagsPage() {
   const [slugTouched, setSlugTouched] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const [confirmTarget, setConfirmTarget] = useState<TagItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   // 合并标签
   const [mergeSource, setMergeSource] = useState<TagItem | null>(null);
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [merging, setMerging] = useState(false);
-  const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -40,10 +48,10 @@ export default function TagsPage() {
       const data = await api<unknown>('/api/tags');
       setList(pickList<TagItem>(data));
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败');
+      toast(e instanceof Error ? e.message : '加载失败', 'error');
     }
     setLoading(false);
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     load();
@@ -58,7 +66,6 @@ export default function TagsPage() {
     setName('');
     setSlug('');
     setSlugTouched(false);
-    setError('');
   }
 
   function startEdit(t: TagItem) {
@@ -66,17 +73,15 @@ export default function TagsPage() {
     setName(t.name);
     setSlug(t.slug);
     setSlugTouched(true);
-    setError('');
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
-      setError('请输入标签名称');
+      toast('请输入标签名称', 'error');
       return;
     }
     setSaving(true);
-    setError('');
     const body = { name: name.trim(), slug: slug.trim() || slugify(name) };
     try {
       if (editingId) {
@@ -84,10 +89,11 @@ export default function TagsPage() {
       } else {
         await api('/api/tags', { method: 'POST', body: JSON.stringify(body) });
       }
+      toast(editingId ? '标签已更新' : '标签已创建');
       resetForm();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败 请重试');
+      toast(err instanceof Error ? err.message : '保存失败 请重试', 'error');
     }
     setSaving(false);
   }
@@ -95,14 +101,14 @@ export default function TagsPage() {
   async function handleDelete() {
     if (!confirmTarget) return;
     setDeleting(true);
-    setError('');
     try {
       await api(`/api/tags/${confirmTarget.id}`, { method: 'DELETE' });
+      toast('标签已删除');
       setConfirmTarget(null);
       if (editingId === confirmTarget.id) resetForm();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '删除失败');
+      toast(e instanceof Error ? e.message : '删除失败', 'error');
     }
     setDeleting(false);
   }
@@ -110,36 +116,29 @@ export default function TagsPage() {
   function openMerge(tag: TagItem) {
     setMergeSource(tag);
     setMergeTargetId('');
-    setError('');
   }
 
   async function handleMerge() {
     if (!mergeSource || !mergeTargetId || merging) return;
     setMerging(true);
-    setError('');
     try {
       const result = await api<{ moved?: number; target?: string }>('/api/tags/merge', {
         method: 'POST',
         body: JSON.stringify({ sourceId: mergeSource.id, targetId: mergeTargetId }),
       });
-      setNotice(`已合并「${mergeSource.name}」到「${result.target ?? ''}」，迁移 ${result.moved ?? 0} 篇文章关联`);
+      toast(`已合并「${mergeSource.name}」到「${result.target ?? ''}」，迁移 ${result.moved ?? 0} 篇文章关联`);
       if (editingId === mergeSource.id) resetForm();
       setMergeSource(null);
       setMergeTargetId('');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '合并失败');
+      toast(e instanceof Error ? e.message : '合并失败', 'error');
     }
     setMerging(false);
   }
 
   return (
     <div className="space-y-5">
-      {notice && (
-        <div className="anim-fade-in rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-700">
-          {notice}
-        </div>
-      )}
       <div className="grid gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
         {/* 表单 */}
         <form
@@ -151,10 +150,6 @@ export default function TagsPage() {
             <TagsIcon className="h-4 w-4 text-primary" />
             {editingId ? '编辑标签' : '新建标签'}
           </h2>
-
-          {error && (
-            <div className="anim-fade-in rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{error}</div>
-          )}
 
           <div>
             <label className="mb-1.5 block text-xs font-medium text-fg-muted">名称</label>

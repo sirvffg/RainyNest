@@ -3,7 +3,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { Warning, CircleNotch } from '@phosphor-icons/react';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -35,7 +35,7 @@ export default function ConfirmDialog({
 
   useEffect(() => {
     if (phase !== 'out') return;
-    const t = setTimeout(() => setPhase('closed'), 220);
+    const t = setTimeout(() => setPhase('closed'), 200);
     return () => clearTimeout(t);
   }, [phase]);
 
@@ -53,38 +53,43 @@ export default function ConfirmDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className={`absolute inset-0 bg-black/50 backdrop-blur-sm ${phase === 'out' ? 'anim-fade-out' : 'anim-fade-in'}`}
+        className={`absolute inset-0 bg-black/30 backdrop-blur-md ${phase === 'out' ? 'anim-fade-out [animation-duration:180ms]' : 'anim-fade-in [animation-duration:250ms]'}`}
         onClick={onCancel}
         aria-hidden="true"
       />
       <div
         role="dialog"
         aria-modal="true"
-        className={`relative w-full max-w-sm rounded-lg border border-line bg-bg p-6 shadow-xl ${phase === 'out' ? 'anim-fade-out' : 'anim-scale-in'}`}
+        className={`relative w-full max-w-[320px] overflow-hidden rounded-2xl border border-line/70 bg-bg/85 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.45)] backdrop-blur-2xl ${phase === 'out' ? 'anim-dialog-out' : 'anim-dialog-in'}`}
       >
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-500">
-            <AlertTriangle className="h-5 w-5" />
+        {/* 内容区：macOS 居中排版 */}
+        <div className="flex flex-col items-center px-6 pb-5 pt-6 text-center">
+          <span
+            className={`flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-red-500 ${phase === 'out' ? '' : 'anim-dialog-in [animation-delay:60ms] [animation-duration:300ms]'}`}
+          >
+            <Warning className="h-6 w-6" weight="fill" />
           </span>
-          <div className="min-w-0">
-            <h3 className="text-base font-semibold">{title}</h3>
-            <p className="mt-1 break-words text-sm text-fg-muted">{message}</p>
-          </div>
+          <h3 className="mt-4 text-[15px] font-semibold tracking-tight">{title}</h3>
+          {message && (
+            <p className="mt-1.5 break-words text-[13px] leading-relaxed text-fg-muted">{message}</p>
+          )}
         </div>
-        <div className="mt-5 flex justify-end gap-2">
+
+        {/* 发丝分割线 + 双等宽按钮 */}
+        <div className="grid grid-cols-2 divide-x divide-line border-t border-line">
           <button
             onClick={onCancel}
             disabled={loading}
-            className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+            className="py-3 text-[13px] font-normal text-fg transition-colors duration-150 hover:bg-bg-secondary active:bg-bg-secondary/80 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {cancelText}
           </button>
           <button
             onClick={onConfirm}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded bg-red-500 px-4 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-red-600 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-1.5 py-3 text-[13px] font-semibold text-red-500 transition-colors duration-150 hover:bg-red-50 active:bg-red-50/80 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+            {loading && <CircleNotch className="h-4 w-4 animate-spin" weight="bold" />}
             {confirmText}
           </button>
         </div>

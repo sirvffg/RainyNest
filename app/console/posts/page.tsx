@@ -27,6 +27,7 @@ interface PostItem {
   title: string;
   slug: string;
   status: string;
+  hasPendingChanges?: boolean;
   isTop: boolean;
   views: number;
   createdAt: string;
@@ -318,7 +319,7 @@ export default function PostsPage() {
                         className="flex items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
                       >
                         {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                        <span className="truncate">{post.title}</span>
+                        <span className={`truncate ${post.status !== 'PUBLISHED' ? 'text-red-500' : ''}`}>{post.title || '未命名文章'}</span>
                       </Link>
                       <div className="mt-0.5 truncate font-mono text-xs text-fg-muted">/{post.slug}</div>
                     </td>
@@ -344,7 +345,7 @@ export default function PostsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={post.status} />
+                      <StatusBadge status={post.status} hasPendingChanges={post.hasPendingChanges} />
                     </td>
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1 text-fg-muted">
@@ -352,7 +353,9 @@ export default function PostsPage() {
                         {post.views.toLocaleString('zh-CN')}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-fg-muted">{formatDate(post.publishedAt ?? post.createdAt)}</td>
+                    <td className="px-4 py-3 text-xs text-fg-muted">
+                      {post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}
+                    </td>
                     {fields.map((f) => (
                       <td key={f.key} className="px-4 py-3 text-xs text-fg-muted">
                         {post._fields?.[f.key] || '-'}
@@ -412,9 +415,9 @@ export default function PostsPage() {
                     className="flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
                   >
                     {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                    <span className="truncate">{post.title}</span>
+                    <span className={`truncate ${post.status !== 'PUBLISHED' ? 'text-red-500' : ''}`}>{post.title || '未命名文章'}</span>
                   </Link>
-                  <StatusBadge status={post.status} />
+                  <StatusBadge status={post.status} hasPendingChanges={post.hasPendingChanges} />
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
                   <span>{post.category?.name ?? '未分类'}</span>
@@ -422,7 +425,7 @@ export default function PostsPage() {
                     <Eye className="h-3 w-3" />
                     {post.views.toLocaleString('zh-CN')}
                   </span>
-                  <span>{formatDate(post.publishedAt ?? post.createdAt)}</span>
+                  <span>{post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}</span>
                 </div>
                 {post.tags.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">

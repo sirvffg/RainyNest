@@ -20,7 +20,12 @@ export default async function EditPostPage({ params }: { params: Promise<{ id: s
     const h = await headers();
     const host = h.get('host') ?? 'localhost:3000';
     const proto = h.get('x-forwarded-proto') ?? 'http';
-    const res = await fetch(`${proto}://${host}/api/posts/${id}`, { cache: 'no-store' });
+    // 透传登录 Cookie：草稿只有登录态可见，否则接口返回 404 导致编辑页加载失败
+    const cookie = h.get('cookie') ?? '';
+    const res = await fetch(`${proto}://${host}/api/posts/${id}`, {
+      cache: 'no-store',
+      headers: cookie ? { cookie } : undefined,
+    });
     if (res.ok) {
       const data = await res.json();
       initial = {

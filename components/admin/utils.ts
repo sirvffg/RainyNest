@@ -1,9 +1,15 @@
 // components/admin/utils.ts — 后台公共工具（slug 生成 / 时间格式化 / API 调用）
 
-/** 生成 URL 别名：小写 空格转连字符 保留字母数字与中日韩字符 */
+import { pinyin } from 'pinyin-pro';
+
+/** 生成 URL 别名：中文转拼音 其余保留字母数字 空格转连字符 */
 export function slugify(text: string): string {
-  return text
-    .trim()
+  const raw = text.trim();
+  // 含中文时先转无音调拼音，如「技术分享」→ ji shu fen xiang
+  const source = /[\u4e00-\u9fff]/.test(raw)
+    ? pinyin(raw, { toneType: 'none', type: 'array' }).join(' ')
+    : raw;
+  return source
     .toLowerCase()
     .replace(/[\s_]+/g, '-')
     .replace(/[^a-z0-9\u00c0-\uffff-]+/g, '')

@@ -3,19 +3,21 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
-  Eye,
   Inbox,
   Loader2,
-  Pencil,
+  Save,
+  Settings2,
   Upload,
   X,
 } from 'lucide-react';
 import { api, pickList, slugify } from '@/components/admin/utils';
 import MomarkEditor from '@/components/admin/MomarkEditor';
+import ToastProvider, { useToast } from '@/components/admin/Toast';
 
 export interface PostEditorInitial {
   title: string;
@@ -67,17 +69,60 @@ function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean
   );
 }
 
-export default function PostEditor({
-  mode,
-  postId,
-  initial,
-}: {
+type PostEditorProps = {
   mode: 'create' | 'edit';
   postId?: string;
   initial?: PostEditorInitial | null;
-}) {
+};
+
+export default function PostEditor(props: PostEditorProps) {
+  return (
+    <ToastProvider>
+      <PostEditorInner {...props} />
+    </ToastProvider>
+  );
+}
+
+function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
+  const toast = useToast();
   const router = useRouter();
   const notFound = mode === 'edit' && !initial;
+
+  // 顶部操作按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
+
+  // 设置抽屉
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsClosing, setSettingsClosing] = useState(false);
+  const settingsTimer = useRef<number | null>(null);
+
+  function closeSettings() {
+    if (settingsClosing) return;
+    setSettingsClosing(true);
+    settingsTimer.current = window.setTimeout(() => {
+      setSettingsOpen(false);
+      setSettingsClosing(false);
+    }, 180);
+  }
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeSettings();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+
+  useEffect(
+    () => () => {
+      if (settingsTimer.current) window.clearTimeout(settingsTimer.current);
+    },
+    []
+  );
 
   const [title, setTitle] = useState(initial?.title ?? '');
   const [slug, setSlug] = useState(initial?.slug ?? '');
@@ -89,16 +134,40 @@ export default function PostEditor({
   const [allowComment, setAllowComment] = useState(initial?.allowComment ?? true);
   const [categoryId, setCategoryId] = useState(initial?.categoryId ?? '');
   const [tags, setTags] = useState<string[]>(initial?.tags ?? []);
+  const [availableTags, setAvailableTags] = useState<{ name: string; count: number }[]>([]);
   const [tagInput, setTagInput] = useState('');
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [slugTouched, setSlugTouched] = useState(mode === 'edit');
-  const [preview, setPreview] = useState(false);
-  const [previewHtml, setPreviewHtml] = useState('');
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  // 当前进行中的操作：保存与发布各自独立转圈，互不影响
+  const [pendingAction, setPendingAction] = useState<'save' | 'publish' | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // 上次保存后的内容快照（用于判断是否有修改）
+  const lastSavedRef = useRef<string | null>(null);
+
+  function buildSnapshot(overrideStatus?: string) {
+    return JSON.stringify([
+      title.trim(),
+      slug.trim(),
+      summary.trim(),
+      content,
+      coverImage.trim(),
+      overrideStatus ?? status,
+      isTop,
+      allowComment,
+      categoryId,
+      tags,
+    ]);
+  }
+
+  // 初始化稳定后（编辑器加载、slug 自动生成完成）记录初始快照
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (lastSavedRef.current === null) lastSavedRef.current = buildSnapshot();
+    }, 800);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [title, slug, summary, content, coverImage, status, isTop, allowComment, categoryId, tags]);
 
   // 未手动改过 slug 时根据标题自动生成
   useEffect(() => {
@@ -112,14 +181,45 @@ export default function PostEditor({
       .catch(() => {});
   }, []);
 
+  // 加载已有标签，按站点使用次数降序作为热门推荐
+  useEffect(() => {
+    api('/api/tags')
+      .then((d) => {
+        const list = pickList<{ name: string; _count?: { posts?: number } }>(d);
+        setAvailableTags(
+          list
+            .map((t) => ({ name: t.name, count: t._count?.posts ?? 0 }))
+            .filter((t) => t.name)
+            .sort((a, b) => b.count - a.count)
+        );
+      })
+      .catch(() => {});
+  }, []);
+
   function commitTags(raw: string) {
-    const parts = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    // 支持 # 分隔（如 #标签1#标签2），兼容逗号
+    const parts = raw.split(/[#,，]+/).map((s) => s.trim()).filter(Boolean);
     setTagInput('');
     if (parts.length) setTags((prev) => Array.from(new Set([...prev, ...parts])));
   }
 
+  // 输入以 # 结尾且前面有内容时立即转成标签并清空（如输入 #标签#）
+  function onTagInputChange(raw: string) {
+    setTagInput(raw);
+    if (!raw.endsWith('#')) return;
+    const parts = raw
+      .slice(0, -1)
+      .split(/[#,，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // 只输入了 # 或空内容时保留输入框，避免 # 一输入就消失
+    if (!parts.length) return;
+    setTagInput('');
+    setTags((prev) => Array.from(new Set([...prev, ...parts])));
+  }
+
   function onTagKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'Enter') {
       e.preventDefault();
       commitTags(tagInput);
     } else if (e.key === 'Backspace' && !tagInput) {
@@ -131,61 +231,45 @@ export default function PostEditor({
     const file = e.target.files?.[0];
     if (!file || uploading) return;
     setUploading(true);
-    setError('');
     try {
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/upload', { method: 'POST', body: fd });
       const data = await res.json();
       if (res.ok && data?.url) setCoverImage(data.url);
-      else setError(data?.message || '图片上传失败 请重试');
+      else toast(data?.message || '图片上传失败 请重试', 'error');
     } catch {
-      setError('图片上传失败 请重试');
+      toast('图片上传失败 请重试', 'error');
     }
     setUploading(false);
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  async function togglePreview() {
-    if (previewLoading) return;
-    if (preview) {
-      setPreview(false);
+  /** 保存：存草稿（不发布）；发布：保存并公开 */
+  async function handleSubmit(action: 'save' | 'publish') {
+    if (pendingAction) return;
+    const isPublish = action === 'publish';
+    if (isPublish && !title.trim()) {
+      toast('请输入文章标题', 'error');
       return;
     }
-    if (!content.trim()) {
-      setError('暂无正文内容可预览');
+    // 保存沿用当前发布状态；已发布文章保存后标记「已更新」，发布时清除
+    const nextStatus = isPublish ? 'PUBLISHED' : status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
+    // 内容没有变化时不执行保存（快照未就绪时放行）
+    if (action === 'save' && lastSavedRef.current !== null && lastSavedRef.current === buildSnapshot(nextStatus)) {
+      toast('内容没有变化 无需保存');
       return;
     }
-    setPreviewLoading(true);
-    setError('');
-    try {
-      const data = await api<{ html: string }>('/api/posts/preview', {
-        method: 'POST',
-        body: JSON.stringify({ content }),
-      });
-      setPreviewHtml(data.html ?? '');
-      setPreview(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '预览失败');
-    }
-    setPreviewLoading(false);
-  }
-
-  async function handleSave() {
-    if (saving) return;
-    if (!title.trim()) {
-      setError('请输入文章标题');
-      return;
-    }
-    setSaving(true);
-    setError('');
+    setPendingAction(action);
     const body = {
       title: title.trim(),
-      slug: slug.trim() || slugify(title),
+      slug: slug.trim() || slugify(title) || `untitled-${Date.now().toString(36)}`,
       summary: summary.trim(),
       content,
       coverImage: coverImage.trim(),
-      status,
+      status: nextStatus,
+      // 已发布文章执行保存（非发布）→ 标记已更新；发布 → 清除
+      markPending: !isPublish && nextStatus === 'PUBLISHED',
       isTop,
       allowComment,
       categoryId: categoryId || null,
@@ -193,14 +277,31 @@ export default function PostEditor({
     };
     try {
       if (mode === 'create') {
-        await api('/api/posts', { method: 'POST', body: JSON.stringify(body) });
+        const created = await api<{ id?: string }>('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        if (isPublish) {
+          toast('文章已发布');
+          router.push('/console/posts');
+        } else if (created?.id) {
+          toast('草稿已保存');
+          router.replace(`/console/posts/${created.id}/edit`);
+        } else {
+          toast('草稿已保存');
+          router.push('/console/posts');
+        }
       } else {
         await api(`/api/posts/${postId}`, { method: 'PUT', body: JSON.stringify(body) });
+        setStatus(nextStatus);
+        lastSavedRef.current = buildSnapshot(nextStatus);
+        toast(isPublish ? '文章已发布' : '草稿已保存');
+        if (isPublish) router.push('/console/posts');
       }
-      router.push('/console/posts');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败 请重试');
-      setSaving(false);
+      toast(err instanceof Error ? err.message : '保存失败 请重试', 'error');
+    } finally {
+      setPendingAction(null);
     }
   }
 
@@ -221,75 +322,83 @@ export default function PostEditor({
   }
 
   return (
-    <div className="space-y-5">
-      {/* 顶部操作栏 */}
-      <div className="anim-fade-in-down flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/console/posts"
-          className="inline-flex items-center gap-1.5 text-sm text-fg-muted transition-all duration-200 hover:text-primary active:scale-95"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回列表
-        </Link>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={togglePreview}
-            disabled={previewLoading}
-            className="inline-flex items-center gap-1.5 rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {previewLoading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : preview ? (
-              <Pencil className="h-4 w-4" />
-            ) : (
-              <Eye className="h-4 w-4" />
-            )}
-            {preview ? '继续编辑' : '预览'}
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5 disabled:cursor-not-allowed"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            保存{status === 'PUBLISHED' ? '并发布' : '草稿'}
-          </button>
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {headerSlot &&
+        createPortal(
+          <div className="flex items-center gap-2">
+            <Link
+              href="/console/posts/article"
+              className="inline-flex items-center gap-1.5 text-sm text-fg-muted transition-all duration-200 hover:text-primary active:scale-95"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">返回列表</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => handleSubmit('save')}
+              disabled={pendingAction !== null}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-line px-3 text-sm leading-none transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {pendingAction === 'save' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span className="hidden sm:inline">保存</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-line px-3 text-sm leading-none transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+            >
+              <Settings2 className="h-4 w-4" />
+              <span className="hidden sm:inline">设置</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSubmit('publish')}
+              disabled={pendingAction !== null}
+              className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5 disabled:cursor-not-allowed"
+            >
+              {pendingAction === 'publish' && <Loader2 className="h-4 w-4 animate-spin" />}
+              发布
+            </button>
+          </div>,
+          headerSlot
+        )}
+
+      <div className="anim-fade-in-up flex min-h-0 min-w-0 flex-1 flex-col" style={{ animationDelay: '0.1s' }}>
+        <MomarkEditor value={content} onChange={setContent} onSave={() => handleSubmit('save')} fill />
       </div>
 
-      {error && (
-        <div className="anim-fade-in rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-600">{error}</div>
-      )}
-
-      {/* 标题 */}
-      <input
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        placeholder="输入文章标题"
-        className="anim-fade-in-up w-full rounded-lg border border-line bg-bg px-4 py-3 text-xl font-bold outline-none transition-all duration-200 placeholder:font-normal placeholder:text-slate-400 focus:border-primary"
-        style={{ animationDelay: '0.05s' }}
-      />
-
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
-        {/* 正文 / 预览 */}
-        <div className="anim-fade-in-up min-w-0" style={{ animationDelay: '0.1s' }}>
-          {preview ? (
-            <div className="anim-fade-in rounded-lg border border-line bg-bg p-6">
-              <div
-                className="markdown-body momark-prose"
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="文章设置">
+          <div
+            className={`absolute inset-0 bg-black/30 ${settingsClosing ? 'anim-fade-out' : 'anim-fade-in'}`}
+            onClick={closeSettings}
+          />
+          <div
+            className={`absolute right-0 top-0 flex h-full w-[400px] max-w-[92vw] flex-col border-l border-line bg-bg shadow-2xl ${
+              settingsClosing ? 'anim-slide-out-right' : 'anim-slide-in-right'
+            }`}
+          >
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
+              <span className="text-sm font-semibold">文章设置</span>
+              <button
+                type="button"
+                onClick={closeSettings}
+                aria-label="关闭设置"
+                className="inline-flex h-8 w-8 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-          ) : (
-            <MomarkEditor value={content} onChange={setContent} onSave={handleSave} />
-          )}
-        </div>
-
-        {/* 侧栏设置 */}
-        <aside className="anim-fade-in-up space-y-4" style={{ animationDelay: '0.15s' }}>
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
           <section className="space-y-4 rounded-lg border border-line bg-bg p-4">
+            <Field label="标题">
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="输入文章标题"
+                className={`${INPUT_CLS} text-base font-semibold`}
+              />
+            </Field>
             <Field label="别名 slug">
               <input
                 value={slug}
@@ -312,36 +421,56 @@ export default function PostEditor({
               </select>
             </Field>
             <Field label="标签">
-              <div className="rounded border border-line bg-bg p-2 transition-colors duration-200 focus-within:border-primary">
-                {tags.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {tags.map((t) => (
-                      <span
-                        key={t}
-                        className="anim-scale-in inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-0.5 text-xs text-blue-600"
-                      >
-                        {t}
-                        <button
-                          type="button"
-                          onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
-                          aria-label={`移除标签 ${t}`}
-                          className="transition-transform duration-200 hover:scale-125 active:scale-90"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
+              {/* chip 与输入框内联流式排列 多人输入时自动换行 */}
+              <div className="flex flex-wrap items-center gap-1.5 rounded border border-line bg-bg p-2 transition-colors duration-200 focus-within:border-primary">
+                {tags.map((t) => (
+                  <span
+                    key={t}
+                    className="anim-scale-in inline-flex items-center gap-0.5 rounded bg-blue-50 py-0.5 pl-1.5 pr-1 text-xs text-blue-600"
+                  >
+                    {t}
+                    <button
+                      type="button"
+                      onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
+                      aria-label={`移除标签 ${t}`}
+                      className="transition-transform duration-200 hover:scale-125 active:scale-90"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
                 <input
                   value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
+                  onChange={(e) => onTagInputChange(e.target.value)}
                   onKeyDown={onTagKeyDown}
                   onBlur={() => commitTags(tagInput)}
-                  placeholder="输入后回车 逗号分隔多个"
-                  className="w-full bg-transparent text-sm outline-none placeholder:text-slate-400"
+                  placeholder={tags.length > 0 ? '' : '例如：#技术分享#项目案例'}
+                  className="min-w-[60px] flex-1 basis-0 bg-transparent text-sm outline-none placeholder:text-slate-400"
                 />
               </div>
+              <p className="mt-1.5 text-xs text-fg-muted">使用 # 符号分隔多个标签 例如：#标签1#标签2#标签3</p>
+              {availableTags.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-fg-muted">热门标签</span>
+                  {availableTags
+                    .filter((t) => !tags.includes(t.name))
+                    .slice(0, 10)
+                    .map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        title={`已用于 ${t.count} 篇文章`}
+                        onClick={() => {
+                          setTags((prev) => Array.from(new Set([...prev, t.name])));
+                          setTagInput('');
+                        }}
+                        className="rounded border border-line px-2 py-0.5 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                      >
+                        #{t.name}
+                      </button>
+                    ))}
+                </div>
+              )}
             </Field>
           </section>
 
@@ -395,26 +524,11 @@ export default function PostEditor({
               <span className="text-sm text-fg-muted">置顶文章</span>
               <Switch checked={isTop} onChange={setIsTop} />
             </div>
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-sm text-fg-muted">发布状态</span>
-              <div className="flex rounded border border-line p-0.5">
-                {(['DRAFT', 'PUBLISHED'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setStatus(s)}
-                    className={`rounded px-3 py-1 text-xs transition-all duration-200 active:scale-95 ${
-                      status === s ? 'bg-primary text-white' : 'text-fg-muted hover:text-fg'
-                    }`}
-                  >
-                    {s === 'DRAFT' ? '草稿' : '发布'}
-                  </button>
-                ))}
-              </div>
-            </div>
           </section>
-        </aside>
-      </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

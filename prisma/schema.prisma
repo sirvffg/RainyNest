@@ -189,6 +189,8 @@ model Post {
   status       String     @default("DRAFT") // DRAFT | PUBLISHED | SCHEDULED
   isTop        Boolean    @default(false)
   allowComment Boolean    @default(true)
+  // 发布后被再次保存（列表状态显示「已更新」，重新发布后清除）
+  hasPendingChanges Boolean @default(false)
 
   views        Int        @default(0)
   words        Int        @default(0)

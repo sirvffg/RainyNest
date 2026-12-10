@@ -53,13 +53,13 @@ export default function ToastProvider({ children }: { children: React.ReactNode 
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-4 z-[80] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+      <div className="pointer-events-none fixed right-4 top-16 z-[80] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
         {toasts.map((t) => {
           const Icon = ICONS[t.type];
           return (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border border-line bg-bg px-4 py-2.5 text-sm shadow-lg ${t.leaving ? 'anim-fade-out' : 'anim-fade-in-up'}`}
+              className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border border-line bg-bg px-4 py-2.5 text-sm shadow-lg ${t.leaving ? 'anim-fade-out' : 'anim-fade-in-down'}`}
             >
               <Icon className={`h-4 w-4 shrink-0 ${ICON_COLOR[t.type]}`} />
               <span>{t.message}</span>

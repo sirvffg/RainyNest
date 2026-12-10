@@ -5,6 +5,7 @@ import { Tag as TagIcon, ArrowLeft } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import PostCard, { type PostCardData } from '@/components/post/PostCard';
 import { resolveSystemTemplate, type TagTemplateProps } from '@/lib/theme/templates';
+import { decodeRouteSlug } from '@/lib/slug';
 
 export const revalidate = 300;
 
@@ -14,11 +15,12 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { name } = await params;
-  return { title: `标签「${name}」下的文章` };
+  return { title: `标签「${decodeRouteSlug(name)}」下的文章` };
 }
 
 export default async function TagPostsPage({ params }: Props) {
-  const { name } = await params;
+  const { name: rawName } = await params;
+  const name = decodeRouteSlug(rawName);
 
   let posts: PostCardData[] = [];
   let tag: { name: string; slug: string } | null = null;

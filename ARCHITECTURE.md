@@ -5689,7 +5689,7 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 
 **后台 UI 接入**
 
-`posts`（插件字段列）、`pages`（字段/操作）、`system/plugins`（字段/行操作/详情 Tab/安装 Tab）、`system/themes`（Tab/行操作/预览）、`tools/backup`（Tab/操作）、`attachments`（Tab/操作）、`comments`（操作/来源 `_subject`）、`system/users`（详情 Tab/登录设备）、`console` 首页（`dashboardQuickAction`）、`ConsoleShell` 导航（附件/角色）、`MomarkEditor`（`editorCreate` 按钮，支持内联 SVG 图标）
+`posts`（插件字段列）、`pages`（字段/操作）、`system/plugins`（字段/行操作/详情 Tab/安装 Tab）、`system/themes`（Tab/行操作/预览）、`tools/backup`（Tab/操作）、`attachments`（Tab/操作）、`comments`（操作/来源 `_subject`）、`system/users`（详情 Tab/登录设备）、`console` 首页（`dashboardQuickAction`）、`ConsoleShell` 导航（附件/角色）、`MomarkEditor`（`editorCreate` 按钮/下拉菜单，支持内联 SVG 图标、`{selection}`/`{text}` 模板与 `request` 调用插件 API）
 
 **前台**
 

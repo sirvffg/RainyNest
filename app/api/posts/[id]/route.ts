@@ -31,14 +31,16 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   return NextResponse.json(post);
 }
 
-// 更新
+// 更新（保存草稿时标题与正文可为空，发布时标题必填）
 const putSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
+  title: z.string().max(200).optional(),
   slug: z.string().min(1).max(200).optional(),
   summary: z.string().max(1000).optional().nullable(),
-  content: z.string().min(1).optional(),
+  content: z.string().optional(),
   coverImage: z.string().optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'SCHEDULED']).optional(),
+  // true = 保存（已发布文章标记「已更新」）；false = 发布（清除标记）
+  markPending: z.boolean().optional(),
   isTop: z.boolean().optional(),
   allowComment: z.boolean().optional(),
   categoryId: z.string().optional().nullable(),
@@ -100,9 +102,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
 
   const nextStatus = input.status ?? existing.status;
+  const nextTitle = (input.title ?? existing.title ?? '').trim();
+  if (nextStatus === 'PUBLISHED' && !nextTitle) {
+    return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });
+  }
   let publishedAt = existing.publishedAt;
   if (nextStatus === 'PUBLISHED' && !publishedAt) publishedAt = new Date();
   if (nextStatus !== 'PUBLISHED') publishedAt = existing.status === 'PUBLISHED' ? existing.publishedAt : null;
+
+  // 已发布文章保存 → 标记已更新；发布或转草稿 → 清除标记
+  let hasPendingChanges = existing.hasPendingChanges;
+  if (nextStatus !== 'PUBLISHED') hasPendingChanges = false;
+  else if (input.markPending === true) hasPendingChanges = true;
+  else if (input.markPending === false) hasPendingChanges = false;
 
   const data: Record<string, unknown> = {
     title: input.title ?? existing.title,
@@ -112,6 +124,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     html,
     coverImage: input.coverImage !== undefined ? input.coverImage : existing.coverImage,
     status: nextStatus,
+    hasPendingChanges,
     isTop: input.isTop ?? existing.isTop,
     allowComment: input.allowComment ?? existing.allowComment,
     categoryId: input.categoryId !== undefined ? input.categoryId : existing.categoryId,
@@ -138,21 +151,23 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
 
   try {
+    // 标签 upsert 耗时较长（逐个查询/创建），先放在事务外，避免事务超时
+    const tagIds = input.tags !== undefined ? await upsertTags(input.tags) : null;
+
     const post = await db.$transaction(async (tx) => {
       const updated = await tx.post.update({
         where: { id },
         data: data as unknown as Prisma.PostUncheckedUpdateInput,
       });
       // 标签整体替换
-      if (input.tags !== undefined) {
+      if (tagIds !== null) {
         await tx.postTag.deleteMany({ where: { postId: id } });
-        const tagIds = await upsertTags(input.tags);
         if (tagIds.length > 0) {
           await tx.postTag.createMany({ data: tagIds.map((tagId) => ({ postId: id, tagId })) });
         }
       }
       return updated;
-    });
+    }, { timeout: 15000 });
     // 插件扩展点：保存成功后（发通知/推送等，失败不阻塞）
     try {
       await fireExtensionPoint('afterSavePost', post as unknown as Record<string, unknown>);

@@ -14,14 +14,36 @@ interface MomarkElement extends HTMLElement {
   addTool: (tool: Record<string, unknown>, after?: string) => boolean;
 }
 
-interface EditorAction {
-  pluginSlug: string;
+interface EditorToolRequest {
+  path: string;
+  method?: 'GET' | 'POST';
+  apply?: 'insert' | 'replace';
+}
+
+interface EditorToolItem {
   key: string;
   label: string;
   icon?: string;
+  tooltip?: string;
   insert?: string;
   wrap?: [string, string];
   shortcut?: string;
+  request?: EditorToolRequest;
+}
+
+interface EditorAction extends EditorToolItem {
+  pluginSlug: string;
+  items?: EditorToolItem[];
+  after?: string;
+}
+
+interface ToolbarContext {
+  insert: (text: string) => boolean;
+  replaceSelection: (text: string) => boolean;
+  getSelection: () => { from: number; to: number; text: string };
+  getText: () => string;
+  focus: () => void;
+  setState?: (state: { loading?: boolean }) => void;
 }
 
 const PLUGIN_ICON =
@@ -40,6 +62,21 @@ function loadMomarkEditor(): Promise<void> {
       link.dataset.momarkEditorCss = 'true';
       document.head.appendChild(link);
     }
+    // fill 模式下让编辑器铺满容器 放开内部 min-height 约束并裁剪溢出 避免出现边缘滚动条
+    let fillStyle = document.getElementById('momark-editor-fill-style') as HTMLStyleElement | null;
+    if (!fillStyle) {
+      fillStyle = document.createElement('style');
+      fillStyle.id = 'momark-editor-fill-style';
+      document.head.appendChild(fillStyle);
+    }
+    fillStyle.textContent = [
+      'momark-editor[data-fill="true"] { display: block; height: 100%; min-height: 0; overflow: hidden; }',
+      'momark-editor[data-fill="true"] > div,',
+      'momark-editor[data-fill="true"] .momark-editor-shell { height: 100% !important; min-height: 0 !important; max-height: 100%; }',
+      'momark-editor[data-fill="true"] .momark-editor-shell { border-radius: 0; }',
+      'momark-editor[data-fill="true"] .momark-window { border-radius: 0 !important; }',
+      'momark-editor[data-fill="true"] .momark-canvas { padding: 0 !important; }',
+    ].join('\n');
     if (!customElements.get('momark-editor')) {
       await new Promise<void>((resolve, reject) => {
         const script = document.createElement('script');
@@ -80,12 +117,15 @@ export default function MomarkEditor({
   onChange,
   onSave,
   minHeight = 640,
+  fill = false,
 }: {
   value: string;
   onChange: (markdown: string) => void;
   /** 点击编辑器内置保存按钮时回调（外层保存流程保持一致） */
   onSave?: () => void;
   minHeight?: number;
+  /** 填满父容器高度（父容器需为有界的 flex 列布局） 内部面板滚动 页面不出现滚动条 */
+  fill?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const elementRef = useRef<MomarkElement | null>(null);
@@ -123,7 +163,14 @@ export default function MomarkEditor({
         el.setAttribute('save-format', 'md');
         el.style.display = 'block';
         el.style.width = '100%';
-        el.style.minHeight = `${minHeight}px`;
+        if (fill) {
+          el.dataset.fill = 'true';
+          el.style.flex = '1 1 0%';
+          el.style.height = '100%';
+          el.style.minHeight = '0';
+        } else {
+          el.style.minHeight = `${minHeight}px`;
+        }
         el.uploadFile = uploadFile;
 
         el.addEventListener('momark:change', (event: Event) => {
@@ -158,7 +205,12 @@ export default function MomarkEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return <div ref={hostRef} className="momark-editor-host anim-fade-in" />;
+  return (
+    <div
+      ref={hostRef}
+      className={`momark-editor-host anim-fade-in ${fill ? 'flex min-h-0 flex-1 flex-col' : ''}`}
+    />
+  );
 }
 
 // 插件图标：仅接受内联 SVG，其余回退到内置拼图图标
@@ -168,6 +220,118 @@ function resolvePluginIcon(icon?: string): string {
     if (trimmed.startsWith('<svg') && !/<script/i.test(trimmed)) return trimmed;
   }
   return PLUGIN_ICON;
+}
+
+// 菜单项图标：非法或未提供时不渲染图标
+function resolveItemIcon(icon?: string): string | undefined {
+  if (typeof icon === 'string') {
+    const trimmed = icon.trim();
+    if (trimmed.startsWith('<svg') && !/<script/i.test(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
+function normalizeItemId(toolId: string, key: string): string {
+  const raw = `${toolId}-item-${key}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  return /^[a-z]/.test(raw) ? raw : `i-${raw}`;
+}
+
+// 插入模板变量：{selection} 当前选中内容，{text} 当前全文
+function fillTemplate(template: string, selection: string, text: string): string {
+  return template.split('{selection}').join(selection).split('{text}').join(text);
+}
+
+// 请求插件自身 customApi，取返回文本
+async function requestToolText(
+  pluginSlug: string,
+  request: EditorToolRequest,
+  action: string,
+  selection: string,
+  text: string
+): Promise<string> {
+  const suffix = request.path.startsWith('/') ? request.path : `/${request.path}`;
+  const method = request.method === 'GET' ? 'GET' : 'POST';
+  const res = await fetch(`/api/plugin/${encodeURIComponent(pluginSlug)}${suffix}`, {
+    method,
+    credentials: 'same-origin',
+    headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+    body: method === 'POST' ? JSON.stringify({ action, selection, text }) : undefined,
+  });
+  if (!res.ok) throw new Error(`插件接口返回 ${res.status}`);
+  const raw = await res.text();
+  if (!raw) return '';
+  try {
+    const data = JSON.parse(raw) as unknown;
+    if (typeof data === 'string') return data;
+    if (data && typeof data === 'object') {
+      const record = data as Record<string, unknown>;
+      for (const field of ['text', 'markdown', 'content']) {
+        if (typeof record[field] === 'string') return record[field] as string;
+      }
+    }
+    return '';
+  } catch {
+    return raw;
+  }
+}
+
+// 执行插件动作：request > wrap > insert
+async function runEditorAction(def: EditorToolItem, ctx: ToolbarContext, pluginSlug: string) {
+  const selection = ctx.getSelection().text;
+  try {
+    if (def.request) {
+      ctx.setState?.({ loading: true });
+      try {
+        const result = await requestToolText(pluginSlug, def.request, def.key, selection, ctx.getText());
+        if (!result) return;
+        if (def.request.apply === 'replace') ctx.replaceSelection(result);
+        else ctx.insert(result);
+      } finally {
+        ctx.setState?.({ loading: false });
+      }
+      return;
+    }
+    if (def.wrap) {
+      ctx.replaceSelection(`${def.wrap[0]}${selection}${def.wrap[1]}`);
+      return;
+    }
+    if (def.insert) {
+      ctx.insert(fillTemplate(def.insert, selection, ctx.getText()));
+    }
+  } catch (err) {
+    console.error('[MomarkEditor] 插件工具执行失败', err);
+  }
+}
+
+// 把插件定义映射为 Momark 工具栏条目（items 非空时渲染为下拉菜单）
+function buildMomarkTool(action: EditorAction): Record<string, unknown> {
+  const id = normalizeToolId(action.pluginSlug, action.key);
+  const items = Array.isArray(action.items)
+    ? action.items.map((item) => ({
+        id: normalizeItemId(id, item.key),
+        label: item.label,
+        icon: resolveItemIcon(item.icon),
+        shortcut: item.shortcut,
+        onClick: (ctx: ToolbarContext) => {
+          void runEditorAction(item, ctx, action.pluginSlug);
+        },
+      }))
+    : [];
+  const base = {
+    id,
+    label: action.label,
+    icon: resolvePluginIcon(action.icon),
+    tooltip: action.tooltip || (action.shortcut ? `${action.label}（${action.shortcut}）` : action.label),
+  };
+  if (items.length > 0) {
+    return { ...base, panel: 'menu', items };
+  }
+  return {
+    ...base,
+    onClick: (ctx: ToolbarContext) => {
+      void runEditorAction(action, ctx, action.pluginSlug);
+    },
+  };
 }
 
 // 插件 editorCreate 扩展点：把插件按钮注册到 Momark 工具栏
@@ -183,28 +347,7 @@ function mountPluginTools(el: MomarkElement) {
         const allAdded = actions.every((action) => {
           const id = normalizeToolId(action.pluginSlug, action.key);
           if (getToolIds(el).includes(id)) return true;
-          return el.addTool(
-            {
-              id,
-              label: action.label,
-              icon: resolvePluginIcon(action.icon),
-              tooltip: action.shortcut ? `${action.label}（${action.shortcut}）` : action.label,
-              after: 'emoji',
-              onClick: (ctx: {
-                insert: (text: string) => boolean;
-                replaceSelection: (text: string) => boolean;
-                getSelection: () => { text: string };
-              }) => {
-                const selection = ctx.getSelection().text;
-                let text = action.insert ? action.insert.replace('{selection}', selection) : selection;
-                if (action.wrap) text = `${action.wrap[0]}${selection}${action.wrap[1]}`;
-                if (!text) return;
-                if (action.wrap) ctx.replaceSelection(text);
-                else ctx.insert(text);
-              },
-            },
-            'emoji'
-          );
+          return el.addTool(buildMomarkTool(action), action.after || 'emoji');
         });
         if (!allAdded && attempt < 8) {
           attempt += 1;

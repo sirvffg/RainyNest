@@ -160,6 +160,9 @@ const CONTENT_TAB_ROUTES = new Set([
   '/console/posts/tags',
 ]);
 
+// 文章编辑页：内容区铺满整个可用高度，避免出现页面滚动条
+const IMMERSIVE_EDITOR_ROUTES = /^\/console\/posts\/(new|[^/]+\/edit)\/?$/;
+
 export default function ConsoleShell({
   user,
   pluginNav = [],
@@ -170,6 +173,7 @@ export default function ConsoleShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const immersiveEditor = IMMERSIVE_EDITOR_ROUTES.test(pathname);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [navItems, setNavItems] = useState<PluginNavItem[]>(pluginNav);
@@ -503,10 +507,18 @@ export default function ConsoleShell({
               <span className="truncate leading-none">{pageTitle.title}</span>
             </span>
           </h1>
+          {/* 页面级操作插槽（编辑器通过 Portal 注入） */}
+          <div id="console-header-actions" className="ml-auto flex items-center gap-2" />
         </header>
 
-        <main className="px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-6xl">
+        <main
+          className={
+            immersiveEditor
+              ? 'h-[calc(100dvh-3.5rem)] overflow-hidden'
+              : 'px-4 py-6 sm:px-6 lg:px-8'
+          }
+        >
+          <div className={immersiveEditor ? 'h-full' : 'mx-auto max-w-6xl'}>
             {CONTENT_TAB_ROUTES.has(pathname) && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <ContentTabs />

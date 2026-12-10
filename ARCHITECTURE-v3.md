@@ -593,10 +593,12 @@ remark-parse
 ### 11.3 编辑器
 
 - Momark Markdown 编辑器（Web Component `<momark-editor>`），Markdown 存储
-- 插件 `editorCreate` 返回 `{ key, label, icon?, insert?, wrap?, shortcut? }`，宿主通过 `addTool` 注册为工具栏按钮
+- 插件 `editorCreate` 返回 `{ key, label, icon?, tooltip?, insert?, wrap?, shortcut?, request?, items?, after? }`，宿主通过 `addTool` 注册为工具栏按钮或下拉菜单
   - `icon` 支持内联 SVG，宿主会校验以 `<svg` 开头且不含 `<script`，否则回退内置图标
-  - 点击走 Momark 原生 `onClick(ctx)`：`ctx.insert()` 插入模板、`ctx.replaceSelection()` 替换/包裹选中内容，`{selection}` 占位当前选中文本
+  - 点击优先级 `request` → `wrap` → `insert`：`request` 调用插件自身 `/api/plugin/<slug><path>` 并用返回文本插入/替换；`wrap` 包裹选中内容；`insert` 模板支持 `{selection}` 与 `{text}` 变量
+  - `items` 非空时渲染为下拉菜单，菜单项复用同一套动作字段；`after` 指定工具注册锚点（默认 `emoji`）
   - 修改会触发 `momark:change`，进入正常未保存状态
+  - 底层工具栏渲染契约见 [Momark 工具栏扩展规格](https://github.com/sirvffg/Momark/blob/main/Momark%E5%B7%A5%E5%85%B7%E6%A0%8F%E6%89%A9%E5%B1%95%E8%A7%84%E6%A0%BC.md)
 - 图片上传走 `/api/upload`，可被 `attachmentStorage` 接管
 
 ***
