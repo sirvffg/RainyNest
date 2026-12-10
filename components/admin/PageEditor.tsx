@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Inbox, Loader2, Save } from 'lucide-react';
 import { api, slugify } from '@/components/admin/utils';
-import MilkdownEditor from '@/components/admin/MilkdownEditor';
+import MomarkEditor from '@/components/admin/MomarkEditor';
 
 export interface PageEditorInitial {
   title: string;
@@ -135,13 +135,7 @@ export default function PageEditor({
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div className="anim-fade-in-up min-w-0" style={{ animationDelay: '0.1s' }}>
-          <div className="rounded-lg border border-line bg-bg transition-colors duration-200 focus-within:border-primary">
-            <MilkdownEditor value={content} onChange={setContent} />
-            <div className="flex items-center justify-between border-t border-line px-4 py-2 text-xs text-fg-muted">
-              <span>Markdown 可视化编辑</span>
-              <span>约 {content.length} 字</span>
-            </div>
-          </div>
+          <MomarkEditor value={content} onChange={setContent} onSave={handleSave} />
         </div>
 
         <aside className="anim-fade-in-up space-y-4" style={{ animationDelay: '0.15s' }}>

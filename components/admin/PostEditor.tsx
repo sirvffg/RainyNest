@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, pickList, slugify } from '@/components/admin/utils';
-import MilkdownEditor from '@/components/admin/MilkdownEditor';
+import MomarkEditor from '@/components/admin/MomarkEditor';
 
 export interface PostEditorInitial {
   title: string;
@@ -277,16 +277,13 @@ export default function PostEditor({
         <div className="anim-fade-in-up min-w-0" style={{ animationDelay: '0.1s' }}>
           {preview ? (
             <div className="anim-fade-in rounded-lg border border-line bg-bg p-6">
-              <div className="markdown-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+              <div
+                className="markdown-body momark-prose"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
             </div>
           ) : (
-            <div className="rounded-lg border border-line bg-bg transition-colors duration-200 focus-within:border-primary">
-              <MilkdownEditor value={content} onChange={setContent} />
-              <div className="flex items-center justify-between border-t border-line px-4 py-2 text-xs text-fg-muted">
-                <span>Markdown 可视化编辑</span>
-                <span>约 {content.length} 字</span>
-              </div>
-            </div>
+            <MomarkEditor value={content} onChange={setContent} onSave={handleSave} />
           )}
         </div>
 

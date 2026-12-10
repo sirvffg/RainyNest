@@ -5,6 +5,7 @@ import { FileText } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import { collectSinglePageContentHtml } from '@/lib/plugin/ui';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PageTemplateProps } from '@/lib/theme/templates';
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
 
@@ -15,7 +16,8 @@ interface Props {
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { slug } = await params;
+  const { slug: rawSlug } = await params;
+  const slug = decodeRouteSlug(rawSlug);
   try {
     const page = await db.page.findUnique({ where: { slug } });
     if (!page) return { title: '页面不存在' };
@@ -30,7 +32,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function CustomPage({ params }: Props) {
-  const { slug } = await params;
+  const { slug: rawSlug } = await params;
+  const slug = decodeRouteSlug(rawSlug);
 
   let page: {
     title: string;

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import 'katex/dist/katex.min.css';
 import './globals.css';
+import '@momark/theme/aemeath.css';
 import { getSiteSetting } from '@/lib/site';
 import { getActiveTheme } from '@/lib/theme';
 import AnalyticsBeacon from '@/components/analytics/AnalyticsBeacon';

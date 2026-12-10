@@ -10,6 +10,7 @@ import { firstWins } from '@/lib/plugin/engine';
 import { collectPostContentHtml, getCommentWidgetHtml, collectCommentFields, getCommentEditorComponent, getCommentContentRenderer, renderPluginComponentHtml } from '@/lib/plugin/ui';
 import type { CommentContentProps } from '@/lib/plugin/ui';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PostDetailTemplateProps, type PostDetailTemplate as PostDetailTemplateComp } from '@/lib/theme/templates';
 import PostDetailTemplate from '@/components/site/blog/PostDetailTemplate';
 import TableOfContents from '@/components/post/TableOfContents';
@@ -24,7 +25,8 @@ interface Props {
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { slug } = await params;
+  const { slug: rawSlug } = await params;
+  const slug = decodeRouteSlug(rawSlug);
   try {
     const post = await db.post.findUnique({
       where: { slug },
@@ -118,7 +120,8 @@ async function attachCommentContentHtml(
 }
 
 export default async function BlogPostPage({ params }: Props) {
-  const { slug } = await params;
+  const { slug: rawSlug } = await params;
+  const slug = decodeRouteSlug(rawSlug);
 
   const postInclude = {
     author: { select: { displayName: true } },

@@ -1,7 +1,7 @@
 // app/(site)/layout.tsx — 前台布局：Header + Main + Sidebar + Footer
 // 支持主题 layout 模板覆盖整体壳层；默认布局保持原结构。
 import Header from '@/components/layout/Header';
-import MermaidRenderer from '@/components/markdown/MermaidRenderer';
+import MomarkEnhancer from '@/components/markdown/MomarkEnhancer';
 import Footer from '@/components/layout/Footer';
 import Sidebar from '@/components/layout/Sidebar';
 import { db } from '@/lib/prisma';
@@ -91,7 +91,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
         >
           {children}
         </Template>
-        <MermaidRenderer />
+        <MomarkEnhancer />
       </>
     );
   }
@@ -107,7 +107,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
       </div>
       {footer}
       {footerContent}
-      <MermaidRenderer />
+      <MomarkEnhancer />
     </div>
   );
 }

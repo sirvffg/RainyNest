@@ -12,6 +12,8 @@ const nextConfig: NextConfig = {
     'node-cron',
     '@prisma/client',
     'prisma',
+    '@momark/core',
+    'isomorphic-dompurify',
   ],
   images: {
     remotePatterns: [{ protocol: 'https', hostname: '**' }],
@@ -30,6 +32,8 @@ const nextConfig: NextConfig = {
       beforeFiles: [
         { source: '/rss.xml', destination: '/api/plugin/rss-feed/rss.xml' },
         { source: '/atom.xml', destination: '/api/plugin/rss-feed/atom.xml' },
+        // Momark 编辑器插入 draw.io 时默认请求 /drawio，映射到随编辑器部署的离线资源
+        { source: '/drawio/:path*', destination: '/momark/drawio/:path*' },
       ],
       afterFiles: [],
       fallback: [],

@@ -12,13 +12,65 @@ import { normalizeImage } from '@/lib/image';
 export const runtime = 'nodejs';
 
 const ALLOWED_TYPES: Record<string, string> = {
+  // 图片
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/gif': 'gif',
   'image/webp': 'webp',
   'image/svg+xml': 'svg',
+  // 音频
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/flac': 'flac',
+  // 视频
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/ogg': 'ogv',
+  'video/quicktime': 'mov',
+  // 文档
+  'application/pdf': 'pdf',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  // 压缩包
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+  'application/x-7z-compressed': '7z',
+  'application/x-rar-compressed': 'rar',
+  'application/vnd.rar': 'rar',
 };
-const MAX_SIZE = 10 * 1024 * 1024; // 10MB
+
+// 浏览器有时不给 MIME（如 docx / md），按扩展名兜底
+const EXT_FALLBACK = new Set([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg',
+  'mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac',
+  'mp4', 'webm', 'ogv', 'mov',
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md',
+  'zip', '7z', 'rar',
+]);
+
+const MAX_SIZE = 50 * 1024 * 1024; // 50MB
+
+function resolveExt(file: File): string | null {
+  const mapped = ALLOWED_TYPES[file.type];
+  if (mapped) return mapped;
+  if (!file.type || file.type === 'application/octet-stream') {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (EXT_FALLBACK.has(ext)) return ext;
+  }
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   const check = await requirePermission('photo:upload');
@@ -36,16 +88,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '缺少 file 字段' }, { status: 400 });
   }
   if (file.size > MAX_SIZE) {
-    return NextResponse.json({ error: '文件超过 10MB 上限' }, { status: 400 });
+    return NextResponse.json({ error: '文件超过 50MB 上限' }, { status: 400 });
   }
-  const ext = ALLOWED_TYPES[file.type];
+  const ext = resolveExt(file);
   if (!ext) {
-    return NextResponse.json({ error: '仅支持 jpg / png / gif / webp / svg 图片' }, { status: 400 });
+    return NextResponse.json(
+      { error: '不支持的文件类型，仅限图片 / 音频 / 视频 / 文档 / 压缩包' },
+      { status: 400 }
+    );
   }
 
   const rawBuffer = Buffer.from(await file.arrayBuffer());
-  // 可选：按 EXIF 方向校正（sharp 不可用时原样返回）
-  const { buffer } = await normalizeImage(rawBuffer);
+  // 图片按 EXIF 方向校正（sharp 不可用时原样返回）；其它附件原样存储
+  const buffer = file.type.startsWith('image/')
+    ? (await normalizeImage(rawBuffer)).buffer
+    : rawBuffer;
   const session = await auth();
 
   // ⭐ 插件附件存储优先（七牛 / OSS / S3 等）

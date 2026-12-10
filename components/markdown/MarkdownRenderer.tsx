@@ -15,7 +15,7 @@ export default async function MarkdownRenderer({
 
   return (
     <div
-      className={`markdown-body anim-fade-in ${className}`}
+      className={`markdown-body momark-prose anim-fade-in ${className}`}
       dangerouslySetInnerHTML={{ __html: output }}
     />
   );

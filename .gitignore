@@ -25,6 +25,9 @@ generated/
 public/uploads/*
 !public/uploads/.gitkeep
 
+# Momark 静态资源（启动时由 scripts/sync-momark.js 生成）
+public/momark/
+
 # env
 .env
 .env.local
