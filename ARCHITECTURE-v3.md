@@ -587,13 +587,16 @@ remark-parse
 | 各行操作按钮                      | `*ListItemOperation`                                                                                    |
 | 插件详情、主题列表、附件选择、安装页、备份页、用户详情 | `pluginDetailTab`、`themeListTab`、`attachmentSelectorTab`、`pluginInstallTab`、`backupTab`、`userDetailTab` |
 | 仪表盘卡片 / 快捷操作                | `dashboardWidget`、`dashboardQuickAction`                                                                |
-| 编辑器工具按钮                     | `editorCreate`（`MilkdownEditor` 调 `/api/plugin/editor-actions`）                                         |
+| 编辑器工具按钮                     | `editorCreate`（`MomarkEditor` 调 `/api/plugin/editor-actions`）                                          |
 | 后台独立页面                      | `adminRoutes`                                                                                           |
 
 ### 11.3 编辑器
 
-- Milkdown 可视化编辑器，Markdown 存储
-- 插件 `editorCreate` 返回 `{ label, icon, insert, wrap, shortcut }`，宿主渲染为工具栏按钮
+- Momark Markdown 编辑器（Web Component `<momark-editor>`），Markdown 存储
+- 插件 `editorCreate` 返回 `{ key, label, icon?, insert?, wrap?, shortcut? }`，宿主通过 `addTool` 注册为工具栏按钮
+  - `icon` 支持内联 SVG，宿主会校验以 `<svg` 开头且不含 `<script`，否则回退内置图标
+  - 点击走 Momark 原生 `onClick(ctx)`：`ctx.insert()` 插入模板、`ctx.replaceSelection()` 替换/包裹选中内容，`{selection}` 占位当前选中文本
+  - 修改会触发 `momark:change`，进入正常未保存状态
 - 图片上传走 `/api/upload`，可被 `attachmentStorage` 接管
 
 ***

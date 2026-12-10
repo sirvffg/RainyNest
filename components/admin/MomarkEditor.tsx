@@ -18,6 +18,7 @@ interface EditorAction {
   pluginSlug: string;
   key: string;
   label: string;
+  icon?: string;
   insert?: string;
   wrap?: [string, string];
   shortcut?: string;
@@ -160,6 +161,15 @@ export default function MomarkEditor({
   return <div ref={hostRef} className="momark-editor-host anim-fade-in" />;
 }
 
+// 插件图标：仅接受内联 SVG，其余回退到内置拼图图标
+function resolvePluginIcon(icon?: string): string {
+  if (typeof icon === 'string') {
+    const trimmed = icon.trim();
+    if (trimmed.startsWith('<svg') && !/<script/i.test(trimmed)) return trimmed;
+  }
+  return PLUGIN_ICON;
+}
+
 // 插件 editorCreate 扩展点：把插件按钮注册到 Momark 工具栏
 function mountPluginTools(el: MomarkElement) {
   fetch('/api/plugin/editor-actions')
@@ -177,7 +187,7 @@ function mountPluginTools(el: MomarkElement) {
             {
               id,
               label: action.label,
-              icon: PLUGIN_ICON,
+              icon: resolvePluginIcon(action.icon),
               tooltip: action.shortcut ? `${action.label}（${action.shortcut}）` : action.label,
               after: 'emoji',
               onClick: (ctx: {

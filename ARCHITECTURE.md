@@ -5689,11 +5689,11 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 
 **后台 UI 接入**
 
-`posts`（插件字段列）、`pages`（字段/操作）、`system/plugins`（字段/行操作/详情 Tab/安装 Tab）、`system/themes`（Tab/行操作/预览）、`tools/backup`（Tab/操作）、`attachments`（Tab/操作）、`comments`（操作/来源 `_subject`）、`system/users`（详情 Tab/登录设备）、`console` 首页（`dashboardQuickAction`）、`ConsoleShell` 导航（附件/角色）、`MilkdownEditor`（`editorCreate` 按钮）
+`posts`（插件字段列）、`pages`（字段/操作）、`system/plugins`（字段/行操作/详情 Tab/安装 Tab）、`system/themes`（Tab/行操作/预览）、`tools/backup`（Tab/操作）、`attachments`（Tab/操作）、`comments`（操作/来源 `_subject`）、`system/users`（详情 Tab/登录设备）、`console` 首页（`dashboardQuickAction`）、`ConsoleShell` 导航（附件/角色）、`MomarkEditor`（`editorCreate` 按钮，支持内联 SVG 图标）
 
 **前台**
 
-- `app/(site)/layout.tsx`：`injectFooter`、`injectHeaderAction`、`<MermaidRenderer />`
+- `app/(site)/layout.tsx`：`injectFooter`、`injectHeaderAction`、`<MomarkEnhancer />`
 - 文章详情：`injectSinglePageContent`（`collectPostContentHtml`）、第三方评论组件替换（`getCommentWidgetHtml`）、`injectCommentField`（`CommentForm` 动态字段）
 - `components/markdown/MermaidRenderer.tsx`：按需加载 Mermaid ESM
 
