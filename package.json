@@ -25,9 +25,9 @@
   "dependencies": {
     "@expressive-code/plugin-collapsible-sections": "^0.41.0",
     "@expressive-code/plugin-line-numbers": "^0.41.0",
-    "@momark/core": "^0.1.5",
-    "@momark/editor": "^0.1.5",
-    "@momark/theme": "^0.1.5",
+    "@momark/core": "^0.1.7",
+    "@momark/editor": "^0.1.7",
+    "@momark/theme": "^0.1.7",
     "@phosphor-icons/react": "^2.1.10",
     "@prisma/client": "^5.22.0",
     "adm-zip": "^0.6.1",
@@ -64,7 +64,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@rainynest/plugin-types": "^0.3.5",
+    "@rainynest/plugin-types": "^0.3.6",
     "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.15.0",

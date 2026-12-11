@@ -82,6 +82,7 @@ export default function myPlugin(ctx: PluginContext): ExtensionHandlers {
 | `ctx.logger` | `PluginLogger` | 日志工具（带统一前缀 `[Plugin:<slug>]`） |
 | `ctx.emitEvent` | `(name: string, data: unknown) => void` | 进程内事件总线（发布） |
 | `ctx.events` | `PluginEventBus`（0.3.3 起） | 订阅事件：`on / once / off`；插件卸载或重载时监听器自动清理 |
+| `ctx.scheduler` | `PluginScheduler`（0.3.6 起） | 注册系统级定时任务：`register / list`；插件卸载或重载时其任务自动清理 |
 
 **事件总线用法**（事件名用命名空间风格如 `post.created`，插件自定义事件建议加 `<slug>.` 前缀）：
 
@@ -93,6 +94,53 @@ export default function (ctx) {
   ctx.emitEvent('post.created', post);                                 // 发布（同步派发，异步 handler 的拒绝只记日志）
 }
 ```
+
+#### PluginScheduler — 系统级定时任务
+
+宿主只有一个统一节拍器（20 秒），系统内置任务与插件任务共用，任务状态统一采集：
+
+```ts
+interface PluginScheduler {
+  register: (options: SchedulerRegisterOptions) => () => void;  // 返回取消注册函数
+  list: () => SchedulerTaskInfo[];                              // 查看全部任务（含系统内置）
+}
+
+interface SchedulerRegisterOptions {
+  id?: string;              // 唯一标识，缺省由 source + name 生成；同 id 重复注册视为更新
+  name: string;             // 任务名（监视页展示）
+  description?: string;     // 任务说明
+  intervalSeconds: number;  // 执行间隔（秒），小于 20 按 20 处理
+  runOnStart?: boolean;     // 注册后立即执行一次
+  handler: () => void | Promise<void>;
+}
+
+interface SchedulerTaskInfo {
+  id: string; name: string; description?: string;
+  source: string;           // system（系统内置）或 plugin:<slug>
+  intervalSeconds: number; running: boolean;
+  runCount: number; errorCount: number;
+  lastStatus: 'ok' | 'error' | null;
+  lastRunAt: string | null; lastDurationMs: number | null; lastError: string | null;
+  nextRunAt: string | null;
+}
+```
+
+**用法**：注册任务，插件重载/卸载时宿主按 `plugin:<slug>` 自动注销
+
+```ts
+export default function (ctx) {
+  ctx.scheduler.register({
+    name: '清理过期缓存',
+    description: '每小时删除超过 7 天的缓存文件',
+    intervalSeconds: 3600,
+    runOnStart: false,
+    handler: async () => { /* 任务逻辑，抛错会被记录到任务的 lastError */ },
+  });
+  return {};
+}
+```
+
+内置任务（来源均为 `system`）：`system:publish-scheduled`（20 秒，定时发布）、`system:analytics-aggregate`（60 秒，访问统计聚合）、`system:wal-checkpoint`（30 分钟，WAL 合并）。全部任务可在后台「系统 → 定时任务」（`/console/system/scheduler`）查看来源、间隔、执行次数与最近一次结果。
 
 #### PluginDatabase — 插件独立 SQLite
 

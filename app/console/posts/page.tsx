@@ -5,8 +5,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  Check,
-  ChevronDown,
   Inbox,
   Loader2,
   Pencil,
@@ -17,6 +15,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import Select from '@/components/admin/Select';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { api, formatDate } from '@/components/admin/utils';
 
@@ -110,10 +109,6 @@ export default function PostsPage() {
   const [fields, setFields] = useState<{ key: string; label: string; width?: number }[]>([]);
   const [error, setError] = useState('');
 
-  // 状态筛选下拉
-  const [statusOpen, setStatusOpen] = useState(false);
-  const statusRef = useRef<HTMLDivElement>(null);
-
   // 搜索防抖
   useEffect(() => {
     const t = setTimeout(() => {
@@ -122,23 +117,6 @@ export default function PostsPage() {
     }, 400);
     return () => clearTimeout(t);
   }, [input]);
-
-  // 点击外部或 Esc 关闭状态下拉
-  useEffect(() => {
-    if (!statusOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!statusRef.current?.contains(event.target as Node)) setStatusOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setStatusOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [statusOpen]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,54 +213,16 @@ export default function PostsPage() {
           />
         </div>
         <div className="flex flex-1 items-center justify-between gap-3">
-        <div ref={statusRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setStatusOpen((open) => !open)}
-            aria-haspopup="listbox"
-            aria-expanded={statusOpen}
-            aria-label="按状态筛选"
-            className="flex h-[38px] min-w-[118px] cursor-pointer items-center justify-between gap-2 rounded border border-line bg-bg pl-3 pr-2.5 text-sm outline-none transition-all duration-200 hover:border-primary/50 hover:bg-bg-secondary/40 focus:border-primary focus:ring-2 focus:ring-blue-500/20 active:scale-[0.99]"
-          >
-            <span>{STATUS_OPTIONS.find((option) => option.value === status)?.label ?? '全部状态'}</span>
-            <ChevronDown
-              className={`h-4 w-4 text-fg-muted transition-transform duration-300 ${statusOpen ? 'rotate-180' : ''}`}
-            />
-          </button>
-          {statusOpen && (
-            <div
-              role="listbox"
-              aria-label="按状态筛选"
-              className="anim-dropdown absolute left-0 z-50 mt-2 w-40 overflow-hidden rounded-xl border border-line bg-bg p-1.5 shadow-[0_12px_30px_rgba(15,23,42,0.12)]"
-            >
-              {STATUS_OPTIONS.map((option, index) => {
-                const active = option.value === status;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onClick={() => {
-                      setStatus(option.value);
-                      setPage(1);
-                      setStatusOpen(false);
-                    }}
-                    style={{ animationDelay: `${index * 25}ms` }}
-                    className={`anim-dropdown-item flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ${
-                      active
-                        ? 'bg-primary/10 font-medium text-primary'
-                        : 'text-fg hover:bg-bg-secondary'
-                    }`}
-                  >
-                    {option.label}
-                    {active && <Check className="h-3.5 w-3.5" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+          <Select
+            value={status}
+            onChange={(next) => {
+              setStatus(next);
+              setPage(1);
+            }}
+            options={STATUS_OPTIONS}
+            ariaLabel="按状态筛选"
+            className="w-[118px] shrink-0"
+          />
         {/* 状态颜色图例 */}
         <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1 sm:gap-x-2">
           {(['DRAFT', 'PUBLISHED', 'SCHEDULED'] as const).map((key, index) => (

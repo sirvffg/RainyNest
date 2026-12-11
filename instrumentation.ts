@@ -29,24 +29,22 @@ export async function register() {
       console.error('[Instrumentation] startBackupScheduler failed:', err);
     }
 
-    // 定时发布：每分钟检查一次到点的 SCHEDULED 文章（全局标记保证只注册一次）
+    // 定时发布：注册到系统级调度器（20 秒节拍检查一次到点的 SCHEDULED 文章）
     try {
-      const g = globalThis as unknown as { __rnPublishCronStarted?: boolean };
-      if (!g.__rnPublishCronStarted) {
-        g.__rnPublishCronStarted = true;
-        const cron = (await import('node-cron')).default;
-        const { publishScheduledPosts } = await import('./lib/cron/publish-scheduled');
-        cron.schedule('* * * * *', async () => {
-          try {
-            await publishScheduledPosts();
-          } catch (err) {
-            console.error('[Instrumentation] publishScheduledPosts failed:', err);
-          }
-        });
-        console.log('[Cron] 定时发布任务已启动（每分钟）');
-      }
+      const { startScheduler, registerTask } = await import('./lib/scheduler');
+      startScheduler();
+      const { publishScheduledPosts } = await import('./lib/cron/publish-scheduled');
+      registerTask({
+        id: 'system:publish-scheduled',
+        name: '定时发布文章',
+        description: '检查到点的 SCHEDULED 文章并转为 PUBLISHED',
+        intervalSeconds: 20,
+        source: 'system',
+        handler: publishScheduledPosts,
+      });
+      console.log('[Scheduler] 定时发布任务已注册（每 20 秒检查）');
     } catch (err) {
-      console.error('[Instrumentation] start publish cron failed:', err);
+      console.error('[Instrumentation] register publish task failed:', err);
     }
   }
 }

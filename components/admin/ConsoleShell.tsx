@@ -9,6 +9,7 @@ import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import ContentTabs from '@/components/admin/ContentTabs';
 import {
+  AlarmClock,
   BarChart3,
   ChevronDown,
   CloudRain,
@@ -89,6 +90,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/console/system/roles', title: '角色', icon: ShieldCheck },
       { href: '/console/system/themes', title: '主题', icon: Palette },
       { href: '/console/system/plugins', title: '插件', icon: Puzzle },
+      { href: '/console/system/scheduler', title: '定时任务', icon: AlarmClock },
     ],
   },
   {

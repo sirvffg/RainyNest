@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowRightLeft, Inbox, Loader2, Pencil, Plus, Save, Tags as TagsIcon, Trash2 } from 'lucide-react';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import Modal from '@/components/admin/Modal';
+import Select from '@/components/admin/Select';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import { api, pickList, slugify } from '@/components/admin/utils';
 
@@ -296,20 +297,18 @@ function TagsPageInner() {
           </p>
           <div>
             <label className="mb-1.5 block text-xs font-medium text-fg-muted">合并到</label>
-            <select
+            <Select
               value={mergeTargetId}
-              onChange={(e) => setMergeTargetId(e.target.value)}
-              className={`${INPUT_CLS} cursor-pointer`}
-            >
-              <option value="">请选择目标标签</option>
-              {list
-                .filter((t) => t.id !== mergeSource?.id)
-                .map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}（/{t.slug}）
-                  </option>
-                ))}
-            </select>
+              onChange={setMergeTargetId}
+              options={[
+                { value: '', label: '请选择目标标签' },
+                ...list
+                  .filter((t) => t.id !== mergeSource?.id)
+                  .map((t) => ({ value: t.id, label: `${t.name}（/${t.slug}）` })),
+              ]}
+              ariaLabel="合并到"
+              className="w-full"
+            />
           </div>
         </div>
       </Modal>

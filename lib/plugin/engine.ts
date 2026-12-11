@@ -6,6 +6,7 @@ import { db } from '../prisma';
 import { analytics } from '../analytics';
 import { getSiteSetting } from '../site';
 import { getPluginDb } from '../plugin-db';
+import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
 import { importPluginPermissions, importRoleTemplates } from './role-templates';
 import { getCoreVersion, satisfiesCoreVersion } from './semver';
@@ -110,6 +111,15 @@ function lazyPluginDb(slug: string): unknown {
   });
 }
 
+// 为单个插件生成定时任务 API（注册来源固定为 plugin:<slug>，重载时按来源清理）
+function createPluginScheduler(pluginSlug: string): import('./types').PluginContext['scheduler'] {
+  const source = `plugin:${pluginSlug}`;
+  return {
+    register: (options) => registerTask({ ...options, source }),
+    list: () => listTasks(),
+  };
+}
+
 // 扫描 + 加载所有插件
 // 状态机：idle（__rnPlugins 为 null）→ loading（__rnPluginBooting）→ loaded（__rnPlugins 已就绪）
 // 已加载后重复调用直接返回（幂等）；resetPluginCache / reloadPlugin 回到 idle 触发重新扫描
@@ -182,6 +192,7 @@ export async function bootPlugins(): Promise<void> {
             logger: createPluginLogger(dir),
             emitEvent,
             events: createPluginEventApi(dir),
+            scheduler: createPluginScheduler(dir),
           } as unknown as PluginContext;
 
           const handlers: ExtensionHandlers =
@@ -225,6 +236,7 @@ export async function bootPlugins(): Promise<void> {
             logger: createPluginLogger(p.slug),
             emitEvent,
             events: createPluginEventApi(p.slug),
+            scheduler: createPluginScheduler(p.slug),
           } as unknown as PluginContext;
           await p.handlers.onMount(mountCtx);
         } catch (err) {
@@ -258,12 +270,16 @@ export function reloadPlugin(slug: string) {
     if (key === dir || key.startsWith(dir + path.sep)) delete nodeRequire.cache[key];
   }
   removePluginEventListeners(slug);
+  unregisterTasksBySource(`plugin:${slug}`);
   resetPluginCache();
 }
 
-// 全量重载：清理所有事件监听 + 重置注册表（重新扫描全部插件）
+// 全量重载：清理所有事件监听 + 插件注册的定时任务 + 重置注册表（重新扫描全部插件）
 export function reloadAllPlugins() {
   eventListeners.length = 0;
+  for (const task of listTasks()) {
+    if (task.source.startsWith('plugin:')) unregisterTasksBySource(task.source);
+  }
   resetPluginCache();
 }
 

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, pickList, slugify } from '@/components/admin/utils';
 import MomarkEditor from '@/components/admin/MomarkEditor';
+import Select from '@/components/admin/Select';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 
 export interface PostEditorInitial {
@@ -411,14 +412,16 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               />
             </Field>
             <Field label="分类">
-              <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={INPUT_CLS}>
-                <option value="">未分类</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={categoryId}
+                onChange={setCategoryId}
+                options={[
+                  { value: '', label: '未分类' },
+                  ...categories.map((c) => ({ value: c.id, label: c.name })),
+                ]}
+                ariaLabel="分类"
+                className="w-full"
+              />
             </Field>
             <Field label="标签">
               {/* chip 与输入框内联流式排列 多人输入时自动换行 */}

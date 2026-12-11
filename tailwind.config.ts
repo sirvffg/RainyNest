@@ -6,6 +6,8 @@ const config: Config = {
     './components/**/*.{ts,tsx}',
     './lib/**/*.{ts,tsx}',
     './scripts/themes/**/templates/**/*.{ts,tsx}',
+    // 插件安装产物里的后台页面（编译后的 JS）也要参与扫描，否则插件页面用的工具类不会生成
+    './scripts/plugins/**/*.js',
   ],
   theme: {
     extend: {

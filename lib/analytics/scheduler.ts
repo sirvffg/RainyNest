@@ -1,7 +1,7 @@
-// lib/analytics/scheduler.ts — 自托管模式：node-cron 进程内常驻调度
-import cron from 'node-cron';
+// lib/analytics/scheduler.ts — 自托管模式：访问统计聚合与 WAL 合并（注册到系统级调度器）
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { registerTask } from '../scheduler';
 import { runMinuteAggregation } from './aggregator';
 
 const g = globalThis as unknown as { __rnSchedulerStarted?: boolean };
@@ -48,17 +48,23 @@ export function startAnalyticsScheduler() {
   g.__rnSchedulerStarted = true;
 
   // 每分钟跑一次增量聚合（水位线保证不重复计数）
-  cron.schedule('* * * * *', async () => {
-    try {
-      await runMinuteAggregation();
-    } catch (err) {
-      console.error('[Analytics] ✗ Aggregation failed:', err);
-    }
+  registerTask({
+    id: 'system:analytics-aggregate',
+    name: '访问统计聚合',
+    description: '增量聚合访问日志到分钟级统计（水位线保证不重复计数）',
+    intervalSeconds: 60,
+    source: 'system',
+    handler: runMinuteAggregation,
   });
 
   // 每 30 分钟合并一次 WAL（两个库）
-  cron.schedule('*/30 * * * *', () => {
-    checkpointWal();
+  registerTask({
+    id: 'system:wal-checkpoint',
+    name: '数据库 WAL 合并',
+    description: 'blog.db / analytics.db 的 WAL 日志写回主库并截断，防止文件无限增长',
+    intervalSeconds: 1800,
+    source: 'system',
+    handler: checkpointWal,
   });
 
   // 进程退出前最后合并一次
@@ -67,5 +73,5 @@ export function startAnalyticsScheduler() {
   // 启动时先合并一次
   checkpointWal();
 
-  console.log('[Analytics] Scheduler started (every minute)');
+  console.log('[Analytics] Scheduler started (aggregate 60s, WAL checkpoint 30min)');
 }

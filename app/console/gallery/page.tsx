@@ -6,6 +6,7 @@ import { Camera, Images, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import ImageInput from '@/components/admin/ImageInput';
+import Select from '@/components/admin/Select';
 
 interface GalleryItem {
   id: string;
@@ -339,14 +340,16 @@ function GalleryContent() {
           </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">状态</label>
-            <select
+            <Select
               value={form.status}
-              onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-              className={`${inputClass} cursor-pointer`}
-            >
-              <option value="PUBLISHED">已发布</option>
-              <option value="HIDDEN">隐藏</option>
-            </select>
+              onChange={(next) => setForm((f) => ({ ...f, status: next }))}
+              options={[
+                { value: 'PUBLISHED', label: '已发布' },
+                { value: 'HIDDEN', label: '隐藏' },
+              ]}
+              ariaLabel="状态"
+              className="w-full"
+            />
           </div>
 
           {/* 照片管理 */}

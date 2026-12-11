@@ -1,6 +1,7 @@
 'use client';
 
 import Toggle from './Toggle';
+import Select from './Select';
 
 export interface ConfigFieldOption {
   value: string;
@@ -169,15 +170,13 @@ export default function ConfigForm({
                 return (
                   <div key={fieldKey} className="space-y-1.5">
                     <span className="text-sm text-fg-muted">{label}</span>
-                    <select
+                    <Select
                       value={String(value[fieldKey] ?? '')}
-                      onChange={(e) => onChange(fieldKey, e.target.value)}
-                      className={`${inputClass} cursor-pointer appearance-none`}
-                    >
-                      {opts.map((o) => (
-                        <option key={o.value} value={o.value}>{o.label}</option>
-                      ))}
-                    </select>
+                      onChange={(next) => onChange(fieldKey, next)}
+                      options={opts}
+                      ariaLabel={label}
+                      className="w-full"
+                    />
                     {help}
                   </div>
                 );

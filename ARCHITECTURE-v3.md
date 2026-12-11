@@ -43,7 +43,7 @@
 | Markdown | unified + Expressive Code            | 服务端渲染，异步高亮                          |
 | 编辑器      | Milkdown                             | 后台可视化编辑 + 插件工具按钮                    |
 | 邮件       | nodemailer                           | 可被插件 `notifier` 接管                  |
-| 定时       | node-cron                            | 进程内调度（`instrumentation.ts`）         |
+| 定时       | 系统级调度器 + node-cron                 | 统一 20 秒节拍（`lib/scheduler`）；备份仍用 node-cron |
 | 校验       | Zod                                  | API 入参与设置校验                         |
 | 图标       | lucide-react                         | 前后台通用                               |
 | 扩展类型     | `@rainynest/plugin-types@0.3.2`      | 纯类型包，devDependency                  |
@@ -65,9 +65,10 @@ Next.js 进程（单实例）
   ├─ middleware.ts（Edge）        只校验 /console/*，仅读 JWT
   ├─ instrumentation.ts（Node）   启动钩子
   │    ├─ bootPlugins()           扫描并加载插件
-  │    ├─ startAnalyticsScheduler() 每分钟聚合 / 每 30 分钟清理在线记录
+  │    ├─ startScheduler()        系统级调度器（20 秒节拍）
+  │    ├─ startAnalyticsScheduler() 注册聚合(60s) / WAL 合并(30min) 任务
   │    ├─ startBackupScheduler()    读取 autoBackupCron，动态重建任务
-  │    └─ node-cron 每分钟定时发布 SCHEDULED 文章
+  │    └─ 注册定时发布任务（20 秒检查 SCHEDULED 文章）
   ├─ lib/plugin/*                 插件引擎、UI 注入、API 中间件
   ├─ lib/analytics/*              PV 队列 + 批量写入 + GeoIP
   └─ lib/backup/*                 在线备份、恢复、保留策略
@@ -648,11 +649,14 @@ db/backups/<YYYYMMDD-HHmmss>/
 
 ### 13.2 定时任务
 
+系统级调度器 `lib/scheduler`：单一 20 秒节拍驱动全部任务，系统模块与插件都通过 `registerTask` / `ctx.scheduler.register` 注册，任务元信息与运行状态由 `listTasks()` 读取，后台「系统 → 定时任务」（`/console/system/scheduler`）为宿主内置页面，展示全部任务。
+
 | 任务   | 触发                                        | 说明                                |
 | ---- | ----------------------------------------- | --------------------------------- |
-| 定时发布 | 进程内每分钟                                    | 把到点的 `SCHEDULED` 文章改为 `PUBLISHED` |
-| 统计聚合 | 进程内每分钟 / 每 30 分钟                          | 每分钟增量聚合；每 30 分钟 WAL checkpoint      |
-| 自动备份 | `autoBackupCron`                          | 由 `startBackupScheduler` 管理       |
+| 定时发布 | 调度器每 20 秒                                | 把到点的 `SCHEDULED` 文章改为 `PUBLISHED` |
+| 统计聚合 | 调度器每 60 秒 / 每 30 分钟                       | 增量聚合；WAL checkpoint               |
+| 插件任务 | 插件 `ctx.scheduler.register` 注册           | 来源标记 `plugin:<slug>`，重载时自动注销       |
+| 自动备份 | `autoBackupCron`                          | 由 `startBackupScheduler` 管理（node-cron） |
 | 外部触发 | `/api/cron/publish`、`/api/cron/analytics` | Bearer `CRON_SECRET`；未配置则不校验      |
 
 ### 13.3 缓存与维护工具

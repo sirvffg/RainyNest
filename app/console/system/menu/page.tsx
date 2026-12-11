@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
+import Select from '@/components/admin/Select';
 
 interface MenuNode {
   id: string;
@@ -492,18 +493,16 @@ function MenuContent() {
             </div>
             <div className="space-y-1.5">
               <label className="text-sm text-fg-muted">父级菜单</label>
-              <select
+              <Select
                 value={form.parentId}
-                onChange={(e) => setForm((f) => ({ ...f, parentId: e.target.value }))}
-                className={`${inputClass} cursor-pointer`}
-              >
-                <option value="">无（顶级菜单）</option>
-                {parentOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(next) => setForm((f) => ({ ...f, parentId: next }))}
+                options={[
+                  { value: '', label: '无（顶级菜单）' },
+                  ...parentOptions.map((m) => ({ value: m.id, label: m.name })),
+                ]}
+                ariaLabel="父级菜单"
+                className="w-full"
+              />
             </div>
           </div>
         </div>

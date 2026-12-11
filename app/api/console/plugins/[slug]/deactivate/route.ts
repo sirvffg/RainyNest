@@ -3,6 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { resetPluginCache } from '@/lib/plugin/engine';
+import { unregisterTasksBySource } from '@/lib/scheduler';
 import { revalidateSitePages } from '@/lib/ext-installer';
 
 export const runtime = 'nodejs';
@@ -27,6 +28,8 @@ export async function POST(_req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: '禁用插件失败' }, { status: 500 });
   }
 
+  // 插件已停用：注销它注册的定时任务（停用期间不应继续执行）
+  unregisterTasksBySource(`plugin:${slug}`);
   resetPluginCache();
   revalidateSitePages();
   return NextResponse.json({ ok: true, slug, isActive: false });

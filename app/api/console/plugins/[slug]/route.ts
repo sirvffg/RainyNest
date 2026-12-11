@@ -8,6 +8,7 @@ import path from 'node:path';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { resetPluginCache } from '@/lib/plugin/engine';
+import { unregisterTasksBySource } from '@/lib/scheduler';
 import { closePluginDb } from '@/lib/plugin-db';
 import { deletePluginJsonFiles } from '@/lib/plugin/json-store';
 import { rmDirSafe, revalidateSitePages } from '@/lib/ext-installer';
@@ -73,6 +74,8 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: err instanceof Error ? err.message : '卸载失败' }, { status: 500 });
   }
 
+  // 插件已卸载：注销它注册的全部定时任务，避免残留任务继续用旧代码运行
+  unregisterTasksBySource(`plugin:${slug}`);
   resetPluginCache();
   revalidateSitePages();
   console.log(`[Plugin] ${slug} 已卸载（${keepData ? '保留数据' : '数据已删除'}）`);

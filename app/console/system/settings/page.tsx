@@ -16,6 +16,7 @@ import {
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
 import ImageInput from '@/components/admin/ImageInput';
+import Select from '@/components/admin/Select';
 
 type SettingsMap = Record<string, unknown>;
 
@@ -243,17 +244,13 @@ function SettingsContent() {
     return (
       <div key={key} className="space-y-1.5">
         <label className="text-sm text-fg-muted">{label}</label>
-        <select
+        <Select
           value={String(settings[key] ?? 'auto')}
-          onChange={(e) => set(key, e.target.value)}
-          className={inputClass}
-        >
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+          onChange={(next) => set(key, next)}
+          options={options}
+          ariaLabel={label}
+          className="w-full"
+        />
         <p className="text-xs text-fg-muted">{hint}</p>
       </div>
     );
