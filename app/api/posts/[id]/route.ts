@@ -40,6 +40,8 @@ const putSchema = z.object({
   content: z.string().optional(),
   coverImage: z.string().optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'SCHEDULED']).optional(),
+  // 定时发布的目标时间（仅 status=SCHEDULED 时使用）
+  publishedAt: z.string().optional().nullable(),
   // true = 保存（已发布文章标记「已更新」）；false = 发布（清除标记）
   markPending: z.boolean().optional(),
   isTop: z.boolean().optional(),
@@ -107,9 +109,23 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (nextStatus === 'PUBLISHED' && !nextTitle) {
     return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });
   }
-  let publishedAt = existing.publishedAt;
-  if (nextStatus === 'PUBLISHED' && !publishedAt) publishedAt = new Date();
-  if (nextStatus !== 'PUBLISHED') publishedAt = existing.status === 'PUBLISHED' ? existing.publishedAt : null;
+  // 发布时间：
+  // - 手动发布 → 若原时间是未来（原定时时间）则重置为当前，避免显示未来发布时间
+  // - 定时发布 → 使用提交的时间（缺省沿用原时间），必须是未来时间
+  // - 草稿 → 清空
+  let publishedAt: Date | null = existing.publishedAt;
+  if (nextStatus === 'PUBLISHED') {
+    if (!publishedAt || publishedAt.getTime() > Date.now()) publishedAt = new Date();
+  } else if (nextStatus === 'SCHEDULED') {
+    if (!nextTitle) return NextResponse.json({ error: '定时发布前请填写文章标题' }, { status: 400 });
+    const target = input.publishedAt ? new Date(input.publishedAt) : publishedAt;
+    if (!target || Number.isNaN(target.getTime()) || target.getTime() <= Date.now()) {
+      return NextResponse.json({ error: '请选择未来的定时发布时间' }, { status: 400 });
+    }
+    publishedAt = target;
+  } else {
+    publishedAt = null;
+  }
 
   // 已发布文章保存 → 标记已更新；发布或转草稿 → 清除标记
   let hasPendingChanges = existing.hasPendingChanges;

@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  CalendarClock,
   Inbox,
   Loader2,
   Save,
@@ -15,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { ScheduleTimePicker } from './ScheduleTimePicker';
 import { api, pickList, slugify } from '@/components/admin/utils';
 import MomarkEditor from '@/components/admin/MomarkEditor';
 import Select from '@/components/admin/Select';
@@ -31,6 +33,8 @@ export interface PostEditorInitial {
   allowComment: boolean;
   categoryId: string | null;
   tags: string[];
+  /** 定时发布时间（ISO），仅 status=SCHEDULED 时存在 */
+  scheduledAt?: string | null;
 }
 
 interface CategoryItem {
@@ -40,6 +44,17 @@ interface CategoryItem {
 
 const INPUT_CLS =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-blue-500/20';
+
+// ISO 时间 → datetime-local 输入框格式（本地时区）
+function toLocalDateTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
+    d.getMinutes()
+  )}`;
+}
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -125,6 +140,15 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
     []
   );
 
+  // 抽屉打开期间刷新定时时间的最小值 保证当天不能选到早于当前的时分
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const refresh = () => setNowMin(toLocalDateTime(new Date(Date.now() + 60_000).toISOString()));
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    return () => window.clearInterval(timer);
+  }, [settingsOpen]);
+
   const [title, setTitle] = useState(initial?.title ?? '');
   const [slug, setSlug] = useState(initial?.slug ?? '');
   const [summary, setSummary] = useState(initial?.summary ?? '');
@@ -140,6 +164,10 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [slugTouched, setSlugTouched] = useState(mode === 'edit');
   const [uploading, setUploading] = useState(false);
+  // 定时发布时间（datetime-local 格式）
+  const [scheduledAt, setScheduledAt] = useState(toLocalDateTime(initial?.scheduledAt));
+  // datetime-local 的最小可选时间（当前时间 +1 分钟），抽屉打开期间定时刷新
+  const [nowMin, setNowMin] = useState(() => toLocalDateTime(new Date(Date.now() + 60_000).toISOString()));
   // 当前进行中的操作：保存与发布各自独立转圈，互不影响
   const [pendingAction, setPendingAction] = useState<'save' | 'publish' | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -246,18 +274,36 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  /** 保存：存草稿（不发布）；发布：保存并公开 */
+  /** 保存：存草稿（不发布）；发布：保存并公开；定时发布：保存并设定发布时间 */
   async function handleSubmit(action: 'save' | 'publish') {
     if (pendingAction) return;
-    const isPublish = action === 'publish';
-    if (isPublish && !title.trim()) {
+    const scheduleTarget = scheduledAt ? new Date(scheduledAt) : null;
+    const validSchedule =
+      !!scheduleTarget && !Number.isNaN(scheduleTarget.getTime()) && scheduleTarget.getTime() > Date.now();
+    // 设置了未来的定时时间 → 点「发布」按定时发布处理（已发布文章不支持定时）
+    const isSchedule = action === 'publish' && validSchedule && status !== 'PUBLISHED';
+    const isPublish = action === 'publish' && !isSchedule;
+    if (action === 'publish' && !title.trim()) {
       toast('请输入文章标题', 'error');
       return;
     }
-    // 保存沿用当前发布状态；已发布文章保存后标记「已更新」，发布时清除
-    const nextStatus = isPublish ? 'PUBLISHED' : status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
-    // 内容没有变化时不执行保存（快照未就绪时放行）
-    if (action === 'save' && lastSavedRef.current !== null && lastSavedRef.current === buildSnapshot(nextStatus)) {
+    const scheduleTime = isSchedule ? scheduleTarget : null;
+    // 保存沿用当前发布状态（含定时发布）；已发布文章保存后标记「已更新」，发布时清除
+    const nextStatus = isPublish
+      ? 'PUBLISHED'
+      : isSchedule
+        ? 'SCHEDULED'
+        : status === 'PUBLISHED'
+          ? 'PUBLISHED'
+          : status === 'SCHEDULED'
+            ? 'SCHEDULED'
+            : 'DRAFT';
+    // 内容没有变化时不执行保存（快照未就绪时放行；定时发布是独立动作，不做去重）
+    if (
+      action === 'save' &&
+      lastSavedRef.current !== null &&
+      lastSavedRef.current === buildSnapshot(nextStatus)
+    ) {
       toast('内容没有变化 无需保存');
       return;
     }
@@ -269,6 +315,8 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
       content,
       coverImage: coverImage.trim(),
       status: nextStatus,
+      // 定时发布提交目标时间；保存定时文章时不传，沿用服务端已存的时间
+      publishedAt: scheduleTime ? scheduleTime.toISOString() : undefined,
       // 已发布文章执行保存（非发布）→ 标记已更新；发布 → 清除
       markPending: !isPublish && nextStatus === 'PUBLISHED',
       isTop,
@@ -285,6 +333,9 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
         if (isPublish) {
           toast('文章已发布');
           router.push('/console/posts');
+        } else if (isSchedule) {
+          toast(`已设为定时发布 ${scheduledAt.replace('T', ' ')}`);
+          router.push('/console/posts');
         } else if (created?.id) {
           toast('草稿已保存');
           router.replace(`/console/posts/${created.id}/edit`);
@@ -295,9 +346,13 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
       } else {
         await api(`/api/posts/${postId}`, { method: 'PUT', body: JSON.stringify(body) });
         setStatus(nextStatus);
+        // 手动发布后清除本地定时时间（服务端已重置为当前时间）
+        if (isPublish) setScheduledAt('');
         lastSavedRef.current = buildSnapshot(nextStatus);
-        toast(isPublish ? '文章已发布' : '草稿已保存');
-        if (isPublish) router.push('/console/posts');
+        toast(
+          isPublish ? '文章已发布' : isSchedule ? `已设为定时发布 ${scheduledAt.replace('T', ' ')}` : '草稿已保存'
+        );
+        if (isPublish || isSchedule) router.push('/console/posts');
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : '保存失败 请重试', 'error');
@@ -305,6 +360,30 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
       setPendingAction(null);
     }
   }
+
+  // 设置了未来的定时时间时 顶部发布按钮语义变为定时发布（已发布文章除外）
+  const publishAsSchedule = (() => {
+    if (!scheduledAt || status === 'PUBLISHED') return false;
+    const t = new Date(scheduledAt).getTime();
+    return !Number.isNaN(t) && t > Date.now();
+  })();
+
+  // 定时时间快捷选项（一小时后 / 今晚 20:00 / 明早 09:00，早于当前时间的自动隐藏）
+  const schedulePresets = (() => {
+    const now = new Date();
+    const at = (d: Date) => toLocalDateTime(d.toISOString());
+    const inHour = new Date(now.getTime() + 3600_000);
+    const tonight = new Date(now);
+    tonight.setHours(20, 0, 0, 0);
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(9, 0, 0, 0);
+    return [
+      { label: '一小时后', value: at(inHour) },
+      { label: '今晚 20:00', value: at(tonight) },
+      { label: '明早 09:00', value: at(tomorrow) },
+    ].filter((p) => p.value >= nowMin);
+  })();
 
   if (notFound) {
     return (
@@ -329,7 +408,7 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
           <div className="flex items-center gap-2">
             <Link
               href="/console/posts/article"
-              className="inline-flex items-center gap-1.5 text-sm text-fg-muted transition-all duration-200 hover:text-primary active:scale-95"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-line px-3 text-sm leading-none text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
             >
               <ArrowLeft className="h-4 w-4" />
               <span className="hidden sm:inline">返回列表</span>
@@ -355,10 +434,19 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               type="button"
               onClick={() => handleSubmit('publish')}
               disabled={pendingAction !== null}
-              className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5 disabled:cursor-not-allowed"
+              title={publishAsSchedule ? `按定时时间发布 ${scheduledAt.replace('T', ' ')}` : undefined}
+              className={
+                publishAsSchedule
+                  ? 'inline-flex h-8 items-center justify-center gap-1.5 rounded border border-amber-300 px-3 text-sm font-medium leading-none text-amber-600 transition-all duration-200 hover:bg-amber-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60'
+                  : 'liquid-btn liquid-btn-sm inline-flex items-center gap-1.5 disabled:cursor-not-allowed'
+              }
             >
-              {pendingAction === 'publish' && <Loader2 className="h-4 w-4 animate-spin" />}
-              发布
+              {pendingAction === 'publish' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : publishAsSchedule ? (
+                <CalendarClock className="h-4 w-4" />
+              ) : null}
+              {publishAsSchedule ? '定时发布' : '发布'}
             </button>
           </div>,
           headerSlot
@@ -527,6 +615,81 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               <span className="text-sm text-fg-muted">置顶文章</span>
               <Switch checked={isTop} onChange={setIsTop} />
             </div>
+          </section>
+
+          <section className="space-y-3 rounded-lg border border-line bg-bg p-4">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="h-4 w-4 text-amber-600" />
+              <span className="text-sm font-medium">定时发布</span>
+              {status === 'SCHEDULED' && (
+                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-600">当前已定时</span>
+              )}
+            </div>
+            {status === 'PUBLISHED' ? (
+              // 已发布文章不支持再定时发布
+              <p className="anim-fade-in flex items-center gap-1.5 rounded-md bg-bg-secondary/70 px-2.5 py-2 text-xs text-fg-muted">
+                <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                文章已发布 无需定时发布
+              </p>
+            ) : (
+              <>
+            <p className="text-xs text-fg-muted">
+              填写时间后点顶部「发布」即按定时发布 到点由系统自动发布 需要先填写标题
+            </p>
+            <div className="group">
+              <ScheduleTimePicker
+                value={scheduledAt}
+                min={nowMin}
+                onChange={(value) => {
+                  // 当天选择早于当前时分时自动抬到当前时间
+                  if (value && value < nowMin) {
+                    setScheduledAt(nowMin);
+                    toast('定时时间不能早于当前时间 已调整到当前时间', 'error');
+                    return;
+                  }
+                  setScheduledAt(value);
+                }}
+                onClear={() => setScheduledAt('')}
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {schedulePresets.map((preset) => {
+                  const active = scheduledAt === preset.value;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setScheduledAt(preset.value)}
+                      className={`anim-fade-in rounded-full border px-2.5 py-1 text-[11px] transition-all duration-200 active:scale-95 ${
+                        active
+                          ? 'border-amber-300 bg-amber-50 text-amber-600'
+                          : 'border-line text-fg-muted hover:border-primary hover:text-primary'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                {scheduledAt && (
+                  <button
+                    type="button"
+                    onClick={() => setScheduledAt('')}
+                    title="清除定时时间"
+                    className="anim-scale-in ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-line px-2.5 py-1 text-[11px] text-fg-muted transition-all duration-200 hover:border-red-400 hover:bg-red-50 hover:text-red-500 active:scale-95"
+                  >
+                    <X className="h-3 w-3" />
+                    清除
+                  </button>
+                )}
+              </div>
+              {scheduledAt && (
+                <p className="anim-fade-in mt-2 flex items-center gap-1.5 rounded-md bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-700">
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  将于 {scheduledAt.replace('T', ' ')} 自动发布
+                </p>
+              )}
+            </div>
+              </>
+            )}
           </section>
             </div>
           </div>

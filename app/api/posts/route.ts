@@ -102,6 +102,8 @@ const postSchema = z.object({
   content: z.string().optional(),
   coverImage: z.string().optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'SCHEDULED']).optional(),
+  // 定时发布的目标时间（仅 status=SCHEDULED 时使用）
+  publishedAt: z.string().optional().nullable(),
   isTop: z.boolean().optional(),
   allowComment: z.boolean().optional(),
   categoryId: z.string().optional().nullable(),
@@ -162,6 +164,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });
   }
 
+  // 定时发布：必须有未来时间
+  let scheduledAt: Date | null = null;
+  if (status === 'SCHEDULED') {
+    if (!title) return NextResponse.json({ error: '定时发布前请填写文章标题' }, { status: 400 });
+    const target = input.publishedAt ? new Date(input.publishedAt) : null;
+    if (!target || Number.isNaN(target.getTime()) || target.getTime() <= Date.now()) {
+      return NextResponse.json({ error: '请选择未来的定时发布时间' }, { status: 400 });
+    }
+    scheduledAt = target;
+  }
+
   // 构造 data，先跑插件扩展点（插件可写 meta.patch 覆盖字段）
   let html: string | null = null;
   try {
@@ -183,7 +196,7 @@ export async function POST(req: NextRequest) {
     allowComment: input.allowComment ?? true,
     categoryId: input.categoryId ?? null,
     words: content.length,
-    publishedAt: status === 'PUBLISHED' ? new Date() : null,
+    publishedAt: status === 'PUBLISHED' ? new Date() : scheduledAt,
   };
 
   const meta = { patch: {} as Record<string, unknown> };

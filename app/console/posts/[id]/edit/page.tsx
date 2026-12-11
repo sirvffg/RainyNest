@@ -35,6 +35,8 @@ export default async function EditPostPage({ params }: { params: Promise<{ id: s
         content: data?.content ?? '',
         coverImage: data?.coverImage ?? '',
         status: data?.status ?? 'DRAFT',
+        // 定时文章把已存的定时时间回填到设置抽屉
+        scheduledAt: data?.status === 'SCHEDULED' ? data?.publishedAt ?? null : null,
         isTop: Boolean(data?.isTop),
         allowComment: data?.allowComment ?? true,
         categoryId: data?.categoryId ?? null,

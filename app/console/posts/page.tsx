@@ -323,7 +323,15 @@ export default function PostsPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-fg-muted">
-                      {post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}
+                      {post.publishedAt && post.status === 'PUBLISHED' ? (
+                        formatDate(post.publishedAt)
+                      ) : post.publishedAt && post.status === 'SCHEDULED' ? (
+                        <span className="text-amber-600" title="定时发布">
+                          {formatDate(post.publishedAt)}
+                        </span>
+                      ) : (
+                        '-'
+                      )}
                     </td>
                     {fields.map((f) => (
                       <td key={f.key} className="px-4 py-3 text-xs text-fg-muted">
@@ -395,7 +403,14 @@ export default function PostsPage() {
                   <span>分类：{post.category?.name ?? '未分类'}</span>
                   <span>访问量 {post.views.toLocaleString('zh-CN')}</span>
                   <span>评论 {post._count?.comments ?? 0}</span>
-                  <span>{post.status === 'PUBLISHED' && post.publishedAt ? formatDate(post.publishedAt) : '-'}</span>
+                  <span
+                    className={post.status === 'SCHEDULED' && post.publishedAt ? 'text-amber-600' : undefined}
+                    title={post.status === 'SCHEDULED' ? '定时发布' : undefined}
+                  >
+                    {post.publishedAt && (post.status === 'PUBLISHED' || post.status === 'SCHEDULED')
+                      ? formatDate(post.publishedAt)
+                      : '-'}
+                  </span>
                   {post.isTop && <span>已置顶</span>}
                 </div>
                 {fields.length > 0 && (
