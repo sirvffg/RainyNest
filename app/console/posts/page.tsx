@@ -94,6 +94,11 @@ function statusTitle(status: string, hasPendingChanges?: boolean) {
   return STATUS_TEXT[status] ?? status;
 }
 
+// 草稿未发布的标题标红
+function statusTitleClass(status: string) {
+  return status === 'DRAFT' ? ' text-red-500' : '';
+}
+
 export default function PostsPage() {
   const [input, setInput] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -299,7 +304,9 @@ export default function PostsPage() {
                         <div className="min-w-0">
                           <Link
                             href={`/console/posts/${post.id}/edit`}
-                            className="flex items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
+                            className={`flex items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary${statusTitleClass(
+                              post.status
+                            )}`}
                           >
                             {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
                             <span
@@ -389,7 +396,9 @@ export default function PostsPage() {
                 <div className="flex items-start justify-between gap-2">
                   <Link
                     href={`/console/posts/${post.id}/edit`}
-                    className="flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary"
+                    className={`flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary${statusTitleClass(
+                      post.status
+                    )}`}
                   >
                     {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
                     <span

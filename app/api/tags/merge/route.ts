@@ -43,6 +43,17 @@ export async function POST(req: NextRequest) {
     select: { postId: true },
   });
 
+  // 目标标签已关联的文章，用于计算真正新增的关联数（差集）
+  const existingTargetLinks = links.length
+    ? await db.postTag.findMany({
+        where: { tagId: targetId, postId: { in: links.map((link) => link.postId) } },
+        select: { postId: true },
+      })
+    : [];
+  const existingPostIds = new Set(existingTargetLinks.map((link) => link.postId));
+  const added = links.filter((link) => !existingPostIds.has(link.postId)).length;
+  const skipped = links.length - added;
+
   try {
     // SQLite 不支持 createMany skipDuplicates，用 upsert 保证不重复关联
     await db.$transaction([
@@ -62,5 +73,11 @@ export async function POST(req: NextRequest) {
   }
 
   revalidatePath('/', 'layout');
-  return NextResponse.json({ ok: true, moved: links.length, source: source.name, target: target.name });
+  return NextResponse.json({
+    ok: true,
+    moved: added,
+    skipped,
+    source: source.name,
+    target: target.name,
+  });
 }

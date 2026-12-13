@@ -402,21 +402,10 @@ model SiteSetting {
   enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
 
-  // Markdown 渲染开关
-  codeShowLineNumbers    Boolean @default(true)
-  codeCollapsible        Boolean @default(true)
-  codeCollapseThreshold  Int     @default(15)
+  // Markdown 渲染开关（仅保留渲染内核实际读取的项）
   codeLanguageBadge      Boolean @default(true)
-  enableCallouts         Boolean @default(true)
-  enableMath             Boolean @default(true)
   enableWikiLink         Boolean @default(false)
-  enableReadingTime      Boolean @default(true)
   enableEmailProtection  Boolean @default(true)
-  enableSectionize       Boolean @default(false)
-  codeTabGroup           Boolean @default(true)
-  enableFigure           Boolean @default(true)
-  enableMermaid          Boolean @default(false)
-  enablePlantuml         Boolean @default(false)
 
   // SMTP
   smtpHost    String?

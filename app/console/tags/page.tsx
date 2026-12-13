@@ -123,11 +123,17 @@ function TagsPageInner() {
     if (!mergeSource || !mergeTargetId || merging) return;
     setMerging(true);
     try {
-      const result = await api<{ moved?: number; target?: string }>('/api/tags/merge', {
+      const result = await api<{ moved?: number; skipped?: number; target?: string }>('/api/tags/merge', {
         method: 'POST',
         body: JSON.stringify({ sourceId: mergeSource.id, targetId: mergeTargetId }),
       });
-      toast(`已合并「${mergeSource.name}」到「${result.target ?? ''}」，迁移 ${result.moved ?? 0} 篇文章关联`);
+      const moved = result.moved ?? 0;
+      const skipped = result.skipped ?? 0;
+      toast(
+        skipped > 0
+          ? `已合并「${mergeSource.name}」到「${result.target ?? ''}」，新增 ${moved} 篇文章关联，${skipped} 篇原本已包含该标签`
+          : `已合并「${mergeSource.name}」到「${result.target ?? ''}」，迁移 ${moved} 篇文章关联`
+      );
       if (editingId === mergeSource.id) resetForm();
       setMergeSource(null);
       setMergeTargetId('');

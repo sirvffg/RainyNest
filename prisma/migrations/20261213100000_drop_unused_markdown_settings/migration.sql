@@ -1,0 +1,12 @@
+-- 渲染内核切换为 Momark 后，以下 Markdown 开关不再被读取，按站点设置页精简结果删除
+ALTER TABLE "SiteSetting" DROP COLUMN "codeShowLineNumbers";
+ALTER TABLE "SiteSetting" DROP COLUMN "codeCollapsible";
+ALTER TABLE "SiteSetting" DROP COLUMN "codeCollapseThreshold";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableCallouts";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableMath";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableReadingTime";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableSectionize";
+ALTER TABLE "SiteSetting" DROP COLUMN "codeTabGroup";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableFigure";
+ALTER TABLE "SiteSetting" DROP COLUMN "enableMermaid";
+ALTER TABLE "SiteSetting" DROP COLUMN "enablePlantuml";

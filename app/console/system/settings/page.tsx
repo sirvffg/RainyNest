@@ -130,7 +130,6 @@ function SettingsContent() {
     try {
       const body: SettingsMap = { ...settings };
       // 数字字段空值兜底
-      if (body.codeCollapseThreshold == null || body.codeCollapseThreshold === '') body.codeCollapseThreshold = 15;
       if (body.smtpPort == null || body.smtpPort === '') body.smtpPort = null;
       const res = await fetch('/api/console/settings', {
         method: 'PUT',
@@ -372,19 +371,9 @@ function SettingsContent() {
 
           {activeTab === 'markdown' && (
             <>
-              {toggleRow('codeShowLineNumbers', '代码块显示行号')}
-              {toggleRow('codeCollapsible', '代码块可折叠', '超过阈值的代码块自动折叠')}
-              {number('codeCollapseThreshold', '折叠阈值（行数）')}
-              {toggleRow('enableCallouts', '启用 Callout 提示块')}
-              {toggleRow('enableMath', '启用数学公式渲染')}
+              {/* 仅保留渲染内核实际生效的开关 其余语法能力由 Momark 内核默认处理 */}
               {toggleRow('enableWikiLink', '启用 WikiLink 语法', '支持 [[页面名]] 双链')}
-              {toggleRow('enableReadingTime', '显示阅读时长')}
               {toggleRow('enableEmailProtection', '邮箱地址防爬保护')}
-              {toggleRow('enableSectionize', '按标题分节', '为渲染后的章节添加分节容器')}
-              {toggleRow('codeTabGroup', '代码块分组', '把相邻代码块渲染为可切换 Tab')}
-              {toggleRow('enableFigure', '图片自动图注', '图片渲染为 figure + alt 图注')}
-              {toggleRow('enableMermaid', '启用 Mermaid 图表', '```mermaid 代码块渲染为流程图')}
-              {toggleRow('enablePlantuml', '启用 PlantUML 图表', '```plantuml 代码块渲染为时序图/类图')}
             </>
           )}
 
