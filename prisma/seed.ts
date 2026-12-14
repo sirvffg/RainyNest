@@ -63,6 +63,8 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   { name: 'theme:uninstall', displayName: '卸载主题', group: '扩展' },
   { name: 'theme:config', displayName: '主题配置', group: '扩展' },
   { name: 'theme:activate', displayName: '激活主题', group: '扩展' },
+  // 工具
+  { name: 'tool:maintenance', displayName: '维护操作（清缓存 重建索引）', group: '工具' },
   // 控制台
   { name: 'console:login', displayName: '访问后台', group: '控制台' },
   { name: 'console:access', displayName: '调用后台接口', group: '控制台' },

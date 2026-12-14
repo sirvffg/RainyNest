@@ -3,27 +3,38 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
+import { importThemeRoleTemplates } from '@/lib/theme-role-templates';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// 角色列表 + 全部权限（前端按 group 分组展示）
+// 角色列表 + 全部权限 + 插件/主题注册的角色模板（前端按 group 分组展示）
 export async function GET() {
   const check = await requirePermission('role:list');
   if (check) return check;
 
-  const [list, permissions] = await Promise.all([
+  // 打开角色页时顺带同步主题声明的角色模板（幂等）
+  try {
+    await importThemeRoleTemplates();
+  } catch { /* 主题模板导入失败不影响列表 */ }
+
+  const [list, permissions, templates] = await Promise.all([
     db.role.findMany({
       include: {
         permissions: { include: { permission: true } },
+        roleTemplate: { select: { name: true, displayName: true, pluginSlug: true } },
         _count: { select: { users: true } },
       },
       orderBy: { createdAt: 'asc' },
     }),
     db.permission.findMany({ orderBy: [{ group: 'asc' }, { name: 'asc' }] }),
+    db.roleTemplate.findMany({
+      include: { permissions: { include: { permission: true } } },
+      orderBy: [{ pluginSlug: 'asc' }, { name: 'asc' }],
+    }),
   ]);
 
-  return NextResponse.json({ list, permissions });
+  return NextResponse.json({ list, permissions, templates });
 }
 
 const createSchema = z.object({

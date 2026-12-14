@@ -5,7 +5,7 @@ import { z } from 'zod';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { revalidatePath } from 'next/cache';
-import { requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { clearSiteSettingCache } from '@/lib/site';
 import { clearThemeCache } from '@/lib/theme';
 import { resetPluginCache } from '@/lib/plugin/engine';
@@ -62,10 +62,9 @@ function rebuildFtsIndex(): void {
 }
 
 export async function POST(req: NextRequest) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  // 维护操作会重置浏览量、重建索引、刷新 ISR，属于写操作，必须有权限
+  const check = await requirePermission('tool:maintenance');
+  if (check) return check;
 
   let body: unknown;
   try {

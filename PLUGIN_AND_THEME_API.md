@@ -259,11 +259,18 @@ interface PluginJsonStore {
 | 扩展点 | 返回 | 说明 |
 |--------|------|------|
 | `dashboardWidget` | `DashboardWidgetDef[]` | 仪表盘卡片 |
+| `dashboardQuickAction` | `QuickActionDef[]` | 仪表盘快捷入口 |
 | `injectSidebarWidget` | `SidebarWidgetDef[]` | 前台侧栏小组件（按 order 排序） |
-| `postListItemOperation` | `ListItemOperationDef[]` | 后台文章列表每行追加操作按钮 |
+| `injectHeaderAction` | `HeaderActionDef[]` | 前台顶栏按钮 |
+| `editorCreate` | `EditorActionDef[]` | 编辑器工具栏按钮 |
+| `postListItemOperation` / `pageListItemOperation` / `commentListItemOperation` / `replyListItemOperation` / `pluginListItemOperation` / `themeListItemOperation` / `attachmentListItemOperation` / `backupListItemOperation` | `ListItemOperationDef[]` | 后台各列表的每行操作按钮 |
+| `postListItemField` / `pageListItemField` / `pluginListItemField` | `ListItemFieldDef[]` | 后台列表追加列 |
+| `pluginDetailTab` / `themeListTab` / `attachmentSelectorTab` / `pluginInstallTab` / `backupTab` / `userDetailTab` | `TabDef[]` | 后台详情页 Tab |
 | `customAdminRoutes` | `AdminRouteDef[]` | 后台自定义页面（自动挂到 `/console/plugin-ext/<slug>/...`） |
 | `customFrontendRoutes` | `FrontendRouteDef[]` | 前台自定义页面 |
 | `customApi` | `CustomApiRouteDef[]` | 自定义 API 路由（直接接入 Next.js Request handler） |
+
+> 按钮可以自主渲染，入口通过上表扩展点声明即可；重点是按钮触发的操作必须在服务端校验权限——`permissions` 只控制按钮显不显示，`customApi` 的 `auth: true` 也只判断登录。完整规范见 `RainyNest_Dev/docs/PLUGIN_DEV.md` 的 4.10 节。
 
 #### 5.8 搜索
 
