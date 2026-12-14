@@ -17,7 +17,7 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// plugins/sitemap-enhance/index.ts
+// packages/plugins/sitemap-enhance/index.ts
 var index_exports = {};
 __export(index_exports, {
   default: () => sitemapEnhancePlugin
@@ -35,6 +35,7 @@ function sitemapEnhancePlugin(ctx) {
       {
         method: "GET",
         path: "/sitemap.xml",
+        // 公开接口：sitemap 必须允许搜索引擎匿名抓取，只输出已发布内容的标题与链接
         auth: false,
         handler: async () => {
           const base = (ctx.site?.url || "http://localhost:3000").replace(/\/$/, "");
