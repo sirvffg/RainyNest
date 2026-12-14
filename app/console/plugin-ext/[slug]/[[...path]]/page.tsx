@@ -2,8 +2,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, Puzzle } from 'lucide-react';
+import { ArrowLeft, Puzzle, ShieldAlert } from 'lucide-react';
 import { bootPlugins, getLoadedPlugins } from '@/lib/plugin/engine';
+import { getDeclaredPermissionNames } from '@/lib/plugin/manifest';
+import { auth } from '@/lib/auth';
+import { hasPermission } from '@/lib/api-auth';
 
 // Turbopack 禁止 RSC 静态 import react-dom/server → 运行时 require 绕过
 const { renderToStaticMarkup } = process
@@ -32,6 +35,22 @@ export default async function PluginAdminPage({ params }: Params) {
   const routePath = (path ?? []).join('/');
   const route = routes.find((r) => r.path === routePath) ?? (routePath ? undefined : routes[0]);
   if (!plugin || !route) notFound();
+
+  // 插件自定义后台页面权限：清单声明 plugin:<slug>:page 时，服务端校验（超管 * 放行）
+  const pagePermission = `plugin:${slug}:page`;
+  const declared = getDeclaredPermissionNames(plugin.meta);
+  if (declared.includes(pagePermission)) {
+    const session = await auth();
+    if (!hasPermission(session, pagePermission)) {
+      return (
+        <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-10 text-center">
+          <ShieldAlert className="mx-auto h-10 w-10 text-fg-muted/50" strokeWidth={1.5} />
+          <p className="mt-3 text-sm font-medium">没有访问该插件页面的权限</p>
+          <p className="mt-1 text-xs text-fg-muted">需要权限 {pagePermission}</p>
+        </div>
+      );
+    }
+  }
 
   // 组件由插件预编译产物提供（nodeRequire 加载，不在 Next RSC 模块图内）
   // 因此用 renderToStaticMarkup 输出静态 HTML；交互通过原生 <form> 走插件 customApi

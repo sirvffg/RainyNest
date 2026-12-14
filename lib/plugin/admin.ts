@@ -2,6 +2,7 @@
 // 汇总所有已加载插件的 customAdminRoutes，供 ConsoleShell 渲染「插件」菜单组
 import 'server-only';
 import { bootPlugins, getLoadedPlugins } from './engine';
+import { getDeclaredPermissionNames } from './manifest';
 
 export interface PluginNavItem {
   slug: string;
@@ -13,7 +14,7 @@ export interface PluginNavItem {
   group?: string;
 }
 
-export async function getPluginNavItems(): Promise<PluginNavItem[]> {
+export async function getPluginNavItems(permissions: string[] = []): Promise<PluginNavItem[]> {
   try {
     await bootPlugins();
   } catch {
@@ -22,6 +23,12 @@ export async function getPluginNavItems(): Promise<PluginNavItem[]> {
 
   const items: PluginNavItem[] = [];
   for (const plugin of getLoadedPlugins()) {
+    // 插件自定义后台页面的权限点：plugin:<slug>:page（清单声明了才生效，超管 * 放行）
+    const pagePermission = `plugin:${plugin.slug}:page`;
+    const declared = getDeclaredPermissionNames(plugin.meta);
+    if (declared.includes(pagePermission) && !permissions.includes('*') && !permissions.includes(pagePermission)) {
+      continue;
+    }
     for (const route of plugin.handlers.customAdminRoutes ?? []) {
       items.push({
         slug: plugin.slug,

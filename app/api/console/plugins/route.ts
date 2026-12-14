@@ -2,8 +2,9 @@
 import { NextResponse } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
-import { requireSession } from '@/lib/api-auth';
+import { requireSession, hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { getDeclaredPermissionNames } from '@/lib/plugin/manifest';
 import { getPluginConfigStore } from '@/lib/plugin/json-store';
 import { getCoreVersion, satisfiesCoreVersion } from '@/lib/plugin/semver';
 
@@ -78,6 +79,15 @@ export async function GET() {
       updatedAt: p.updatedAt,
       missing: true,
     });
+  }
+
+  // 后台「配置」入口：宿主权限 plugin:config，再叠加插件清单声明的权限（未声明视为不限制）
+  // 前端只按 canConfig 隐藏按钮，真正的写操作仍由 config 接口在服务端二次校验
+  const canConfigBase = hasPermission(session, 'plugin:config');
+  for (const item of list) {
+    const declared = getDeclaredPermissionNames(item);
+    item.canConfig =
+      canConfigBase && (declared.length === 0 || declared.some((name) => hasPermission(session, name)));
   }
 
   // 插件扩展点：列表字段 / 行操作 / 插件详情 Tab

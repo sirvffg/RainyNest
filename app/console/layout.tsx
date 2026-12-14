@@ -21,8 +21,8 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     roles: session.user.roles ?? [],
   };
 
-  // 插件注入的后台菜单（customAdminRoutes 扩展点）
-  const pluginNav = await getPluginNavItems();
+  // 插件注入的后台菜单（customAdminRoutes 扩展点）：按 plugin:<slug>:page 权限过滤
+  const pluginNav = await getPluginNavItems(session.user.permissions ?? []);
 
   return <ConsoleShell user={user} pluginNav={pluginNav}>{children}</ConsoleShell>;
 }

@@ -15,6 +15,8 @@ interface PluginItem {
   author?: string | null;
   isActive: boolean;
   source?: 'builtin' | 'uploaded' | string;
+  /** 是否可配置：宿主 plugin:config + 插件清单声明的权限（服务端计算） */
+  canConfig?: boolean;
   /** 插件 pluginListItemField 渲染结果 */
   _fields?: Record<string, string>;
   configSchema?: ConfigSchema | null;
@@ -262,14 +264,16 @@ function PluginsContent() {
                   {toggling === plugin.slug ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
                   {toggling === plugin.slug ? '处理中' : plugin.isActive ? '停用' : '启用'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openConfig(plugin)}
-                  className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
-                >
-                  <Settings2 className="h-4 w-4" />
-                  配置
-                </button>
+                {plugin.canConfig !== false && (
+                  <button
+                    type="button"
+                    onClick={() => openConfig(plugin)}
+                    className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                  >
+                    <Settings2 className="h-4 w-4" />
+                    配置
+                  </button>
+                )}
                 {plugin.source !== 'builtin' && (
                   <button
                     type="button"

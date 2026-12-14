@@ -1,7 +1,8 @@
 // app/api/console/plugins/[slug]/config/route.ts — 插件配置保存（db/plugins-json/<slug>.config.json）
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
-import { requirePermission } from '@/lib/api-auth';
+import { requireSession, hasPermission } from '@/lib/api-auth';
+import { getDeclaredPermissionNames, readPluginManifest } from '@/lib/plugin/manifest';
 import { resetPluginCache } from '@/lib/plugin/engine';
 import { revalidateSitePages } from '@/lib/ext-installer';
 import { getPluginConfigStore } from '@/lib/plugin/json-store';
@@ -15,10 +16,21 @@ const putSchema = z.object({
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('plugin:config');
-  if (check) return check;
-
   const { slug } = await params;
+
+  // 宿主权限：允许修改插件配置
+  const session = await requireSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: '未登录' }, { status: 401 });
+  }
+  if (!hasPermission(session, 'plugin:config')) {
+    return NextResponse.json({ error: '没有执行此操作的权限' }, { status: 403 });
+  }
+  // 插件权限：清单声明了 permissions 时，还必须拥有其中任一（超管 * 放行；未声明视为不限制）
+  const declared = getDeclaredPermissionNames(readPluginManifest(slug));
+  if (declared.length > 0 && !declared.some((name) => hasPermission(session, name))) {
+    return NextResponse.json({ error: '没有配置该插件的权限' }, { status: 403 });
+  }
 
   let body: unknown;
   try {
