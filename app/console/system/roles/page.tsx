@@ -20,7 +20,17 @@ interface RoleItem {
   description: string | null;
   builtIn: boolean;
   permissions: { permissionId: string; permission: PermissionInfo }[];
+  roleTemplate?: { name: string; displayName: string; pluginSlug: string | null } | null;
   _count?: { users: number };
+}
+
+interface RoleTemplateItem {
+  id: string;
+  name: string;
+  displayName: string;
+  description: string | null;
+  pluginSlug: string | null;
+  permissions: { permissionId: string; permission: PermissionInfo }[];
 }
 
 const inputClass =
@@ -38,6 +48,7 @@ function RolesContent() {
   const toast = useToast();
   const [list, setList] = useState<RoleItem[]>([]);
   const [permissions, setPermissions] = useState<PermissionInfo[]>([]);
+  const [templates, setTemplates] = useState<RoleTemplateItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<RoleItem | null>(null);
@@ -49,6 +60,7 @@ function RolesContent() {
     displayName: '',
     description: '',
     permissionIds: [] as string[],
+    templateId: '',
   });
 
   const load = useCallback(async () => {
@@ -58,6 +70,7 @@ function RolesContent() {
       const data = await res.json();
       setList(data.list ?? []);
       setPermissions(data.permissions ?? []);
+      setTemplates(data.templates ?? []);
     } catch {
       toast('加载角色列表失败', 'error');
     }
@@ -81,8 +94,25 @@ function RolesContent() {
 
   function openCreate() {
     setEditing(null);
-    setForm({ name: '', displayName: '', description: '', permissionIds: [] });
+    setForm({ name: '', displayName: '', description: '', permissionIds: [], templateId: '' });
     setModalOpen(true);
+  }
+
+  // 选择插件注册的角色模板：自动填名称与模板权限
+  function applyTemplate(templateId: string) {
+    const template = templates.find((t) => t.id === templateId);
+    if (!template) {
+      setForm((f) => ({ ...f, templateId: '' }));
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      templateId,
+      name: f.name || template.name,
+      displayName: f.displayName || template.displayName,
+      description: f.description || template.description || '',
+      permissionIds: template.permissions.map((p) => p.permissionId),
+    }));
   }
 
   function openEdit(role: RoleItem) {
@@ -92,6 +122,7 @@ function RolesContent() {
       displayName: role.displayName,
       description: role.description || '',
       permissionIds: role.permissions.map((p) => p.permissionId),
+      templateId: '',
     });
     setModalOpen(true);
   }
@@ -133,6 +164,7 @@ function RolesContent() {
                 displayName: form.displayName,
                 description: form.description,
                 permissionIds: form.permissionIds,
+                ...(form.templateId ? { templateId: form.templateId } : {}),
               },
         ),
       });
@@ -200,6 +232,11 @@ function RolesContent() {
                     {role.builtIn && (
                       <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">内置</span>
                     )}
+                    {role.roleTemplate && (
+                      <span className="rounded-full border border-line px-2 py-0.5 text-xs text-fg-muted">
+                        模板 {role.roleTemplate.displayName}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 truncate text-xs text-fg-muted">
                     {role.description || `共 ${role.permissions.length} 项权限`}
@@ -266,6 +303,26 @@ function RolesContent() {
         }
       >
         <div className="flex min-h-0 flex-1 flex-col space-y-4">
+          {!editing && templates.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-sm text-fg-muted">从模板创建</label>
+              <select
+                value={form.templateId}
+                onChange={(e) => applyTemplate(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">不套用模板 手动选择权限</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.displayName}（{t.pluginSlug || '未标注来源'} · {t.permissions.length} 项权限）
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-fg-muted">
+                模板由插件注册 选中后自动带上它声明的权限
+              </p>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label className="text-sm text-fg-muted">角色标识 *</label>

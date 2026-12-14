@@ -3,20 +3,14 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
-import { importThemeRoleTemplates } from '@/lib/theme-role-templates';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// 角色列表 + 全部权限 + 插件/主题注册的角色模板（前端按 group 分组展示）
+// 角色列表 + 全部权限 + 插件注册的角色模板（前端按 group 分组展示）
 export async function GET() {
   const check = await requirePermission('role:list');
   if (check) return check;
-
-  // 打开角色页时顺带同步主题声明的角色模板（幂等）
-  try {
-    await importThemeRoleTemplates();
-  } catch { /* 主题模板导入失败不影响列表 */ }
 
   const [list, permissions, templates] = await Promise.all([
     db.role.findMany({
@@ -46,6 +40,8 @@ const createSchema = z.object({
   displayName: z.string().trim().min(1, '角色名称不能为空').max(50),
   description: z.string().max(200).optional().nullable(),
   permissionIds: z.array(z.string()).optional(),
+  /** 从插件注册的角色模板创建：未传 permissionIds 时自动带上模板权限 */
+  templateId: z.string().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -57,11 +53,25 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { name, displayName, description, permissionIds } = parsed.data;
+  const { name, displayName, description, permissionIds, templateId } = parsed.data;
+
+  // 模板权限：没显式传 permissionIds 时用模板自带的权限
+  let template = null;
+  if (templateId) {
+    template = await db.roleTemplate.findUnique({
+      where: { id: templateId },
+      include: { permissions: { select: { permissionId: true } } },
+    });
+    if (!template) return NextResponse.json({ error: '角色模板不存在' }, { status: 400 });
+  }
+
+  const wanted = permissionIds && permissionIds.length > 0
+    ? permissionIds
+    : template?.permissions.map((p) => p.permissionId) ?? [];
 
   // 只关联真实存在的权限，避免外键错误
-  const validPermissions = permissionIds?.length
-    ? await db.permission.findMany({ where: { id: { in: permissionIds } }, select: { id: true } })
+  const validPermissions = wanted.length
+    ? await db.permission.findMany({ where: { id: { in: wanted } }, select: { id: true } })
     : [];
 
   try {
@@ -70,10 +80,12 @@ export async function POST(req: NextRequest) {
         name,
         displayName,
         description: description || null,
+        ...(template ? { roleTemplateId: template.id } : {}),
         permissions: { create: validPermissions.map((p) => ({ permissionId: p.id })) },
       },
       include: {
         permissions: { include: { permission: true } },
+        roleTemplate: { select: { name: true, displayName: true, pluginSlug: true } },
         _count: { select: { users: true } },
       },
     });

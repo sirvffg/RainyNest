@@ -2,6 +2,7 @@
 // 内置插件（source=builtin）只允许停用不允许卸载；上传插件删除目录 + DB 记录
 // keepData=1 保留插件数据（db/plugins-db/<slug>.db 与 db/plugins-json/<slug>.run.json、.config.json），
 // 否则连数据一起删除
+// 无论是否保留数据，都会清理插件注册在系统侧的 RBAC 数据（权限点、角色模板及其绑定）
 import { NextResponse, NextRequest } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,16 +32,23 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: '插件不存在' }, { status: 404 });
   }
   // 内置插件（native）不允许卸载：以磁盘清单为准
+  // 同时记录清单里声明的权限点与角色模板，卸载后要清理系统侧注册项，避免数据库残留
+  type DiskManifest = {
+    native?: boolean;
+    permissions?: { name?: string }[];
+    roleTemplates?: { name?: string; permissions?: string[] }[];
+  };
+  let diskMeta: DiskManifest | null = null;
   const diskManifestPath = path.join(pluginDir, 'plugin.json');
   if (fs.existsSync(diskManifestPath)) {
     try {
-      const diskMeta = JSON.parse(fs.readFileSync(diskManifestPath, 'utf-8'));
-      if (diskMeta?.native === true) {
-        return NextResponse.json({ error: '内置插件不可卸载' }, { status: 403 });
-      }
+      diskMeta = JSON.parse(fs.readFileSync(diskManifestPath, 'utf-8')) as DiskManifest;
     } catch {
       // 清单解析失败时继续走原有校验，不阻断卸载
     }
+  }
+  if (diskMeta?.native === true) {
+    return NextResponse.json({ error: '内置插件不可卸载' }, { status: 403 });
   }
   if (existing?.source === 'builtin') {
     return NextResponse.json({ error: '内置插件不允许卸载 如需关闭请使用停用' }, { status: 400 });
@@ -58,6 +66,27 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     // 删除 DB 记录
     if (existing) {
       await db.plugin.delete({ where: { slug } });
+    }
+    // 清理插件注册在系统侧的 RBAC 数据（目录已删，用前面读到的清单声明）
+    // ① 角色模板：按 pluginSlug 删除（RoleTemplatePermission 级联；引用它的 Role.roleTemplateId 置空）
+    await db.roleTemplate.deleteMany({ where: { pluginSlug: slug } });
+    // ② 权限点：只删本插件声明的，且未被其他角色模板、内置角色引用
+    // （RolePermission / RoleTemplatePermission 级联移除绑定，不会留下孤儿关联）
+    const declaredPermissions = (diskMeta?.permissions ?? [])
+      .map((p) => p?.name)
+      .filter((n): n is string => typeof n === 'string' && n.length > 0);
+    const templatePermissions = (diskMeta?.roleTemplates ?? [])
+      .flatMap((t) => t?.permissions ?? [])
+      .filter((n): n is string => typeof n === 'string' && n.length > 0);
+    const permissionNames = [...new Set([...declaredPermissions, ...templatePermissions])];
+    if (permissionNames.length > 0) {
+      await db.permission.deleteMany({
+        where: {
+          name: { in: permissionNames },
+          roleTemplates: { none: {} },
+          roles: { none: { role: { builtIn: true } } },
+        },
+      });
     }
     // 处理插件独立库
     if (!keepData) {
