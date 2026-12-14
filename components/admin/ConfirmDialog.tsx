@@ -12,6 +12,8 @@ interface ConfirmDialogProps {
   confirmText?: string;
   cancelText?: string;
   loading?: boolean;
+  /** 附加内容（如引用列表、勾选项），渲染在提示文案下方 */
+  children?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,6 +25,7 @@ export default function ConfirmDialog({
   confirmText = '确定',
   cancelText = '取消',
   loading = false,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -73,6 +76,7 @@ export default function ConfirmDialog({
           {message && (
             <p className="mt-1.5 break-words text-[13px] leading-relaxed text-fg-muted">{message}</p>
           )}
+          {children}
         </div>
 
         {/* 发丝分割线 + 双等宽按钮 */}

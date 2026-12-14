@@ -2,54 +2,40 @@
 // 运行：npm run db:seed
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { DEMO_PAGES } from './seed-pages';
 
 const db = new PrismaClient();
 
-// ═══════════════ 权限清单（资源:动作）═══════════════
+// ═══════════════ 权限清单（资源:动作，只保留代码里真正校验的权限点）═══════════════
 const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   // 内容
-  { name: 'post:list', displayName: '文章列表', group: '内容' },
-  { name: 'post:get', displayName: '查看文章', group: '内容' },
   { name: 'post:create', displayName: '创建文章', group: '内容' },
   { name: 'post:update', displayName: '更新文章', group: '内容' },
   { name: 'post:delete', displayName: '删除文章', group: '内容' },
-  { name: 'post:publish', displayName: '发布文章', group: '内容' },
-  { name: 'post:unpublish', displayName: '下架文章', group: '内容' },
-  { name: 'page:list', displayName: '页面列表', group: '内容' },
-  { name: 'page:get', displayName: '查看页面', group: '内容' },
+  { name: 'page:get', displayName: '查看页面（含草稿预览）', group: '内容' },
   { name: 'page:create', displayName: '创建页面', group: '内容' },
   { name: 'page:update', displayName: '更新页面', group: '内容' },
   { name: 'page:delete', displayName: '删除页面', group: '内容' },
-  { name: 'category:list', displayName: '分类列表', group: '内容' },
-  { name: 'category:get', displayName: '查看分类', group: '内容' },
   { name: 'category:create', displayName: '创建分类', group: '内容' },
   { name: 'category:update', displayName: '更新分类', group: '内容' },
   { name: 'category:delete', displayName: '删除分类', group: '内容' },
-  { name: 'tag:list', displayName: '标签列表', group: '内容' },
-  { name: 'tag:get', displayName: '查看标签', group: '内容' },
   { name: 'tag:create', displayName: '创建标签', group: '内容' },
   { name: 'tag:update', displayName: '更新标签', group: '内容' },
   { name: 'tag:delete', displayName: '删除标签', group: '内容' },
-  { name: 'moment:list', displayName: '说说列表', group: '内容' },
   { name: 'moment:create', displayName: '发布说说', group: '内容' },
   { name: 'moment:update', displayName: '更新说说', group: '内容' },
   { name: 'moment:delete', displayName: '删除说说', group: '内容' },
-  { name: 'gallery:list', displayName: '相册列表', group: '内容' },
   { name: 'gallery:create', displayName: '创建相册', group: '内容' },
   { name: 'gallery:update', displayName: '更新相册', group: '内容' },
   { name: 'gallery:delete', displayName: '删除相册', group: '内容' },
-  { name: 'link:list', displayName: '友链列表', group: '内容' },
   { name: 'link:create', displayName: '创建友链', group: '内容' },
   { name: 'link:update', displayName: '更新友链', group: '内容' },
   { name: 'link:delete', displayName: '删除友链', group: '内容' },
-  { name: 'comment:list', displayName: '评论列表', group: '内容' },
-  { name: 'comment:get', displayName: '查看评论', group: '内容' },
   { name: 'comment:approve', displayName: '通过评论', group: '内容' },
   { name: 'comment:reject', displayName: '拒绝评论', group: '内容' },
   { name: 'comment:delete', displayName: '删除评论', group: '内容' },
   { name: 'photo:upload', displayName: '上传图片', group: '内容' },
   { name: 'photo:delete', displayName: '删除图片', group: '内容' },
-  { name: 'menu:list', displayName: '菜单列表', group: '内容' },
   { name: 'menu:create', displayName: '创建菜单', group: '内容' },
   { name: 'menu:update', displayName: '更新菜单', group: '内容' },
   { name: 'menu:delete', displayName: '删除菜单', group: '内容' },
@@ -64,65 +50,58 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   { name: 'role:create', displayName: '创建角色', group: '用户' },
   { name: 'role:update', displayName: '更新角色', group: '用户' },
   { name: 'role:delete', displayName: '删除角色', group: '用户' },
-  { name: 'role:assign-permission', displayName: '分配权限', group: '用户' },
   // 系统
-  { name: 'site:config', displayName: '站点配置', group: '系统' },
-  { name: 'seo:config', displayName: 'SEO 配置', group: '系统' },
-  { name: 'smtp:config', displayName: 'SMTP 配置', group: '系统' },
-  { name: 'menu:config', displayName: '导航配置', group: '系统' },
-  { name: 'theme:activate', displayName: '激活主题', group: '系统' },
-  // 插件/主题
-  { name: 'plugin:list', displayName: '插件列表', group: '扩展' },
+  { name: 'settings:view', displayName: '访问设置界面', group: '系统' },
+  { name: 'settings:update', displayName: '更改设置', group: '系统' },
+  // 扩展
   { name: 'plugin:install', displayName: '安装插件', group: '扩展' },
   { name: 'plugin:uninstall', displayName: '卸载插件', group: '扩展' },
   { name: 'plugin:activate', displayName: '启用插件', group: '扩展' },
   { name: 'plugin:deactivate', displayName: '禁用插件', group: '扩展' },
   { name: 'plugin:config', displayName: '插件配置', group: '扩展' },
-  { name: 'theme:list', displayName: '主题列表', group: '扩展' },
   { name: 'theme:install', displayName: '安装主题', group: '扩展' },
   { name: 'theme:uninstall', displayName: '卸载主题', group: '扩展' },
-  { name: 'theme:preview', displayName: '预览主题', group: '扩展' },
   { name: 'theme:config', displayName: '主题配置', group: '扩展' },
-  // 工具
-  { name: 'analytics:view', displayName: '查看统计', group: '工具' },
-  { name: 'analytics:export', displayName: '导出统计', group: '工具' },
-  { name: 'backup:create', displayName: '创建备份', group: '工具' },
-  { name: 'backup:restore', displayName: '恢复备份', group: '工具' },
+  { name: 'theme:activate', displayName: '激活主题', group: '扩展' },
   // 控制台
   { name: 'console:login', displayName: '访问后台', group: '控制台' },
-  { name: 'uc:login', displayName: '访问个人中心', group: '控制台' },
+  { name: 'console:access', displayName: '调用后台接口', group: '控制台' },
 ];
 
 // ═══════════════ 内置角色权限矩阵 ═══════════════
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   editor: [
-    'post:list', 'post:get', 'post:create', 'post:update', 'post:delete', 'post:publish', 'post:unpublish',
-    'page:list', 'page:get', 'page:create', 'page:update', 'page:delete',
-    'category:list', 'category:get', 'category:create', 'category:update', 'category:delete',
-    'tag:list', 'tag:get', 'tag:create', 'tag:update', 'tag:delete',
-    'moment:list', 'moment:create', 'moment:update', 'moment:delete',
-    'gallery:list', 'gallery:create', 'gallery:update', 'gallery:delete',
-    'link:list', 'link:create', 'link:update', 'link:delete',
-    'comment:list', 'comment:get', 'comment:approve', 'comment:reject', 'comment:delete',
-    'photo:upload', 'photo:delete', 'menu:list', 'menu:update',
-    'analytics:view',
-    'console:login', 'uc:login',
+    'post:create', 'post:update', 'post:delete',
+    'page:get', 'page:create', 'page:update', 'page:delete',
+    'category:create', 'category:update', 'category:delete',
+    'tag:create', 'tag:update', 'tag:delete',
+    'moment:create', 'moment:update', 'moment:delete',
+    'gallery:create', 'gallery:update', 'gallery:delete',
+    'link:create', 'link:update', 'link:delete',
+    'comment:approve', 'comment:reject', 'comment:delete',
+    'photo:upload', 'photo:delete',
+    'menu:create', 'menu:update', 'menu:delete',
+    'settings:view',
+    'console:login', 'console:access',
   ],
   author: [
-    'post:list', 'post:get', 'post:create', 'post:update',
-    'comment:list', 'comment:get',
+    'post:create', 'post:update',
     'photo:upload',
-    'console:login', 'uc:login',
+    'console:login', 'console:access',
   ],
-  viewer: ['uc:login'],
+  viewer: [],
 };
 
 async function main() {
   console.log('[Seed] 开始写入种子数据...');
 
-  // 1. 权限（upsert 幂等）
+  // 1. 权限（upsert 幂等，名称与分组以 seed 为准）
   for (const perm of PERMISSIONS) {
-    await db.permission.upsert({ where: { name: perm.name }, update: {}, create: perm });
+    await db.permission.upsert({
+      where: { name: perm.name },
+      update: { displayName: perm.displayName, group: perm.group },
+      create: perm,
+    });
   }
   console.log(`[Seed] ✓ ${PERMISSIONS.length} 个权限`);
 
@@ -140,7 +119,7 @@ async function main() {
   }
   console.log('[Seed] ✓ 4 个内置角色');
 
-  // 3. 角色权限绑定
+  // 3. 角色权限绑定（以矩阵为准，同时移除已下线的绑定）
   for (const [roleName, permNames] of Object.entries(ROLE_PERMISSIONS)) {
     const roleId = roleMap.get(roleName)!;
     const perms = await db.permission.findMany({ where: { name: { in: permNames } } });
@@ -151,8 +130,20 @@ async function main() {
         create: { roleId, permissionId: perm.id },
       });
     }
+    await db.rolePermission.deleteMany({
+      where: { roleId, permission: { name: { notIn: permNames.length > 0 ? permNames : ['__none__'] } } },
+    });
   }
   console.log('[Seed] ✓ 角色权限绑定');
+
+  // 3.5 清理已下线的权限点（插件角色模板仍引用的保留）
+  const removed = await db.permission.deleteMany({
+    where: {
+      name: { notIn: PERMISSIONS.map((p) => p.name) },
+      roleTemplates: { none: {} },
+    },
+  });
+  if (removed.count > 0) console.log(`[Seed] ✓ 清理下线权限 ${removed.count} 个`);
 
   // 4. 管理员账号
   const adminRole = await db.role.findUnique({ where: { name: 'administrator' } });
@@ -216,7 +207,17 @@ async function main() {
   }
   console.log('[Seed] ✓ 预装插件记录');
 
-  // 8. 示例内容（仅首次为空时创建）
+  // 8. 独立页面示例（Markdown / HTML）：已存在则跳过，不覆盖用户改过的内容
+  let demoCreated = 0;
+  for (const demo of DEMO_PAGES) {
+    const exists = await db.page.findUnique({ where: { slug: demo.slug }, select: { id: true } });
+    if (exists) continue;
+    await db.page.create({ data: demo });
+    demoCreated += 1;
+  }
+  if (demoCreated > 0) console.log(`[Seed] ✓ 示例页面 ${demoCreated} 个（Markdown / HTML）`);
+
+  // 9. 示例内容（仅首次为空时创建）
   const postCount = await db.post.count();
   if (postCount === 0) {
     const cat = await db.category.upsert({

@@ -654,3 +654,7 @@ body {
   width: 16px;
   height: 16px;
 }
+
+/* ═══════════════ HTML 源码编辑器（Monaco / VS Code 内核） ═══════════════ */
+.monaco-editor{outline:none;}
+.monaco-editor .scroll-decoration{display:none;}

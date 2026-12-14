@@ -76,6 +76,14 @@ function loadMomarkEditor(): Promise<void> {
       'momark-editor[data-fill="true"] .momark-editor-shell { border-radius: 0; }',
       'momark-editor[data-fill="true"] .momark-window { border-radius: 0 !important; }',
       'momark-editor[data-fill="true"] .momark-canvas { padding: 0 !important; }',
+      // 移动端整宽展示：窗口去圆角与毛玻璃 避免换肤后半透明标题栏在圆角处溢出产生白色缺角
+      '@media (max-width: 720px) {',
+      '  momark-editor .momark-window,',
+      '  momark-editor .momark-window.is-maximized { border-radius: 0 !important; border: 0 !important; box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
+      '  momark-editor .momark-editor-shell { border-radius: 0; }',
+      '  momark-editor .momark-window__bar,',
+      '  momark-editor .momark-sidebar { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
+      '}',
     ].join('\n');
     if (!customElements.get('momark-editor')) {
       await new Promise<void>((resolve, reject) => {
@@ -169,6 +177,9 @@ export default function MomarkEditor({
           el.style.height = '100%';
           el.style.minHeight = '0';
         } else {
+          // 移动端 Momark 会把内部 shell 的 min-height 清零，仅设 min-height 会让 shell 高度塌成 0
+          // 这里显式给宿主高度，保证 shell 的 height:100% 能解析出实际像素
+          el.style.height = `${minHeight}px`;
           el.style.minHeight = `${minHeight}px`;
         }
         el.uploadFile = uploadFile;

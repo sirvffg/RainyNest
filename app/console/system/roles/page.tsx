@@ -243,6 +243,7 @@ function RolesContent() {
         onClose={() => setModalOpen(false)}
         title={editing ? `编辑角色 ${editing.displayName}` : '新建角色'}
         maxWidth="max-w-2xl"
+        bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4"
         footer={
           <div className="flex justify-end gap-2">
             <button
@@ -264,7 +265,7 @@ function RolesContent() {
           </div>
         }
       >
-        <div className="space-y-4">
+        <div className="flex min-h-0 flex-1 flex-col space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label className="text-sm text-fg-muted">角色标识 *</label>
@@ -300,7 +301,7 @@ function RolesContent() {
             />
           </div>
 
-          <div className="space-y-3">
+          <div className="flex min-h-0 flex-1 flex-col space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-fg-muted">
                 权限
@@ -310,7 +311,7 @@ function RolesContent() {
                 <span className="text-xs text-fg-muted">已选 {form.permissionIds.length} 项</span>
               )}
             </div>
-            <div className="max-h-[46vh] space-y-4 overflow-y-auto rounded border border-line p-3">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto rounded border border-line p-3">
               {permissionGroups.length === 0 ? (
                 <p className="py-4 text-center text-xs text-fg-muted">暂无权限数据</p>
               ) : (

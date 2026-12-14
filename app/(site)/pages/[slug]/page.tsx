@@ -1,13 +1,18 @@
-// app/pages/[slug]/page.tsx — 独立页面（Markdown 渲染 + 可选侧边栏 + 插件文末块）
+// app/pages/[slug]/page.tsx — 独立页面（Markdown 渲染 + 插件文末块）
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { FileText } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { auth } from '@/lib/auth';
 import { collectSinglePageContentHtml } from '@/lib/plugin/ui';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PageTemplateProps } from '@/lib/theme/templates';
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
+import HtmlPageFrame from '@/components/site/HtmlPageFrame';
+import CommentForm from '@/components/comment/CommentForm';
+import CommentList, { type CommentNode } from '@/components/comment/CommentList';
+import { renderPageWidgets } from '@/lib/widgets/page-widgets';
 
 export const revalidate = 600;
 
@@ -25,6 +30,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title: page.title,
       description: page.summary || undefined,
       openGraph: { title: page.title, description: page.summary || undefined },
+      // 草稿页面不参与搜索引擎索引
+      ...(page.status !== 'PUBLISHED' ? { robots: { index: false, follow: false } } : {}),
     };
   } catch {
     return { title: '页面' };
@@ -36,28 +43,85 @@ export default async function CustomPage({ params }: Props) {
   const slug = decodeRouteSlug(rawSlug);
 
   let page: {
+    id: string;
     title: string;
     summary: string | null;
     content: string;
     status: string;
-    showSidebar: boolean;
-    sidebarContent: string | null;
+    contentFormat: string;
+    allowComment: boolean;
   } | null = null;
   try {
     page = await db.page.findUnique({
       where: { slug },
       select: {
+        id: true,
         title: true,
         summary: true,
         content: true,
         status: true,
-        showSidebar: true,
-        sidebarContent: true,
+        contentFormat: true,
+        allowComment: true,
       },
     });
   } catch { /* 数据库未就绪 */ }
 
-  if (!page || page.status !== 'PUBLISHED') notFound();
+  if (!page) notFound();
+  // 草稿页面：只有具备页面查看权限的账号（含超级管理员）可预览 其他人 404
+  if (page.status !== 'PUBLISHED') {
+    const session = await auth();
+    const perms = session?.user?.permissions;
+    const canPreview = Array.isArray(perms) && (perms.includes('*') || perms.includes('page:get'));
+    if (!canPreview) notFound();
+  }
+
+  // 页面评论区：仅已审核通过的评论对外展示
+  let comments: CommentNode[] = [];
+  if (page.allowComment) {
+    try {
+      const rows = await db.comment.findMany({
+        where: { pageId: page.id, status: 'APPROVED' },
+        include: { user: { select: { displayName: true, username: true, avatar: true } } },
+        orderBy: { createdAt: 'asc' },
+      });
+      comments = rows
+        .filter((c) => !c.parentId)
+        .map((c) => ({
+          id: c.id,
+          content: c.content,
+          createdAt: c.createdAt,
+          user: c.user,
+          replies: rows
+            .filter((r) => r.parentId === c.id)
+            .map((r) => ({ id: r.id, content: r.content, createdAt: r.createdAt, user: r.user, replies: [] })),
+        }));
+    } catch { /* 评论读取失败不影响页面 */ }
+  }
+
+  const commentsNode = page.allowComment ? (
+    <section className="anim-fade-in mt-12 space-y-6 border-t border-line pt-8">
+      <h2 className="text-lg font-semibold">评论</h2>
+      <CommentForm pageId={page.id} />
+      <CommentList comments={comments} />
+    </section>
+  ) : null;
+
+  // HTML 模式：整页交给沙箱 iframe 渲染，脚本可执行、可 fetch 站内接口
+  if (page.contentFormat === 'html') {
+    // 渲染 <rn-*> 站级组件占位符（文章列表 标签云 友链 说说 相册 搜索 分享 回到顶部）
+    const html = await renderPageWidgets(page.content);
+    return (
+      <>
+        <style
+          dangerouslySetInnerHTML={{
+            __html: '@media (min-width:1280px){[data-site-sidebar]{display:none!important}}',
+          }}
+        />
+        <HtmlPageFrame html={html} />
+        {commentsNode}
+      </>
+    );
+  }
 
   // 插件扩展点：独立页面正文底部追加块
   let contentBlocks: string[] = [];
@@ -65,14 +129,8 @@ export default async function CustomPage({ params }: Props) {
     contentBlocks = await collectSinglePageContentHtml();
   } catch { /* 插件系统未就绪 */ }
 
-  const customSidebar = page.sidebarContent?.trim() ? page.sidebarContent : null;
-  // 全宽或使用自定义侧边栏时，隐藏全局默认侧栏
-  const hideSiteSidebar = !page.showSidebar || !!customSidebar;
-  const twoColumn = page.showSidebar && !!customSidebar;
-
-  // 正文与自定义侧边栏统一走 Markdown 管线，渲染结果同时供默认分支与主题模板复用
+  // 正文统一走 Markdown 管线，渲染结果同时供默认分支与主题模板复用
   const html = await renderMarkdown(page.content);
-  const sidebarHtml = customSidebar ? await renderMarkdown(customSidebar) : null;
 
   const contentBlocksNode =
     contentBlocks.length > 0 ? (
@@ -103,52 +161,39 @@ export default async function CustomPage({ params }: Props) {
           title: page.title,
           summary: page.summary,
           html,
-          sidebarHtml,
-          showSidebar: page.showSidebar,
         }}
-        slots={{ contentBlocks: contentBlocksNode }}
+        slots={{ contentBlocks: (
+          <>
+            {contentBlocksNode}
+            {commentsNode}
+          </>
+        ) }}
       />
     );
   }
 
   return (
-    <div className={twoColumn ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_240px] xl:gap-10' : ''}>
-      {hideSiteSidebar && (
-        <style
-          dangerouslySetInnerHTML={{
-            __html: '@media (min-width:1280px){[data-site-sidebar]{display:none!important}}',
-          }}
-        />
-      )}
+    <div className="min-w-0 max-w-3xl mx-auto xl:mx-0">
+      <header className="anim-fade-in-up">
+        <h1 className="text-3xl font-bold inline-flex items-center gap-3">
+          <FileText className="w-7 h-7 text-primary" />
+          {page.title}
+        </h1>
+        {page.summary && <p className="mt-2 text-fg-muted text-sm">{page.summary}</p>}
+        <hr className="mt-6 border-line" />
+      </header>
 
-      <div className={`min-w-0 ${page.showSidebar ? 'max-w-3xl mx-auto xl:mx-0' : 'max-w-none'} ${twoColumn ? 'xl:mx-0' : ''}`}>
-        <header className="anim-fade-in-up">
-          <h1 className="text-3xl font-bold inline-flex items-center gap-3">
-            <FileText className="w-7 h-7 text-primary" />
-            {page.title}
-          </h1>
-          {page.summary && <p className="mt-2 text-fg-muted text-sm">{page.summary}</p>}
-          <hr className="mt-6 border-line" />
-        </header>
+      <MarkdownRenderer
+        html={html}
+        className="mt-8"
+        // 与文章正文一致，保留统一管线（Expressive Code 高亮等）
+      />
 
-        <MarkdownRenderer
-          html={html}
-          className="mt-8"
-          // 与文章正文一致，保留统一管线（Expressive Code 高亮等）
-        />
+      {/* 插件扩展点：injectSinglePageContent 文末追加块 */}
+      {contentBlocksNode}
 
-        {/* 插件扩展点：injectSinglePageContent 文末追加块 */}
-        {contentBlocksNode}
-      </div>
-
-      {/* 自定义侧边栏内容 */}
-      {twoColumn && (
-        <aside className="hidden xl:block">
-          <div className="sticky top-20 rounded-xl border border-line bg-bg p-4">
-            <MarkdownRenderer html={sidebarHtml ?? ''} />
-          </div>
-        </aside>
-      )}
+      {/* 页面评论区 */}
+      {commentsNode}
     </div>
   );
 }

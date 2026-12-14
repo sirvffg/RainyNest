@@ -2,7 +2,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
-import { requireSession, requirePermission } from '@/lib/api-auth';
+import { requireSession, requirePermission, hasPermission } from '@/lib/api-auth';
 import { getSiteSetting, saveSiteSetting } from '@/lib/site';
 import { db } from '@/lib/prisma';
 import { clearThemeCache } from '@/lib/theme';
@@ -27,17 +27,17 @@ function maskSecrets(site: SiteSetting) {
   return payload;
 }
 
-// GET（登录即可读）
+// GET（需访问设置界面权限 settings:view），附带 canEdit 标记供前端做只读渲染
 export async function GET() {
+  const check = await requirePermission('settings:view');
+  if (check) return check;
   const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  const canEdit = hasPermission(session, 'settings:update');
   const site = await getSiteSetting();
-  return NextResponse.json(maskSecrets(site));
+  return NextResponse.json({ ...maskSecrets(site), canEdit });
 }
 
-// PUT（需站点配置权限 site:config）— 只允许 SiteSetting 已有字段，多余字段直接丢弃
+// PUT（需更改设置权限 settings:update）— 只允许 SiteSetting 已有字段，多余字段直接丢弃
 const settingSchema = z
   .object({
     title: z.string().max(100).optional(),
@@ -90,7 +90,7 @@ const settingSchema = z
   .strip();
 
 export async function PUT(req: NextRequest) {
-  const check = await requirePermission('site:config');
+  const check = await requirePermission('settings:update');
   if (check) return check;
 
   let body: unknown;
@@ -137,7 +137,7 @@ export async function PUT(req: NextRequest) {
     }
 
     revalidatePath('/', 'layout');
-    return NextResponse.json(maskSecrets(site));
+    return NextResponse.json({ ...maskSecrets(site), canEdit: true });
   } catch (err) {
     console.error('[api/console/settings] save failed:', err);
     return NextResponse.json({ error: '保存站点设置失败' }, { status: 500 });

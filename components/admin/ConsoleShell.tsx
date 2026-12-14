@@ -61,7 +61,8 @@ export interface PluginNavItem {
 
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
-    label: '总览',
+    // 无分组标题的置顶入口
+    label: '',
     items: [{ href: '/console', title: '仪表盘', icon: LayoutDashboard }],
   },
   {
@@ -162,8 +163,8 @@ const CONTENT_TAB_ROUTES = new Set([
   '/console/posts/tags',
 ]);
 
-// 文章编辑页：内容区铺满整个可用高度，避免出现页面滚动条
-const IMMERSIVE_EDITOR_ROUTES = /^\/console\/posts\/(new|[^/]+\/edit)\/?$/;
+// 文章 / 独立页面编辑页：内容区铺满整个可用高度，避免出现页面滚动条
+const IMMERSIVE_EDITOR_ROUTES = /^\/console\/(posts|pages)\/(new|[^/]+\/edit)\/?$/;
 
 export default function ConsoleShell({
   user,
@@ -407,10 +408,11 @@ export default function ConsoleShell({
                 style={{ transform: `translateY(${indicatorTop ?? 0}px)` }}
               />
               {filteredGroups.map((group) => {
-              const open = !collapsed[group.label];
+              const open = group.label ? !collapsed[group.label] : true;
               const hasActive = group.items.some((i) => isActive(pathname, i.href));
               return (
-                <div key={group.label}>
+                <div key={group.label || '__pinned'}>
+                  {group.label ? (
                   <button
                     type="button"
                     onClick={() => toggleGroup(group.label)}
@@ -424,6 +426,7 @@ export default function ConsoleShell({
                       className={`h-3.5 w-3.5 transition-transform duration-300 ease-smooth ${open ? '' : '-rotate-90'}`}
                     />
                   </button>
+                  ) : null}
                   <div
                     data-nav-group-content
                     onTransitionEnd={updateActiveIndicator}

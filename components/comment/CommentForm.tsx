@@ -18,9 +18,13 @@ function initExtra(fields: CommentFieldDef[]): Record<string, string> {
 
 export default function CommentForm({
   postId,
+  pageId,
   fields = [],
 }: {
-  postId: string;
+  /** 评论目标为文章时传 postId */
+  postId?: string;
+  /** 评论目标为独立页面时传 pageId */
+  pageId?: string;
   /** 插件 injectCommentField 注入的结构化字段 */
   fields?: CommentFieldDef[];
 }) {
@@ -65,7 +69,9 @@ export default function CommentForm({
     setLoading(true);
     setError('');
     try {
-      const payload: Record<string, unknown> = { postId, content: text };
+      const payload: Record<string, unknown> = { content: text };
+      if (postId) payload.postId = postId;
+      else if (pageId) payload.pageId = pageId;
       if (fields.length > 0) payload.extra = extra;
 
       const res = await fetch('/api/comments', {

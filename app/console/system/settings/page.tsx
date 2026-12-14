@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileCode2,
   Globe,
@@ -49,9 +50,16 @@ function SettingsContent() {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<TabKey>('basic');
   const [settings, setSettings] = useState<SettingsMap>({});
+  // 接口返回的 canEdit：没有「更改设置」权限时整个界面只读
+  const canEdit = settings.canEdit === true;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+  // 顶部保存按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
   // 液态玻璃 Tab 栏：滑块位置 / 首次渲染不带动画 / 鼠标反光
   const tabsNavRef = useRef<HTMLDivElement>(null);
   const tabsAnimatedRef = useRef(false);
@@ -108,6 +116,11 @@ function SettingsContent() {
     setLoading(true);
     try {
       const res = await fetch('/api/console/settings');
+      // 没有「访问设置界面」权限：直接退回控制台
+      if (res.status === 401 || res.status === 403) {
+        window.location.href = '/console';
+        return;
+      }
       const data = await res.json();
       setSettings(data ?? {});
     } catch {
@@ -125,7 +138,7 @@ function SettingsContent() {
   }
 
   async function handleSave() {
-    if (saving) return;
+    if (saving || !canEdit) return;
     setSaving(true);
     try {
       const body: SettingsMap = { ...settings };
@@ -282,6 +295,30 @@ function SettingsContent() {
 
   return (
     <div className="space-y-6">
+      {headerSlot && canEdit &&
+        createPortal(
+          <button
+            type="button"
+            onClick={handleSave}
+            onPointerMove={handleLiquidMove}
+            onPointerLeave={handleLiquidLeave}
+            disabled={saving}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5 disabled:cursor-not-allowed"
+          >
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            <span className="hidden sm:inline">{saving ? '保存中' : '保存设置'}</span>
+          </button>,
+          headerSlot
+        )}
+
+      {/* 只读提示：仅「访问设置界面」权限时展示 */}
+      {!loading && settings.canEdit === false && (
+        <div className="anim-fade-in-up flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-700">
+          <ShieldCheck className="h-4 w-4 shrink-0" />
+          当前账号只有访问权限 这里的配置都不能修改
+        </div>
+      )}
+
       {/* Tab 栏：液态玻璃导航（滑块跟随 + 鼠标反光） */}
       <div
         ref={tabsNavRef}
@@ -308,9 +345,10 @@ function SettingsContent() {
         ))}
       </div>
 
-      {/* Tab 内容 */}
+      {/* Tab 内容：无可更改权限时整体只读 */}
       <div key={activeTab} className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 sm:p-6">
-        <div className="space-y-4 stagger">
+        <fieldset disabled={!canEdit} className="m-0 min-w-0 border-0 p-0">
+          <div className="space-y-4 stagger">
           {activeTab === 'basic' && (
             <>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -475,22 +513,8 @@ function SettingsContent() {
               </div>
             </div>
           )}
-        </div>
-      </div>
-
-      {/* 保存 */}
-      <div className="flex justify-end anim-fade-in-up" style={{ animationDelay: '0.1s' }}>
-        <button
-          type="button"
-          onClick={handleSave}
-          onPointerMove={handleLiquidMove}
-          onPointerLeave={handleLiquidLeave}
-          disabled={saving}
-          className="liquid-btn"
-        >
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          <span>{saving ? '保存中' : '保存设置'}</span>
-        </button>
+          </div>
+        </fieldset>
       </div>
     </div>
   );

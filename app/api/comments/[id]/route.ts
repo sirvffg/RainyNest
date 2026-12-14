@@ -50,10 +50,12 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
           include: {
             user: { select: { email: true } },
             post: { select: { title: true } },
+            page: { select: { title: true } },
           },
         });
         if (detail?.user.email) {
-          await mailScenes.commentApproved(detail.user.email, detail.post.title, detail.content);
+          const targetTitle = detail.post?.title ?? detail.page?.title ?? '页面评论';
+          await mailScenes.commentApproved(detail.user.email, targetTitle, detail.content);
         }
       } catch { /* 邮件失败不影响审核结果 */ }
     })();

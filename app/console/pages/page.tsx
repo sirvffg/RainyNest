@@ -3,8 +3,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { FileStack, Inbox, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { FileStack, Eye, Inbox, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { api, formatDate, pickList } from '@/components/admin/utils';
@@ -14,20 +15,36 @@ interface PageItem {
   title: string;
   slug: string;
   status: string;
-  order: number;
   updatedAt?: string;
   /** 插件 pageListItemField 渲染结果 */
   _fields?: Record<string, string>;
 }
 
+const PAGE_SIZE = 10;
+
+interface MenuRef {
+  id: string;
+  name: string;
+  url: string;
+}
+
 export default function PagesListPage() {
   const [list, setList] = useState<PageItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
   const [confirmTarget, setConfirmTarget] = useState<PageItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // 删除前检查菜单引用：null 表示检查中
+  const [menuRefs, setMenuRefs] = useState<MenuRef[] | null>(null);
+  const [removeMenus, setRemoveMenus] = useState(true);
   const [error, setError] = useState('');
   const [fields, setFields] = useState<{ key: string; label: string; width?: number }[]>([]);
   const [operations, setOperations] = useState<{ slug: string; label: string; hrefTemplate: string }[]>([]);
+  // 顶部新建按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -52,12 +69,34 @@ export default function PagesListPage() {
     load();
   }, [load]);
 
+  const maxPage = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  const pageList = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  // 数据减少后页码越界时回退到最后一页
+  useEffect(() => {
+    if (page > maxPage) setPage(maxPage);
+  }, [page, maxPage]);
+
+  // 打开删除确认：先查菜单引用，有引用就在弹窗里提示并可一并删除
+  async function askDelete(target: PageItem) {
+    setConfirmTarget(target);
+    setMenuRefs(null);
+    setRemoveMenus(true);
+    try {
+      const data = await api<{ menus?: MenuRef[] }>(`/api/pages/${target.id}/references`);
+      setMenuRefs(Array.isArray(data?.menus) ? data.menus : []);
+    } catch {
+      setMenuRefs([]);
+    }
+  }
+
   async function handleDelete() {
     if (!confirmTarget) return;
     setDeleting(true);
     setError('');
     try {
-      await api(`/api/pages/${confirmTarget.id}`, { method: 'DELETE' });
+      const dropMenus = removeMenus && (menuRefs?.length ?? 0) > 0;
+      await api(`/api/pages/${confirmTarget.id}${dropMenus ? '?menus=delete' : ''}`, { method: 'DELETE' });
       setConfirmTarget(null);
       await load();
     } catch (e) {
@@ -68,15 +107,14 @@ export default function PagesListPage() {
 
   return (
     <div className="space-y-5">
-      <div className="anim-fade-in-up flex flex-wrap items-center justify-end gap-3">
-        <Link
-          href="/console/pages/new"
-          className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
-        >
-          <Plus className="h-4 w-4" />
-          新建页面
-        </Link>
-      </div>
+      {headerSlot &&
+        createPortal(
+          <Link href="/console/pages/new" className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5">
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">新建页面</span>
+          </Link>,
+          headerSlot
+        )}
 
       {error && (
         <div className="anim-fade-in rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-600">{error}</div>
@@ -113,7 +151,6 @@ export default function PagesListPage() {
                   <th className="px-4 py-3 font-medium">标题</th>
                   <th className="px-4 py-3 font-medium">别名</th>
                   <th className="px-4 py-3 font-medium">状态</th>
-                  <th className="px-4 py-3 font-medium">排序</th>
                   <th className="px-4 py-3 font-medium">更新时间</th>
                   {fields.map((f) => (
                     <th key={f.key} className="px-4 py-3 font-medium" style={f.width ? { width: f.width } : undefined}>{f.label}</th>
@@ -122,7 +159,7 @@ export default function PagesListPage() {
                 </tr>
               </thead>
               <tbody className="stagger divide-y divide-line">
-                {list.map((p) => (
+                {pageList.map((p) => (
                   <tr key={p.id} className="transition-colors duration-200 hover:bg-bg-secondary/70">
                     <td className="px-4 py-3">
                       <Link
@@ -136,13 +173,21 @@ export default function PagesListPage() {
                     <td className="px-4 py-3">
                       <StatusBadge status={p.status} />
                     </td>
-                    <td className="px-4 py-3 text-fg-muted">{p.order}</td>
                     <td className="px-4 py-3 text-xs text-fg-muted">{formatDate(p.updatedAt)}</td>
                     {fields.map((f) => (
                       <td key={f.key} className="px-4 py-3 text-xs text-fg-muted">{p._fields?.[f.key] || '-'}</td>
                     ))}
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
+                        <a
+                          href={`/pages/${encodeURIComponent(p.slug)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={p.status === 'PUBLISHED' ? '预览' : '预览草稿（仅管理员可见）'}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </a>
                         <Link
                           href={`/console/pages/${p.id}/edit`}
                           title="编辑"
@@ -151,7 +196,7 @@ export default function PagesListPage() {
                           <Pencil className="h-4 w-4" />
                         </Link>
                         <button
-                          onClick={() => setConfirmTarget(p)}
+                          onClick={() => askDelete(p)}
                           title="删除"
                           className="inline-flex h-8 w-8 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
                         >
@@ -176,7 +221,7 @@ export default function PagesListPage() {
 
           {/* 移动端卡片 */}
           <div className="stagger space-y-3 md:hidden">
-            {list.map((p) => (
+            {pageList.map((p) => (
               <div key={p.id} className="rounded-lg border border-line bg-bg p-4 transition-shadow duration-200 hover:shadow-sm">
                 <div className="flex items-start justify-between gap-2">
                   <Link
@@ -189,10 +234,18 @@ export default function PagesListPage() {
                 </div>
                 <div className="mt-2 flex items-center gap-3 text-xs text-fg-muted">
                   <span className="font-mono">/{p.slug}</span>
-                  <span>排序 {p.order}</span>
                   <span>{formatDate(p.updatedAt)}</span>
                 </div>
                 <div className="mt-3 flex items-center gap-2 border-t border-line pt-3">
+                  <a
+                    href={`/pages/${encodeURIComponent(p.slug)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    预览
+                  </a>
                   <Link
                     href={`/console/pages/${p.id}/edit`}
                     className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
@@ -201,7 +254,7 @@ export default function PagesListPage() {
                     编辑
                   </Link>
                   <button
-                    onClick={() => setConfirmTarget(p)}
+                    onClick={() => askDelete(p)}
                     className="ml-auto inline-flex items-center gap-1 rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -220,6 +273,31 @@ export default function PagesListPage() {
               </div>
             ))}
           </div>
+
+          {/* 分页 */}
+          <div className="anim-fade-in flex items-center justify-between text-sm text-fg-muted">
+            <span>
+              共 {list.length} 条 · 第 {page} / {maxPage} 页
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
+                disabled={page >= maxPage}
+                className="rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
         </>
       )}
 
@@ -231,7 +309,34 @@ export default function PagesListPage() {
         loading={deleting}
         onConfirm={handleDelete}
         onCancel={() => setConfirmTarget(null)}
-      />
+      >
+        {confirmTarget && menuRefs === null && (
+          <p className="anim-fade-in mt-3 text-xs text-fg-muted">正在检查菜单引用…</p>
+        )}
+        {confirmTarget && menuRefs && menuRefs.length > 0 && (
+          <div className="anim-fade-in-up mt-3 w-full rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-left">
+            <p className="m-0 text-xs font-medium text-amber-700">
+              菜单里有 {menuRefs.length} 处引用 不处理会变成死链
+            </p>
+            <ul className="m-0 mt-1 max-h-24 list-none space-y-0.5 overflow-y-auto p-0 text-[11px] leading-relaxed text-amber-700/80">
+              {menuRefs.map((m) => (
+                <li key={m.id} className="truncate">
+                  {m.name} · {m.url}
+                </li>
+              ))}
+            </ul>
+            <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-xs text-amber-800">
+              <input
+                type="checkbox"
+                checked={removeMenus}
+                onChange={(e) => setRemoveMenus(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer accent-amber-600"
+              />
+              同时删除这些菜单项
+            </label>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -28,6 +28,9 @@ public/uploads/*
 # Momark 静态资源（启动时由 scripts/sync-momark.js 生成）
 public/momark/
 
+# Monaco 编辑器资源（启动时由 scripts/sync-monaco.js 生成）
+public/monaco/
+
 # env
 .env
 .env.local
@@ -43,3 +46,4 @@ tsconfig.tsbuildinfo
 
 
 上下文/
+参考/

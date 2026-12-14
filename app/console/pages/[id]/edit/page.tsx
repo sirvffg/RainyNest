@@ -29,9 +29,8 @@ export default async function EditCustomPage({ params }: { params: Promise<{ id:
         summary: data?.summary ?? '',
         content: data?.content ?? '',
         status: data?.status ?? 'PUBLISHED',
-        order: typeof data?.order === 'number' ? data.order : 0,
-        showSidebar: typeof data?.showSidebar === 'boolean' ? data.showSidebar : true,
-        sidebarContent: data?.sidebarContent ?? '',
+        contentFormat: data?.contentFormat ?? 'markdown',
+        allowComment: !!data?.allowComment,
       };
     }
   } catch {

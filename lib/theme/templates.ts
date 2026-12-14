@@ -145,9 +145,6 @@ export interface PageTemplateProps {
     summary: string | null;
     /** Markdown 渲染后的 HTML */
     html: string;
-    /** 页面自定义侧边栏 HTML（可能为 null） */
-    sidebarHtml: string | null;
-    showSidebar: boolean;
   };
   slots: {
     /** 插件 injectSinglePageContent 文末追加块 */

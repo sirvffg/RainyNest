@@ -9,9 +9,10 @@ import { db } from '@/lib/prisma';
 export async function GET() {
   const session = await requireSession();
   // 未登录只能看已发布
+  // 按创建时间倒序自动排列，不再使用手动排序权重
   const list = await db.page.findMany({
     where: session ? {} : { status: 'PUBLISHED' },
-    orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+    orderBy: { createdAt: 'desc' },
   });
   // 插件扩展点：pageListItemField / pageListItemOperation（仅登录后台需要）
   let fields: { key: string; label: string; width?: number }[] = [];
@@ -39,9 +40,8 @@ const createSchema = z.object({
   content: z.string().min(1, '内容不能为空'),
   summary: z.string().max(1000).optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
-  order: z.number().int().optional(),
-  showSidebar: z.boolean().optional(),
-  sidebarContent: z.string().max(5000).optional().nullable(),
+  contentFormat: z.enum(['markdown', 'html']).optional(),
+  allowComment: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {

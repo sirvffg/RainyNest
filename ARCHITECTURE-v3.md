@@ -163,7 +163,7 @@ RainyNest/
 | `Post`                         | `status`(DRAFT/PUBLISHED/SCHEDULED)、`isTop`、`views`、`words`、`publishedAt`、`categoryId` |
 | `Category` / `Tag` / `PostTag` | 分类、标签、多对多                                                                              |
 | `Comment`                      | `status`(PENDING/APPROVED/REJECTED)、`parentId` 树形回复、`ip`/`userAgent`/`extra`           |
-| `Page`                         | 独立页面，`showSidebar`、`sidebarContent`、`order`                                            |
+| `Page`                         | 独立页面，按创建时间倒序排列                                                              |
 | `Moment`                       | 说说                                                                                     |
 | `Gallery` / `Photo`            | 相册与照片                                                                                  |
 | `Link`                         | 友链                                                                                     |

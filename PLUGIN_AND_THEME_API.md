@@ -513,7 +513,7 @@ interface ActiveTheme extends ThemeMeta {
 | `home.tsx` | `HomeTemplateProps` | `site`、`posts`、`total`、`slots.posts` |
 | `post-list.tsx` | `PostListTemplateProps` | `posts`、`page`、`totalPages`、`slots.list`、`slots.pagination` |
 | `post.tsx` | `PostDetailTemplateProps` | `post`、`html`、`commentsCount`、`slots.tocMobile/tocDesktop/comments/contentBlocks` |
-| `page.tsx` | `PageTemplateProps` | `page`（title/summary/html/sidebarHtml/showSidebar）、`slots.contentBlocks` |
+| `page.tsx` | `PageTemplateProps` | `page`（title/summary/html）、`slots.contentBlocks` |
 | `archive.tsx` | `ArchiveTemplateProps` | `total`、`years[]` |
 | `categories.tsx` | `CategoriesTemplateProps` | `categories[]` |
 | `category.tsx` | `CategoryTemplateProps` | `category`、`posts`、`slots.list` |

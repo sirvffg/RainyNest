@@ -10,6 +10,7 @@ export default function Modal({
   children,
   footer,
   maxWidth = 'max-w-lg',
+  bodyClassName = 'overflow-y-auto px-5 py-4',
 }: {
   open: boolean;
   onClose: () => void;
@@ -17,6 +18,8 @@ export default function Modal({
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: string;
+  /** 内容区类名：需要内部区域自己滚动时可改为 flex 布局并去掉 overflow-y-auto */
+  bodyClassName?: string;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -46,7 +49,7 @@ export default function Modal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className={bodyClassName}>{children}</div>
         {footer && <div className="shrink-0 border-t border-line px-5 py-3">{footer}</div>}
       </div>
     </div>

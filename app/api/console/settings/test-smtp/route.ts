@@ -6,7 +6,7 @@ import { testSmtpConnection } from '@/lib/mailer';
 export const runtime = 'nodejs';
 
 export async function POST() {
-  const check = await requirePermission('site:config');
+  const check = await requirePermission('settings:update');
   if (check) return check;
 
   const result = await testSmtpConnection();

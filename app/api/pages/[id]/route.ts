@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
+import { findPageMenuRefs } from '@/lib/menu-refs';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -20,9 +21,8 @@ const putSchema = z.object({
   content: z.string().min(1).optional(),
   summary: z.string().max(1000).optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
-  order: z.number().int().optional(),
-  showSidebar: z.boolean().optional(),
-  sidebarContent: z.string().max(5000).optional().nullable(),
+  contentFormat: z.enum(['markdown', 'html']).optional(),
+  allowComment: z.boolean().optional(),
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
@@ -58,7 +58,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
 }
 
-export async function DELETE(_req: NextRequest, { params }: Ctx) {
+export async function DELETE(req: NextRequest, { params }: Ctx) {
   const check = await requirePermission('page:delete');
   if (check) return check;
 
@@ -66,7 +66,17 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   const existing = await db.page.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '页面不存在' }, { status: 404 });
 
-  await db.page.delete({ where: { id } });
+  // ?menus=delete 时一并清理菜单里指向该页面的项，否则菜单会留下死链
+  const refs = req.nextUrl.searchParams.get('menus') === 'delete'
+    ? await findPageMenuRefs(existing.slug)
+    : [];
+
+  await db.$transaction([
+    ...(refs.length > 0
+      ? [db.menu.deleteMany({ where: { id: { in: refs.map((m) => m.id) } } })]
+      : []),
+    db.page.delete({ where: { id } }),
+  ]);
   revalidatePath('/', 'layout');
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, removedMenus: refs.length });
 }
