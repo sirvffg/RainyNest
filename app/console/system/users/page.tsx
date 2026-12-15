@@ -1,10 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Info, Loader2, Lock, Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
+import FullscreenLoading from '@/components/admin/FullscreenLoading';
 
 interface RoleInfo {
   id: string;
@@ -54,12 +56,21 @@ function UsersContent() {
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserItem | null>(null);
+  // 新建按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
   const [detailTab, setDetailTab] = useState('');
+  // 多选与批量操作
+  const [selected, setSelected] = useState<string[]>([]);
+  const [batching, setBatching] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [sessions, setSessions] = useState<{ id: string; device?: string | null; ip?: string | null; lastActiveAt: string }[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [form, setForm] = useState({
@@ -140,6 +151,7 @@ function UsersContent() {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            username: form.username.trim(),
             displayName: form.displayName,
             email: form.email,
             status: form.enabled ? 'ENABLED' : 'DISABLED',
@@ -189,22 +201,74 @@ function UsersContent() {
     setDeleting(false);
   }
 
+  // 多选：全选当前列表 / 单个切换
+  const allChecked = list.length > 0 && list.every((u) => selected.includes(u.id));
+  const toggleAll = () => setSelected(allChecked ? [] : list.map((u) => u.id));
+  const toggleOne = (id: string) =>
+    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+
+  async function openDetail(user: UserItem) {
+    setDetailUser(user);
+    setDetailTab(detailTabs[0]?.key ?? '');
+    setLoadingSessions(true);
+    try {
+      const res = await fetch(`/api/console/users/${user.id}/sessions`);
+      const d = await res.json();
+      setSessions(Array.isArray(d?.list) ? d.list : []);
+    } catch {
+      setSessions([]);
+    }
+    setLoadingSessions(false);
+  }
+
+  async function runBatch(action: 'delete' | 'enable' | 'disable') {
+    if (batching || selected.length === 0) return;
+    setBatching(true);
+    try {
+      const res = await fetch('/api/console/users/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ids: selected }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '操作失败');
+      const changed = Number(data?.affected ?? 0);
+      const skipped = Number(data?.skipped ?? 0);
+      if (action === 'delete') {
+        toast(`已删除 ${changed} 个用户`);
+      } else if (changed === 0) {
+        toast(skipped > 0 ? `所选的 ${skipped} 个用户${action === 'enable' ? '已是启用状态' : '已是禁用状态'}` : '没有需要变更的用户');
+      } else if (skipped > 0) {
+        toast(`已${action === 'enable' ? '启用' : '禁用'} ${changed} 个用户，${skipped} 个状态无需变更`);
+      } else {
+        toast(`已${action === 'enable' ? '启用' : '禁用'} ${changed} 个用户`);
+      }
+      setSelected([]);
+      setBatchDeleteOpen(false);
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '批量操作失败', 'error');
+    }
+    setBatching(false);
+  }
+
   return (
     <div className="space-y-6">
-      {/* 页头 */}
-      <div className="flex flex-wrap items-center justify-end gap-3 anim-fade-in-up">
-        <button
-          type="button"
-          onClick={openCreate}
-          className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
-        >
-          <UserPlus className="h-4 w-4" />
-          新建用户
-        </button>
-      </div>
+      {headerSlot &&
+        createPortal(
+          <button
+            type="button"
+            onClick={openCreate}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
+          >
+            <UserPlus className="h-4 w-4" />
+            新建用户
+          </button>,
+          headerSlot
+        )}
 
       {/* 用户列表 */}
-      <div className="rounded-lg border border-line bg-bg anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
+      <div className="overflow-hidden rounded-lg border border-line bg-bg anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
         {loading ? (
           <div className="space-y-3 p-4">
             {[0, 1, 2].map((i) => (
@@ -217,82 +281,241 @@ function UsersContent() {
             <p className="mt-3 text-sm">暂无用户</p>
           </div>
         ) : (
-          <div className="divide-y divide-line stagger">
+          <>
+            {/* 批量操作条 */}
+            {selected.length > 0 && (
+              <div className="anim-fade-in flex flex-col gap-2 border-b border-line bg-bg-secondary/60 px-4 py-2.5 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
+                <span className="text-fg-muted">已选 {selected.length} 个用户</span>
+                <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+                  <button
+                    type="button"
+                    disabled={batching}
+                    onClick={() => runBatch('enable')}
+                    className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+                  >
+                    批量启用
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batching}
+                    onClick={() => runBatch('disable')}
+                    className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+                  >
+                    批量禁用
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batching}
+                    onClick={() => setBatchDeleteOpen(true)}
+                    className="rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95 disabled:opacity-60"
+                  >
+                    批量删除
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelected([])}
+                    className="rounded px-3 py-1.5 text-xs text-fg-muted transition-colors duration-200 hover:text-fg"
+                  >
+                    取消选择
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 桌面端表格 */}
+            <div className="hidden md:block">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-line bg-bg-secondary text-left text-xs text-fg-muted">
+                    <th className="w-12 px-4 py-2.5 align-middle">
+                      <span className="flex h-full items-center justify-center">
+                        <input
+                          type="checkbox"
+                          checked={allChecked}
+                          onChange={toggleAll}
+                          aria-label="全选用户"
+                          className="h-3.5 w-3.5 cursor-pointer accent-primary"
+                        />
+                      </span>
+                    </th>
+                    <th className="px-4 py-2.5 font-medium">用户</th>
+                    <th className="px-4 py-2.5 font-medium">邮箱</th>
+                    <th className="px-4 py-2.5 font-medium">角色</th>
+                    <th className="px-4 py-2.5 font-medium">状态</th>
+                    <th className="px-4 py-2.5 font-medium">最后登录</th>
+                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="stagger divide-y divide-line">
+                  {list.map((user) => {
+                    const badge = statusBadge(user.status);
+                    const checked = selected.includes(user.id);
+                    return (
+                      <tr
+                        key={user.id}
+                        className={`transition-colors duration-200 hover:bg-bg-secondary/60 ${checked ? 'bg-primary/[0.04]' : ''}`}
+                      >
+                        <td className="px-4 py-3 align-middle">
+                          <span className="flex h-full items-center justify-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleOne(user.id)}
+                              aria-label={`选择 ${user.username}`}
+                              className="h-3.5 w-3.5 cursor-pointer accent-primary"
+                            />
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                              {(user.displayName || user.username || '?').slice(0, 1).toUpperCase()}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">{user.displayName || user.username}</p>
+                              <p className="truncate text-xs text-fg-muted">@{user.username}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="max-w-[220px] truncate px-4 py-3 text-xs text-fg-muted">{user.email || '-'}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1">
+                            {(user.roles ?? []).length === 0 ? (
+                              <span className="text-xs text-fg-muted/60">无角色</span>
+                            ) : (
+                              (user.roles ?? []).map((r) => (
+                                <span
+                                  key={r.roleId}
+                                  className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary"
+                                >
+                                  <ShieldCheck className="h-3 w-3" />
+                                  {r.role.displayName || r.role.name}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-fg-muted">{fmtDateTime(user.lastLoginAt)}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              title="详情"
+                              onClick={() => openDetail(user)}
+                              className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                            >
+                              <Info className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="编辑"
+                              onClick={() => openEdit(user)}
+                              className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="删除"
+                              onClick={() => setDeleteTarget(user)}
+                              className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* 移动端卡片 */}
+          <div className="divide-y divide-line stagger md:hidden">
             {list.map((user) => {
               const badge = statusBadge(user.status);
+              const checked = selected.includes(user.id);
               return (
-                <div key={user.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5 transition-colors duration-200 hover:bg-bg-secondary/60 sm:px-5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary">
-                    {(user.displayName || user.username || '?').slice(0, 1).toUpperCase()}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{user.displayName || user.username}</span>
-                      <span className="text-xs text-fg-muted">@{user.username}</span>
-                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
+                <div
+                  key={user.id}
+                  className={`px-4 py-3.5 transition-colors duration-200 sm:px-5 ${checked ? 'bg-primary/[0.04]' : ''}`}
+                >
+                  {/* 主信息：多选框 头像 名称 状态 */}
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleOne(user.id)}
+                      aria-label={`选择 ${user.username}`}
+                      className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
+                    />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary">
+                      {(user.displayName || user.username || '?').slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="truncate font-medium">{user.displayName || user.username}</span>
+                        <span className="truncate text-xs text-fg-muted">@{user.username}</span>
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-fg-muted">{user.email || '-'}</p>
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-fg-muted">{user.email}</p>
                   </div>
-                  <div className="hidden min-w-0 flex-col items-end gap-1 sm:flex">
-                    <div className="flex flex-wrap justify-end gap-1">
-                      {(user.roles ?? []).length === 0 ? (
-                        <span className="text-xs text-fg-muted/60">无角色</span>
-                      ) : (
-                        (user.roles ?? []).map((r) => (
-                          <span key={r.roleId} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
-                            <ShieldCheck className="h-3 w-3" />
-                            {r.role.displayName || r.role.name}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-xs text-fg-muted">
+
+                  {/* 元信息：角色 最后登录 手机端完整展示 */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-fg-muted">
+                    {(user.roles ?? []).length === 0 ? (
+                      <span className="text-fg-muted/60">无角色</span>
+                    ) : (
+                      (user.roles ?? []).map((r) => (
+                        <span key={r.roleId} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-primary">
+                          <ShieldCheck className="h-3 w-3" />
+                          {r.role.displayName || r.role.name}
+                        </span>
+                      ))
+                    )}
+                    <span className="inline-flex items-center gap-1">
                       <Lock className="h-3 w-3" />
                       最后登录 {fmtDateTime(user.lastLoginAt)}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
+
+                  {/* 操作区：文字按钮 触控目标更大 */}
+                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-2.5">
                     <button
                       type="button"
-                      title="详情"
-                      onClick={async () => {
-                        setDetailUser(user);
-                        setDetailTab(detailTabs[0]?.key ?? '');
-                        setLoadingSessions(true);
-                        try {
-                          const res = await fetch(`/api/console/users/${user.id}/sessions`);
-                          const d = await res.json();
-                          setSessions(Array.isArray(d?.list) ? d.list : []);
-                        } catch {
-                          setSessions([]);
-                        }
-                        setLoadingSessions(false);
-                      }}
-                      className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                      onClick={() => openDetail(user)}
+                      className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
                     >
-                      <Info className="h-4 w-4" />
+                      <Info className="h-3.5 w-3.5" />
+                      详情
                     </button>
                     <button
                       type="button"
-                      title="编辑"
                       onClick={() => openEdit(user)}
-                      className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                      className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
                     >
-                      <Pencil className="h-4 w-4" />
+                      <Pencil className="h-3.5 w-3.5" />
+                      编辑
                     </button>
                     <button
                       type="button"
-                      title="删除"
                       onClick={() => setDeleteTarget(user)}
-                      className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                      className="ml-auto inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-red-300 hover:bg-red-50 hover:text-red-500 active:scale-95"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除
                     </button>
                   </div>
                 </div>
               );
             })}
           </div>
+          </>
         )}
       </div>
 
@@ -386,18 +609,21 @@ function UsersContent() {
         }
       >
         <div className="space-y-4">
-          {!editing && (
-            <div className="space-y-1.5">
-              <label className="text-sm text-fg-muted">用户名 *</label>
-              <input
-                type="text"
-                value={form.username}
-                onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-                placeholder="登录用用户名"
-                className={inputClass}
-              />
-            </div>
-          )}
+          <div className="space-y-1.5">
+            <label className="text-sm text-fg-muted">用户名 *</label>
+            <input
+              type="text"
+              value={form.username}
+              onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+              placeholder="登录用用户名"
+              className={inputClass}
+            />
+            {editing && (
+              <p className="text-xs leading-relaxed text-fg-muted">
+                修改后旧用户名会被保留 其他人无法再注册
+              </p>
+            )}
+          </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">显示名称</label>
             <input
@@ -477,6 +703,20 @@ function UsersContent() {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleDelete}
+      />
+
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        message={`确定删除选中的 ${selected.length} 个用户吗？该操作不可恢复`}
+        loading={batching}
+        onCancel={() => setBatchDeleteOpen(false)}
+        onConfirm={() => runBatch('delete')}
+      />
+
+      {/* 改用户名期间全屏等待，避免误操作 */}
+      <FullscreenLoading
+        show={saving && !!editing && form.username.trim() !== editing.username}
+        text="正在更新用户名…"
       />
     </div>
   );

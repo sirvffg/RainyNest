@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { renameUser } from '@/lib/username';
 import bcrypt from 'bcryptjs';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -29,6 +30,8 @@ const userSelect = {
 } as const;
 
 const putSchema = z.object({
+  // 用户名可改：格式与唯一性在 renameUser 里校验 旧名会保留到历史表
+  username: z.string().min(3, '用户名至少 3 位').max(32, '用户名最多 32 位').optional(),
   displayName: z.string().min(1).max(100).optional(),
   // 注册用户可能没有邮箱 '' / null 视为不修改
   email: z.string().email('邮箱格式不正确').or(z.literal('')).optional().nullable(),
@@ -76,9 +79,16 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const existing = await db.user.findUnique({
     where: { id },
-    select: { displayName: true, email: true, status: true },
+    select: { displayName: true, email: true, status: true, username: true },
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+
+  // 用户名变更：单独的事务（写历史 + 更新），失败时不继续改其他字段
+  if (input.username && input.username.trim() !== existing.username) {
+    const renamed = await renameUser(id, input.username);
+    if (renamed.error) return NextResponse.json({ error: renamed.error }, { status: 400 });
+  }
+  delete input.username;
 
   const data: Record<string, unknown> = {
     displayName: input.displayName ?? existing.displayName,

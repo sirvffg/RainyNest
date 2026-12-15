@@ -44,9 +44,21 @@ model User {
   identities     Identity[]
   sessions       Session[]
   attachments    Attachment[]
+  usernameHistory UsernameHistory[]
 
   @@index([username])
   @@index([email])
+}
+
+// 用户名历史：改名后旧名保留，防止被其他人抢注造成身份混淆
+model UsernameHistory {
+  id        String   @id @default(cuid())
+  username  String   @unique
+  userId    String
+  changedAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model Role {

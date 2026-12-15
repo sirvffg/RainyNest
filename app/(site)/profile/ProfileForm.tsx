@@ -2,7 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { User, Mail, Link2, FileText, KeyRound, Save, CircleUserRound, MonitorSmartphone, LogOut } from 'lucide-react';
+import { User, Mail, Link2, FileText, KeyRound, Save, CircleUserRound, MonitorSmartphone, LogOut, AtSign } from 'lucide-react';
+import FullscreenLoading from '@/components/admin/FullscreenLoading';
 
 interface ProfileData {
   username: string;
@@ -45,6 +46,11 @@ export default function ProfileForm() {
   const [pwd, setPwd] = useState({ current: '', next: '', confirm: '' });
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pwdSaving, setPwdSaving] = useState(false);
+
+  // 用户名修改：需要当前密码确认，旧用户名会被保留
+  const [nameForm, setNameForm] = useState({ username: '', password: '' });
+  const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [nameSaving, setNameSaving] = useState(false);
 
   // 登录设备
   const [sessions, setSessions] = useState<SessionItem[] | null>(null);
@@ -153,6 +159,28 @@ export default function ProfileForm() {
     setPwdSaving(false);
   }
 
+  async function saveUsername(e: React.FormEvent) {
+    e.preventDefault();
+    setNameMsg(null);
+    setNameSaving(true);
+    try {
+      const res = await fetch('/api/profile/username', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: nameForm.username.trim(), password: nameForm.password }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '修改失败');
+      setNameMsg({ ok: true, text: '用户名已更新' });
+      setProfile((p) => (p ? { ...p, username: data.username || p.username } : p));
+      setNameForm({ username: '', password: '' });
+      router.refresh();
+    } catch (err) {
+      setNameMsg({ ok: false, text: err instanceof Error ? err.message : '修改失败 请稍后重试' });
+    }
+    setNameSaving(false);
+  }
+
   if (loading) {
     return (
       <div className="max-w-xl mx-auto space-y-4 anim-fade-in">
@@ -254,6 +282,56 @@ export default function ProfileForm() {
         >
           <Save className="w-4 h-4" />
           {infoSaving ? '保存中...' : '保存资料'}
+        </button>
+      </form>
+
+      {/* 修改用户名 */}
+      <form
+        onSubmit={saveUsername}
+        className="rounded-lg border border-line bg-bg p-6 space-y-4 shadow-sm anim-fade-in-up"
+        style={{ animationDelay: '0.15s' }}
+      >
+        <h2 className="font-semibold flex items-center gap-2 text-sm">
+          <AtSign className="w-4 h-4 text-primary" /> 用户名
+        </h2>
+        <p className="text-xs leading-relaxed text-fg-muted">
+          当前 @{profile?.username} 修改后旧用户名会被保留 其他人无法再注册 与登录名同步生效
+        </p>
+        <div className="relative">
+          <AtSign className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+          <input
+            value={nameForm.username}
+            onChange={(e) => setNameForm({ ...nameForm, username: e.target.value })}
+            placeholder="新的用户名 3-32 位"
+            minLength={3}
+            maxLength={32}
+            required
+            className={inputCls}
+          />
+        </div>
+        <div className="relative">
+          <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+          <input
+            type="password"
+            value={nameForm.password}
+            onChange={(e) => setNameForm({ ...nameForm, password: e.target.value })}
+            placeholder="当前密码 用于确认"
+            required
+            className={inputCls}
+          />
+        </div>
+
+        {nameMsg && (
+          <p className={`text-sm anim-fade-in ${nameMsg.ok ? 'text-primary' : 'text-red-500'}`}>{nameMsg.text}</p>
+        )}
+
+        <button
+          type="submit"
+          disabled={nameSaving}
+          className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium flex items-center justify-center gap-2 transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <AtSign className="w-4 h-4" />
+          {nameSaving ? '更新中...' : '修改用户名'}
         </button>
       </form>
 
@@ -373,6 +451,8 @@ export default function ProfileForm() {
           <p className={`text-sm anim-fade-in ${sessionMsg.ok ? 'text-primary' : 'text-red-500'}`}>{sessionMsg.text}</p>
         )}
       </div>
+
+      <FullscreenLoading show={nameSaving} text="正在更新用户名…" />
     </div>
   );
 }
