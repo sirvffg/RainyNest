@@ -115,14 +115,19 @@ async function main() {
     { name: 'viewer', displayName: '访客用户', builtIn: true, forbidConsole: true, description: '注册用户默认角色' },
   ];
   const roleMap = new Map<string, string>();
+  const createdRoles = new Set<string>();
   for (const role of roles) {
+    const existed = await db.role.findUnique({ where: { name: role.name } });
     const r = await db.role.upsert({ where: { name: role.name }, update: {}, create: role });
     roleMap.set(role.name, r.id);
+    if (!existed) createdRoles.add(role.name);
   }
   console.log('[Seed] ✓ 4 个内置角色');
 
-  // 3. 角色权限绑定（以矩阵为准，同时移除已下线的绑定）
+  // 3. 角色权限绑定：仅对新建的角色写入初始矩阵
+  // 已存在的内置角色权限以后台调整结果为准，重跑 seed 不覆盖
   for (const [roleName, permNames] of Object.entries(ROLE_PERMISSIONS)) {
+    if (!createdRoles.has(roleName)) continue;
     const roleId = roleMap.get(roleName)!;
     const perms = await db.permission.findMany({ where: { name: { in: permNames } } });
     for (const perm of perms) {
@@ -132,9 +137,6 @@ async function main() {
         create: { roleId, permissionId: perm.id },
       });
     }
-    await db.rolePermission.deleteMany({
-      where: { roleId, permission: { name: { notIn: permNames.length > 0 ? permNames : ['__none__'] } } },
-    });
   }
   console.log('[Seed] ✓ 角色权限绑定');
 
@@ -214,7 +216,7 @@ async function main() {
   for (const demo of DEMO_PAGES) {
     const exists = await db.page.findUnique({ where: { slug: demo.slug }, select: { id: true } });
     if (exists) continue;
-    await db.page.create({ data: demo });
+    await db.page.create({ data: { ...demo, authorId: admin.id } });
     demoCreated += 1;
   }
   if (demoCreated > 0) console.log(`[Seed] ✓ 示例页面 ${demoCreated} 个（Markdown / HTML）`);

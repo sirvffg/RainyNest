@@ -24,3 +24,40 @@ export function getDeclaredPermissionNames(manifest: unknown): string[] {
     .map((p) => p?.name)
     .filter((n): n is string => typeof n === 'string' && n.length > 0);
 }
+
+/** 配置字段声明的权限：fieldKey → { permission, label }（来自 configSchema.<group>.fields.<key>.permission） */
+export function getConfigFieldPermissions(manifest: unknown): Map<string, { permission: string; label: string }> {
+  const map = new Map<string, { permission: string; label: string }>();
+  const schema = (
+    manifest as {
+      configSchema?: Record<string, { fields?: Record<string, { permission?: unknown; label?: unknown }> }>;
+    } | null
+  )?.configSchema;
+  for (const group of Object.values(schema ?? {})) {
+    for (const [key, field] of Object.entries(group?.fields ?? {})) {
+      if (typeof field?.permission === 'string' && field.permission) {
+        map.set(key, { permission: field.permission, label: typeof field.label === 'string' ? field.label : key });
+      }
+    }
+  }
+  return map;
+}
+
+/** 扫描已安装插件清单，建立 权限名 → 所属插件 的映射（权限矩阵按插件分组用） */
+export function getPluginPermissionMap(): Map<string, { slug: string; name: string }> {
+  const map = new Map<string, { slug: string; name: string }>();
+  try {
+    for (const entry of fs.readdirSync(PLUGINS_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const manifest = readPluginManifest(entry.name);
+      if (!manifest) continue;
+      const slug = manifest.slug || entry.name;
+      for (const name of getDeclaredPermissionNames(manifest)) {
+        map.set(name, { slug, name: manifest.name || slug });
+      }
+    }
+  } catch {
+    // 插件目录不可用时返回空映射，不影响内置权限展示
+  }
+  return map;
+}

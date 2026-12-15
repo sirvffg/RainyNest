@@ -13,6 +13,7 @@ export async function GET() {
   const list = await db.page.findMany({
     where: session ? {} : { status: 'PUBLISHED' },
     orderBy: { createdAt: 'desc' },
+    include: { author: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });
   // 插件扩展点：pageListItemField / pageListItemOperation（仅登录后台需要）
   let fields: { key: string; label: string; width?: number }[] = [];
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
   if (blocked) return blocked;
   const check = await requirePermission('page:create');
   if (check) return check;
+  const session = await requireSession();
 
   let body: unknown;
   try {
@@ -62,7 +64,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const page = await db.page.create({ data: parsed.data });
+    const page = await db.page.create({
+      data: { ...parsed.data, authorId: session?.user?.id ?? null },
+    });
     revalidatePath('/', 'layout');
     return NextResponse.json(page, { status: 201 });
   } catch (err) {

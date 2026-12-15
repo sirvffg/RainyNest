@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
+import { getPluginPermissionMap } from '@/lib/plugin/manifest';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -28,7 +29,18 @@ export async function GET() {
     }),
   ]);
 
-  return NextResponse.json({ list, permissions, templates });
+  // 权限来源映射：插件清单声明的权限 → 所属插件
+  const pluginPermissionMap = getPluginPermissionMap();
+
+  return NextResponse.json({
+    list,
+    // 附带权限来源：插件声明的权限会带上 pluginSlug / pluginName，前端按插件分组展示
+    permissions: permissions.map((p) => {
+      const source = pluginPermissionMap.get(p.name);
+      return { ...p, pluginSlug: source?.slug ?? null, pluginName: source?.name ?? null };
+    }),
+    templates,
+  });
 }
 
 const createSchema = z.object({

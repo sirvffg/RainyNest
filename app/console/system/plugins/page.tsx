@@ -17,6 +17,8 @@ interface PluginItem {
   source?: 'builtin' | 'uploaded' | string;
   /** 是否可配置：宿主 plugin:config + 插件清单声明的权限（服务端计算） */
   canConfig?: boolean;
+  /** 当前用户无权编辑的配置字段（字段级权限） */
+  configFieldLocks?: { key: string; label: string; permission: string }[];
   /** 插件 pluginListItemField 渲染结果 */
   _fields?: Record<string, string>;
   configSchema?: ConfigSchema | null;
@@ -383,11 +385,22 @@ function PluginsContent() {
         }
       >
         {configTarget && (
-          <ConfigForm
-            schema={configTarget.configSchema ?? {}}
-            value={config}
-            onChange={(key, v) => setConfig((c) => ({ ...c, [key]: v }))}
-          />
+          <>
+            {(configTarget.configFieldLocks?.length ?? 0) > 0 && (
+              <p className="mb-3 rounded border border-dashed border-line bg-bg-secondary/40 px-3.5 py-2.5 text-xs text-fg-muted">
+                以下配置项需要额外权限 未授权项已隐藏：
+                {configTarget.configFieldLocks!
+                  .map((lock) => `${lock.label}（${lock.permission}）`)
+                  .join('、')}
+              </p>
+            )}
+            <ConfigForm
+              schema={configTarget.configSchema ?? {}}
+              value={config}
+              onChange={(key, v) => setConfig((c) => ({ ...c, [key]: v }))}
+              hiddenFields={configTarget.configFieldLocks?.map((lock) => lock.key)}
+            />
+          </>
         )}
       </Modal>
 

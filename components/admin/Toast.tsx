@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 export type ToastType = 'success' | 'error' | 'info';
@@ -53,28 +54,32 @@ export default function ToastProvider({ children }: { children: React.ReactNode 
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="pointer-events-none fixed right-4 top-16 z-[80] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
-        {toasts.map((t) => {
-          const Icon = ICONS[t.type];
-          return (
-            <div
-              key={t.id}
-              className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border border-line bg-bg px-4 py-2.5 text-sm shadow-lg ${t.leaving ? 'anim-fade-out' : 'anim-fade-in-down'}`}
-            >
-              <Icon className={`h-4 w-4 shrink-0 ${ICON_COLOR[t.type]}`} />
-              <span>{t.message}</span>
-              <button
-                type="button"
-                aria-label="关闭提示"
-                onClick={() => dismiss(t.id)}
-                className="rounded p-0.5 text-fg-muted transition-all duration-200 hover:text-fg active:scale-90"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          );
-        })}
-      </div>
+      {toasts.length > 0 &&
+        createPortal(
+          <div className="pointer-events-none fixed right-4 top-16 z-[80] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+            {toasts.map((t) => {
+              const Icon = ICONS[t.type];
+              return (
+                <div
+                  key={t.id}
+                  className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border border-line bg-bg px-4 py-2.5 text-sm shadow-lg ${t.leaving ? 'anim-fade-out' : 'anim-fade-in-down'}`}
+                >
+                  <Icon className={`h-4 w-4 shrink-0 ${ICON_COLOR[t.type]}`} />
+                  <span>{t.message}</span>
+                  <button
+                    type="button"
+                    aria-label="关闭提示"
+                    onClick={() => dismiss(t.id)}
+                    className="rounded p-0.5 text-fg-muted transition-all duration-200 hover:text-fg active:scale-90"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>,
+          document.body
+        )}
     </ToastContext.Provider>
   );
 }

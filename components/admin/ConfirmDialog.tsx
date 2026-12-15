@@ -3,6 +3,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Warning, CircleNotch } from '@phosphor-icons/react';
 
 interface ConfirmDialogProps {
@@ -51,9 +52,15 @@ export default function ConfirmDialog({
     return () => document.removeEventListener('keydown', onKey);
   }, [phase, onCancel]);
 
-  if (phase === 'closed') return null;
+  // 挂载后 portal 到 body：父级动画的 transform 会让 fixed 相对内容区定位 遮罩会盖不到顶栏
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
-  return (
+  if (phase === 'closed' || !mounted) return null;
+
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className={`absolute inset-0 bg-black/30 backdrop-blur-md ${phase === 'out' ? 'anim-fade-out [animation-duration:180ms]' : 'anim-fade-in [animation-duration:250ms]'}`}
@@ -98,6 +105,7 @@ export default function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

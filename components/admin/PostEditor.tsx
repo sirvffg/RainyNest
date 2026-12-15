@@ -456,8 +456,9 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
         <MomarkEditor value={content} onChange={setContent} onSave={() => handleSubmit('save')} fill />
       </div>
 
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="文章设置">
+      {settingsOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="文章设置">
           <div
             className={`absolute inset-0 bg-black/30 ${settingsClosing ? 'anim-fade-out' : 'anim-fade-in'}`}
             onClick={closeSettings}
@@ -693,8 +694,9 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
           </section>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

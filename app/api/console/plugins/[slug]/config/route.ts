@@ -2,7 +2,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requireSession, hasPermission } from '@/lib/api-auth';
-import { getDeclaredPermissionNames, readPluginManifest } from '@/lib/plugin/manifest';
+import { getConfigFieldPermissions, getDeclaredPermissionNames, readPluginManifest } from '@/lib/plugin/manifest';
 import { resetPluginCache } from '@/lib/plugin/engine';
 import { revalidateSitePages } from '@/lib/ext-installer';
 import { getPluginConfigStore } from '@/lib/plugin/json-store';
@@ -43,8 +43,27 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: 'config 必须是对象' }, { status: 400 });
   }
 
+  // 字段级权限：清单给配置字段声明了 permission 时，无权限的字段不允许改写
+  let config = parsed.data.config;
+  const fieldPermissions = getConfigFieldPermissions(readPluginManifest(slug));
+  if (fieldPermissions.size > 0) {
+    const store = getPluginConfigStore(slug);
+    const current = await store.get();
+    const next: Record<string, unknown> = { ...config };
+    for (const [key, info] of fieldPermissions) {
+      if (hasPermission(session, info.permission)) continue;
+      if (JSON.stringify(next[key]) !== JSON.stringify(current[key])) {
+        return NextResponse.json({ error: `没有修改配置项「${info.label}」的权限` }, { status: 403 });
+      }
+      // 双保险：锁定字段强制保留存储中的原值
+      if (key in current) next[key] = current[key];
+      else delete next[key];
+    }
+    config = next;
+  }
+
   try {
-    await getPluginConfigStore(slug).replace(parsed.data.config);
+    await getPluginConfigStore(slug).replace(config);
   } catch (err) {
     console.error('[api/console/plugins/config] failed:', err);
     return NextResponse.json({ error: '保存插件配置失败' }, { status: 500 });

@@ -19,6 +19,8 @@ export interface ConfigField {
   max?: number;
   step?: number;
   rows?: number;
+  /** 字段级权限：没有该权限的用户看不到此配置项，保存接口也会拒绝改写 */
+  permission?: string;
 }
 
 export interface ConfigSchemaGroup {
@@ -82,10 +84,13 @@ export default function ConfigForm({
   schema,
   value,
   onChange,
+  hiddenFields,
 }: {
   schema: ConfigSchema;
   value: Record<string, unknown>;
   onChange: (key: string, v: unknown) => void;
+  /** 无权限的配置字段（字段级权限）：直接不渲染，避免暴露配置项 */
+  hiddenFields?: string[];
 }) {
   const groups = Object.entries(schema ?? {});
   if (groups.length === 0) {
@@ -105,6 +110,7 @@ export default function ConfigForm({
           </h3>
           <div className="space-y-2.5">
             {Object.entries(group.fields ?? {}).map(([fieldKey, field]) => {
+              if (hiddenFields?.includes(fieldKey)) return null;
               const label = field.label ?? fieldKey;
               const help = field.help ? <p className="text-xs text-fg-muted">{field.help}</p> : null;
 

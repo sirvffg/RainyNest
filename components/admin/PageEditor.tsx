@@ -288,8 +288,9 @@ export default function PageEditor({
         )}
       </div>
 
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="页面设置">
+      {settingsOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="页面设置">
           <div
             className={`absolute inset-0 bg-black/30 ${settingsClosing ? 'anim-fade-out' : 'anim-fade-in'}`}
             onClick={closeSettings}
@@ -433,8 +434,9 @@ export default function PageEditor({
               </section>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

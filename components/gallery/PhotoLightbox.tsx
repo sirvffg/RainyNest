@@ -2,6 +2,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export interface PhotoItem {
@@ -113,14 +114,15 @@ export default function PhotoLightbox({
         </div>
       )}
 
-      {/* 全屏 Lightbox */}
-      {open && current && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={close}
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-sm anim-fade-in"
-        >
+      {/* 全屏 Lightbox：portal 到 body，避免父级动画的 transform 让 fixed 定位失效 */}
+      {open && current &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={close}
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-sm anim-fade-in"
+          >
           {/* 关闭 */}
           <button
             type="button"
@@ -167,8 +169,9 @@ export default function PhotoLightbox({
             {current.title && <span className="max-w-[60vw] truncate">{current.title}</span>}
             <span>{(index ?? 0) + 1} / {photos.length}</span>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 }

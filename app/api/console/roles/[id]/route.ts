@@ -26,8 +26,14 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (check) return check;
 
   const { id } = await params;
-  const existing = await db.role.findUnique({ where: { id } });
+  const existing = await db.role.findUnique({
+    where: { id },
+    include: { permissions: { include: { permission: { select: { name: true } } } } },
+  });
   if (!existing) return NextResponse.json({ error: '角色不存在' }, { status: 404 });
+  // 超级管理员：拥有 * 或标识为 administrator，权限矩阵不可改
+  const isSuperAdmin =
+    existing.name === 'administrator' || existing.permissions.some((p) => p.permission.name === '*');
 
   const body = await req.json().catch(() => null);
   const parsed = updateSchema.safeParse(body);
@@ -36,12 +42,12 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
   const input = parsed.data;
 
-  // 内置角色：禁止改标识与权限，避免破坏后台鉴权
+  // 内置角色：标识不可改；权限矩阵仅超级管理员锁定，其余内置角色（编辑/作者/访客）允许调整
   if (existing.builtIn && input.name !== undefined && input.name !== existing.name) {
     return NextResponse.json({ error: '内置角色的标识不可修改' }, { status: 400 });
   }
-  if (existing.builtIn && input.permissionIds !== undefined) {
-    return NextResponse.json({ error: '内置角色的权限不可修改' }, { status: 400 });
+  if (isSuperAdmin && input.permissionIds !== undefined) {
+    return NextResponse.json({ error: '超级管理员的权限不可修改' }, { status: 400 });
   }
 
   const validPermissions = input.permissionIds?.length

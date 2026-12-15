@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { requireSession, hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { getDeclaredPermissionNames } from '@/lib/plugin/manifest';
+import { getConfigFieldPermissions, getDeclaredPermissionNames } from '@/lib/plugin/manifest';
 import { getPluginConfigStore } from '@/lib/plugin/json-store';
 import { getCoreVersion, satisfiesCoreVersion } from '@/lib/plugin/semver';
 
@@ -88,6 +88,17 @@ export async function GET() {
     const declared = getDeclaredPermissionNames(item);
     item.canConfig =
       canConfigBase && (declared.length === 0 || declared.some((name) => hasPermission(session, name)));
+  }
+
+  // 配置字段级权限：清单里 configSchema 字段声明了 permission 时，无权限的字段前端隐藏、保存接口拒绝改写
+  for (const item of list) {
+    const fieldPermissions = getConfigFieldPermissions(item);
+    if (fieldPermissions.size === 0) continue;
+    const locks: { key: string; label: string; permission: string }[] = [];
+    for (const [key, info] of fieldPermissions) {
+      if (!hasPermission(session, info.permission)) locks.push({ key, label: info.label, permission: info.permission });
+    }
+    if (locks.length > 0) item.configFieldLocks = locks;
   }
 
   // 插件扩展点：列表字段 / 行操作 / 插件详情 Tab

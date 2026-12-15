@@ -11,6 +11,9 @@ interface PermissionInfo {
   name: string;
   displayName: string;
   group: string;
+  /** 插件声明的权限会带上来源插件，前端按插件单独分组 */
+  pluginSlug?: string | null;
+  pluginName?: string | null;
 }
 
 interface RoleItem {
@@ -31,6 +34,12 @@ interface RoleTemplateItem {
   description: string | null;
   pluginSlug: string | null;
   permissions: { permissionId: string; permission: PermissionInfo }[];
+}
+
+/** 超级管理员：标识 administrator 或持有 * 权限，权限矩阵不可修改 */
+function isSuperAdminRole(role: RoleItem | null): boolean {
+  if (!role) return false;
+  return role.name === 'administrator' || role.permissions.some((p) => p.permission.name === '*');
 }
 
 const inputClass =
@@ -81,15 +90,28 @@ function RolesContent() {
     load();
   }, [load]);
 
-  // 权限按 group 分组展示
+  // 权限分组：内置权限按 group 分；插件权限按插件单独一组
+  // 组内顺序固定为 config（插件配置）→ page（插件页面）→ 其他动作权限
   const permissionGroups = useMemo(() => {
-    const map = new Map<string, PermissionInfo[]>();
+    const groups = new Map<string, { key: string; title: string; pluginSlug: string | null; items: PermissionInfo[] }>();
     permissions.forEach((p) => {
-      const arr = map.get(p.group) ?? [];
-      arr.push(p);
-      map.set(p.group, arr);
+      const key = p.pluginSlug ? `plugin:${p.pluginSlug}` : `core:${p.group}`;
+      const group = groups.get(key) ?? {
+        key,
+        title: p.pluginSlug ? p.pluginName || p.pluginSlug : p.group,
+        pluginSlug: p.pluginSlug ?? null,
+        items: [],
+      };
+      group.items.push(p);
+      groups.set(key, group);
     });
-    return [...map.entries()];
+    const actionOrder = (name: string) => (name.endsWith(':config') ? 0 : name.endsWith(':page') ? 1 : 2);
+    return [...groups.values()]
+      .sort((a, b) => (a.pluginSlug ? 1 : 0) - (b.pluginSlug ? 1 : 0))
+      .map((g) => ({
+        ...g,
+        items: [...g.items].sort((x, y) => actionOrder(x.name) - actionOrder(y.name) || x.name.localeCompare(y.name)),
+      }));
   }, [permissions]);
 
   function openCreate() {
@@ -156,8 +178,8 @@ function RolesContent() {
             ? {
                 displayName: form.displayName,
                 description: form.description,
-                // 内置角色后端会拒绝权限修改，这里就不提交权限字段
-                ...(editing.builtIn ? {} : { permissionIds: form.permissionIds }),
+                // 超级管理员的权限矩阵固定（* 全放行），其余角色（含内置的编辑/作者/访客）都允许调整
+                ...(isSuperAdminRole(editing) ? {} : { permissionIds: form.permissionIds }),
               }
             : {
                 name: form.name,
@@ -372,17 +394,22 @@ function RolesContent() {
               {permissionGroups.length === 0 ? (
                 <p className="py-4 text-center text-xs text-fg-muted">暂无权限数据</p>
               ) : (
-                permissionGroups.map(([group, items]) => (
-                  <div key={group} className="space-y-2">
-                    <p className="text-xs font-medium text-fg-muted">{group}</p>
+                permissionGroups.map((group) => (
+                  <div key={group.key} className="space-y-2">
+                    <div>
+                      <p className="text-xs font-medium text-fg-muted">{group.title}</p>
+                      {group.pluginSlug && (
+                        <p className="mt-0.5 text-[11px] text-fg-muted/70">由 {group.pluginSlug} 提供</p>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-2">
-                      {items.map((p) => {
+                      {group.items.map((p) => {
                         const selected = form.permissionIds.includes(p.id);
                         return (
                           <button
                             key={p.id}
                             type="button"
-                            disabled={!!editing?.builtIn}
+                            disabled={isSuperAdminRole(editing)}
                             onClick={() => togglePermission(p.id)}
                             className={`rounded-full border px-3 py-1 text-xs transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 ${
                               selected

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import Select from '@/components/admin/Select';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
+import AuthorAvatars from '@/components/admin/AuthorAvatars';
 import { api, formatDate } from '@/components/admin/utils';
 
 interface PostItem {
@@ -32,6 +33,7 @@ interface PostItem {
   publishedAt: string | null;
   category: { name: string; slug: string } | null;
   tags: { name: string }[];
+  author?: { id: string; username: string; displayName: string | null; avatar: string | null } | null;
   _count?: { comments: number };
   /** 插件 postListItemField 渲染结果 */
   _fields?: Record<string, string>;
@@ -280,6 +282,7 @@ export default function PostsPage() {
                 <tr className="border-b border-line bg-bg-secondary text-left text-xs text-fg-muted">
                   <th className="px-4 py-3 font-medium">标题</th>
                   <th className="px-4 py-3 font-medium">发布时间</th>
+                  <th className="px-4 py-3 font-medium">作者</th>
                   {fields.map((f) => (
                     <th key={f.key} className="px-4 py-3 font-medium" style={f.width ? { width: f.width } : undefined}>
                       {f.label}
@@ -339,6 +342,9 @@ export default function PostsPage() {
                       ) : (
                         '-'
                       )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <AuthorAvatars users={[post.author]} />
                     </td>
                     {fields.map((f) => (
                       <td key={f.key} className="px-4 py-3 text-xs text-fg-muted">
@@ -410,6 +416,13 @@ export default function PostsPage() {
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
                   <span>分类：{post.category?.name ?? '未分类'}</span>
+                  <span className="inline-flex items-center gap-1">
+                    作者：
+                    {post.author?.avatar && (
+                      <img src={post.author.avatar} alt="" className="h-4 w-4 rounded-full border border-line object-cover" />
+                    )}
+                    {post.author?.displayName || post.author?.username || '-'}
+                  </span>
                   <span>访问量 {post.views.toLocaleString('zh-CN')}</span>
                   <span>评论 {post._count?.comments ?? 0}</span>
                   <span

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
 
 export default function Modal({
@@ -30,9 +31,15 @@ export default function Modal({
     return () => window.removeEventListener('keydown', handler);
   }, [open, onClose]);
 
-  if (!open) return null;
+  // 挂载后再 portal 到 body：避免父级动画的 transform 让 fixed 相对内容区定位，导致遮罩盖不到顶栏
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
-  return (
+  if (!open || !mounted) return null;
+
+  return createPortal(
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/50 anim-fade-in" onClick={onClose} />
       <div
@@ -52,7 +59,8 @@ export default function Modal({
         <div className={bodyClassName}>{children}</div>
         {footer && <div className="shrink-0 border-t border-line px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

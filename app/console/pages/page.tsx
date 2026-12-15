@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { FileStack, Eye, Inbox, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
+import AuthorAvatars from '@/components/admin/AuthorAvatars';
 import { api, formatDate, pickList } from '@/components/admin/utils';
 
 interface PageItem {
@@ -16,6 +17,7 @@ interface PageItem {
   slug: string;
   status: string;
   updatedAt?: string;
+  author?: { id: string; username: string; displayName: string | null; avatar: string | null } | null;
   /** 插件 pageListItemField 渲染结果 */
   _fields?: Record<string, string>;
 }
@@ -152,6 +154,7 @@ export default function PagesListPage() {
                   <th className="px-4 py-3 font-medium">别名</th>
                   <th className="px-4 py-3 font-medium">状态</th>
                   <th className="px-4 py-3 font-medium">更新时间</th>
+                  <th className="px-4 py-3 font-medium">作者</th>
                   {fields.map((f) => (
                     <th key={f.key} className="px-4 py-3 font-medium" style={f.width ? { width: f.width } : undefined}>{f.label}</th>
                   ))}
@@ -174,6 +177,9 @@ export default function PagesListPage() {
                       <StatusBadge status={p.status} />
                     </td>
                     <td className="px-4 py-3 text-xs text-fg-muted">{formatDate(p.updatedAt)}</td>
+                    <td className="px-4 py-3">
+                      <AuthorAvatars users={[p.author]} />
+                    </td>
                     {fields.map((f) => (
                       <td key={f.key} className="px-4 py-3 text-xs text-fg-muted">{p._fields?.[f.key] || '-'}</td>
                     ))}
@@ -235,6 +241,13 @@ export default function PagesListPage() {
                 <div className="mt-2 flex items-center gap-3 text-xs text-fg-muted">
                   <span className="font-mono">/{p.slug}</span>
                   <span>{formatDate(p.updatedAt)}</span>
+                  <span className="inline-flex items-center gap-1">
+                    作者：
+                    {p.author?.avatar && (
+                      <img src={p.author.avatar} alt="" className="h-4 w-4 rounded-full border border-line object-cover" />
+                    )}
+                    {p.author?.displayName || p.author?.username || '-'}
+                  </span>
                 </div>
                 <div className="mt-3 flex items-center gap-2 border-t border-line pt-3">
                   <a
