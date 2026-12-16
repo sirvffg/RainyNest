@@ -28,6 +28,14 @@ export function commentTargetKey(target: Target): string | null {
   return null;
 }
 
+/** 后台评论列表的全站订阅频道（不含点赞事件） */
+const ADMIN_KEY = 'admin:comments';
+
+/** 订阅全站评论变更：后台列表用，实时补入新评论 */
+export function subscribeAdminCommentEvents(listener: Listener): () => void {
+  return subscribeCommentEvents(ADMIN_KEY, listener);
+}
+
 /** 订阅某个评论目标（文章或页面）的事件 */
 export function subscribeCommentEvents(key: string, listener: Listener): () => void {
   const s = store();
@@ -49,9 +57,14 @@ export function publishCommentEvent(target: Target, event: CommentEventInput): v
   const key = commentTargetKey(target);
   if (!key) return;
   const full = { ...event, at: Date.now() } as CommentEvent;
-  for (const listener of store().get(key) ?? []) {
-    try {
-      listener(full);
-    } catch { /* 单个订阅者异常不影响其他订阅者 */ }
-  }
+  const dispatch = (channel: string) => {
+    for (const listener of store().get(channel) ?? []) {
+      try {
+        listener(full);
+      } catch { /* 单个订阅者异常不影响其他订阅者 */ }
+    }
+  };
+  dispatch(key);
+  // 后台列表只关心增删改，点赞不触发刷新
+  if (event.type !== 'upvote') dispatch(ADMIN_KEY);
 }

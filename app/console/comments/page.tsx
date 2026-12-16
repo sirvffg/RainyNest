@@ -2,7 +2,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -10,9 +10,12 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   Inbox,
   Loader2,
   Lock,
+  Mail,
+  Monitor,
   Pin,
   PinOff,
   RefreshCw,
@@ -24,9 +27,10 @@ import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { LottieEmojiHtml } from '@/components/comment/LottieEmoji';
 import { escapeHtml } from '@/lib/comment/text';
+import { describeUserAgent } from '@/lib/comment/ua';
 import { api, timeAgo } from '@/components/admin/utils';
 
-type CommentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+type CommentStatus = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
 interface CommentItem {
   id: string;
@@ -39,14 +43,18 @@ interface CommentItem {
   pinned?: boolean;
   guestName?: string | null;
   guestEmail?: string | null;
+  ip?: string | null;
+  ipLocation?: string | null;
+  userAgent?: string | null;
   post?: { title?: string; slug?: string };
   page?: { title?: string; slug?: string };
-  user?: { displayName?: string };
+  user?: { displayName?: string; email?: string | null };
   /** commentSubjectRef 扩展点渲染结果 */
   _subject?: { key: string; label: string; href: string };
 }
 
 const TABS: { key: CommentStatus; label: string; icon: typeof Clock }[] = [
+  { key: 'ALL', label: '全部', icon: Inbox },
   { key: 'PENDING', label: '待审核', icon: Clock },
   { key: 'APPROVED', label: '已通过', icon: CheckCircle2 },
   { key: 'REJECTED', label: '已拒绝', icon: XCircle },
@@ -54,8 +62,13 @@ const TABS: { key: CommentStatus; label: string; icon: typeof Clock }[] = [
 
 const PAGE_SIZE = 10;
 
+/** 优先账号邮箱，其次访客邮箱 */
+function emailOf(c: CommentItem): string {
+  return c.user?.email || c.guestEmail || '';
+}
+
 export default function CommentsPage() {
-  const [status, setStatus] = useState<CommentStatus>('PENDING');
+  const [status, setStatus] = useState<CommentStatus>('ALL');
   const [page, setPage] = useState(1);
   const [list, setList] = useState<CommentItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -65,29 +78,66 @@ export default function CommentsPage() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [operations, setOperations] = useState<{ slug: string; label: string; hrefTemplate: string }[]>([]);
+  // 批量选择
+  const [selected, setSelected] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  // 各状态数量（全部 / 待审核 / 已通过 / 已拒绝）
+  const [counts, setCounts] = useState<Record<string, number>>({});
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await api<{
-        list?: CommentItem[];
-        total?: number;
-        operations?: { slug: string; label: string; hrefTemplate: string }[];
-      }>(`/api/comments?status=${status}&page=${page}`);
-      setList(Array.isArray(data?.list) ? data.list : []);
-      setTotal(typeof data?.total === 'number' ? data.total : 0);
-      setOperations(Array.isArray(data?.operations) ? data.operations : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败');
-      setList([]);
-    }
-    setLoading(false);
-  }, [status, page]);
+  const load = useCallback(
+    async (options?: { silent?: boolean; keepSelection?: boolean }) => {
+      if (!options?.silent) setLoading(true);
+      setError('');
+      try {
+        const data = await api<{
+          list?: CommentItem[];
+          total?: number;
+          operations?: { slug: string; label: string; hrefTemplate: string }[];
+          counts?: Record<string, number>;
+        }>(`/api/comments?status=${status}&page=${page}&size=${PAGE_SIZE}`);
+        setList(Array.isArray(data?.list) ? data.list : []);
+        setTotal(typeof data?.total === 'number' ? data.total : 0);
+        setOperations(Array.isArray(data?.operations) ? data.operations : []);
+        setCounts(data?.counts && typeof data.counts === 'object' ? data.counts : {});
+        if (!options?.keepSelection) setSelected([]);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '加载失败');
+        setList([]);
+        if (!options?.keepSelection) setSelected([]);
+      }
+      if (!options?.silent) setLoading(false);
+    },
+    [status, page]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // SSE：其他会话发表/审核/删除评论后，当前页自动刷新（保留已勾选的行）
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/console/comments/stream');
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    es.addEventListener('ready', () => setLive(true));
+    es.onopen = () => setLive(true);
+    es.onmessage = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void loadRef.current({ silent: true, keepSelection: true });
+      }, 500);
+    };
+    es.onerror = () => setLive(false);
+    return () => {
+      if (timer) clearTimeout(timer);
+      es.close();
+      setLive(false);
+    };
+  }, []);
 
   async function changeStatus(c: CommentItem, next: 'APPROVED' | 'REJECTED') {
     setActing(c.id);
@@ -131,6 +181,35 @@ export default function CommentsPage() {
 
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  const allSelected = list.length > 0 && selected.length === list.length;
+
+  function toggleSelect(id: string) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAll() {
+    setSelected(allSelected ? [] : list.map((c) => c.id));
+  }
+
+  // 批量通过 / 拒绝 / 删除：服务端按动作校验 comment:* 权限
+  async function runBatch(action: 'approve' | 'reject' | 'delete') {
+    if (!selected.length) return;
+    setBatchBusy(true);
+    setError('');
+    try {
+      await api('/api/comments/batch', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selected, action }),
+      });
+      setBatchDeleteOpen(false);
+      setSelected([]);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '批量操作失败');
+    }
+    setBatchBusy(false);
+  }
+
   const ACTION_BTN =
     'inline-flex items-center gap-1 rounded border px-3 py-1.5 text-xs transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60';
 
@@ -153,12 +232,32 @@ export default function CommentsPage() {
           >
             <t.icon className="h-4 w-4" />
             {t.label}
+            {typeof counts[t.key] === 'number' && (
+              <span
+                className={`rounded-full px-1.5 text-[11px] transition-colors duration-200 ${
+                  status === t.key ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
+                }`}
+              >
+                {counts[t.key]}
+              </span>
+            )}
           </button>
         ))}
+        <span
+          className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-fg-muted"
+          title={live ? '已连接实时推送 新评论会自动出现' : '实时推送未连接 可能正在重连'}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full transition-colors duration-300 ${
+              live ? 'animate-pulse bg-emerald-500' : 'bg-slate-300'
+            }`}
+          />
+          {live ? '实时' : '未连接'}
+        </span>
         <button
-          onClick={load}
+          onClick={() => load()}
           title="刷新"
-          className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+          className="inline-flex h-9 w-9 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
         >
           <RefreshCw className="h-4 w-4" />
         </button>
@@ -166,6 +265,59 @@ export default function CommentsPage() {
 
       {error && (
         <div className="anim-fade-in rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-600">{error}</div>
+      )}
+
+      {/* 批量操作栏 */}
+      {!loading && list.length > 0 && (
+        <div className="anim-fade-in-down flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg px-3 py-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-fg-muted">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              ref={(el) => {
+                if (el) el.indeterminate = selected.length > 0 && !allSelected;
+              }}
+              onChange={toggleSelectAll}
+              className="h-4 w-4 cursor-pointer accent-primary"
+            />
+            全选本页
+          </label>
+          <span className="text-xs text-fg-muted">已选 {selected.length} 条</span>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => runBatch('approve')}
+              disabled={!selected.length || batchBusy}
+              className={`${ACTION_BTN} border-blue-200 text-blue-600 hover:bg-blue-50`}
+            >
+              {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              批量通过
+            </button>
+            <button
+              onClick={() => runBatch('reject')}
+              disabled={!selected.length || batchBusy}
+              className={`${ACTION_BTN} border-amber-200 text-amber-600 hover:bg-amber-50`}
+            >
+              <X className="h-3.5 w-3.5" />
+              批量拒绝
+            </button>
+            <button
+              onClick={() => setBatchDeleteOpen(true)}
+              disabled={!selected.length || batchBusy}
+              className={`${ACTION_BTN} border-red-200 text-red-500 hover:bg-red-50`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              批量删除
+            </button>
+            {selected.length > 0 && (
+              <button
+                onClick={() => setSelected([])}
+                className={`${ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
+              >
+                取消选择
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {loading ? (
@@ -186,9 +338,18 @@ export default function CommentsPage() {
             {list.map((c) => (
               <div
                 key={c.id}
-                className="rounded-lg border border-line bg-bg p-4 transition-all duration-200 hover:shadow-sm"
+                className={`rounded-lg border bg-bg p-4 transition-all duration-200 hover:shadow-sm ${
+                  selected.includes(c.id) ? 'border-primary/60 ring-1 ring-primary/20' : 'border-line'
+                }`}
               >
                 <div className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(c.id)}
+                    onChange={() => toggleSelect(c.id)}
+                    aria-label={`选择 ${c.user?.displayName ?? c.guestName ?? '匿名访客'} 的评论`}
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
+                  />
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-medium text-blue-600">
                     {(c.user?.displayName ?? c.guestName ?? '匿').slice(0, 1)}
                   </span>
@@ -212,10 +373,51 @@ export default function CommentsPage() {
                         <a href={c._subject.href} className="truncate hover:text-primary" title={`${c._subject.label}：${c.post?.title ?? c.page?.title ?? ''}`}>
                           {c._subject.label} · {c.post?.title ?? c.page?.title ?? '未知来源'}
                         </a>
+                      ) : c.post?.slug || c.page?.slug ? (
+                        <a
+                          href={`${c.post?.slug ? `/blog/${c.post.slug}` : `/pages/${c.page?.slug}`}?comment=${c.id}#comment-${c.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="在站内打开这条评论"
+                          className="truncate transition-colors hover:text-primary hover:underline"
+                        >
+                          {c.post?.title ?? c.page?.title ?? '未知来源'}
+                        </a>
                       ) : (
                         <span className="truncate">{c.post?.title ?? c.page?.title ?? '未知来源'}</span>
                       )}
                     </div>
+                    {(emailOf(c) || c.ip || c.userAgent) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+                        {emailOf(c) && (
+                          <span className="inline-flex min-w-0 items-center gap-1" title={c.user?.email ? '账号邮箱' : '访客邮箱'}>
+                            <Mail className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{emailOf(c)}</span>
+                          </span>
+                        )}
+                        {c.ip && (
+                          <span className="inline-flex items-center gap-1" title="访客 IP 与归属地">
+                            <Globe className="h-3 w-3 shrink-0" />
+                            <span>
+                              {c.ip}
+                              {c.ipLocation ? ` · ${c.ipLocation}` : ''}
+                            </span>
+                          </span>
+                        )}
+                        {c.userAgent && (
+                          <span className="group/ua relative inline-flex items-center gap-1">
+                            <Monitor className="h-3 w-3 shrink-0" />
+                            <span className="cursor-help underline decoration-dotted decoration-fg-muted/40 underline-offset-2">
+                              {describeUserAgent(c.userAgent).label}
+                            </span>
+                            {/* 悬停显示完整 UA：纯 CSS 过渡，不影响布局 */}
+                            <span className="pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-72 max-w-[70vw] translate-y-1 whitespace-normal break-all rounded-lg border border-line bg-bg p-2 text-[11px] leading-relaxed text-fg-muted opacity-0 shadow-lg transition-all duration-200 ease-smooth group-hover/ua:translate-y-0 group-hover/ua:opacity-100">
+                              {c.userAgent}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center gap-2">
                     <span className="hidden text-xs text-fg-muted sm:block">{timeAgo(c.createdAt)}</span>
@@ -322,6 +524,16 @@ export default function CommentsPage() {
         loading={deleting}
         onConfirm={handleDelete}
         onCancel={() => setConfirmTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title="批量删除评论"
+        message={`确定删除选中的 ${selected.length} 条评论吗 其回复会一并删除 且无法恢复`}
+        confirmText="删除"
+        loading={batchBusy}
+        onConfirm={() => runBatch('delete')}
+        onCancel={() => setBatchDeleteOpen(false)}
       />
     </div>
   );

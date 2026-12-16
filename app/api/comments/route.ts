@@ -87,25 +87,37 @@ export async function GET(req: NextRequest) {
 
   const where = status && status !== 'ALL' ? { status } : {};
 
-  const [total, list] = await Promise.all([
+  const [total, list, statusGroups] = await Promise.all([
     db.comment.count({ where }),
     db.comment.findMany({
       where,
       include: {
         post: { select: { id: true, title: true, slug: true } },
         page: { select: { id: true, title: true, slug: true } },
-        user: { select: { id: true, username: true, displayName: true, avatar: true } },
+        user: { select: { id: true, username: true, displayName: true, avatar: true, email: true } },
         parent: { include: { user: { select: { id: true, displayName: true } } } },
       },
       orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
       skip: (page - 1) * size,
       take: size,
     }),
+    // 标签页数量：按状态统计，供「全部 / 待审核 / 已通过 / 已拒绝」显示
+    db.comment.groupBy({ by: ['status'], _count: { _all: true } }),
   ]);
+  const counts = statusGroups.reduce<Record<string, number>>(
+    (acc, row) => {
+      acc[row.status] = row._count._all;
+      acc.ALL = (acc.ALL ?? 0) + row._count._all;
+      return acc;
+    },
+    { ALL: 0 }
+  );
   // 后台需要直接展示正文：统一渲染成白名单 HTML，富文本与历史 Markdown 都能显示
+  // 老评论可能没存 IP 属地，这里用离线库补算（只用于展示，不写库）
   const base = await Promise.all(
     list.map(async (c) => ({
       ...c,
+      ipLocation: c.ipLocation ?? (await resolveIpLocation(c.ip)),
       contentHtml: await renderCommentContent(
         c.content,
         c.contentFormat === 'html' ? 'html' : 'markdown'
@@ -136,7 +148,7 @@ export async function GET(req: NextRequest) {
     }
   } catch { /* 插件系统未就绪 */ }
 
-  return NextResponse.json({ list: rows, total, operations, replyOperations });
+  return NextResponse.json({ list: rows, total, counts, operations, replyOperations });
 }
 
 // 发表评论（公开：登录用户，或站点开启匿名评论后的访客）
