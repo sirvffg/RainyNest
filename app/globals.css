@@ -411,6 +411,14 @@ body {
     inset 0 -1px 1px rgba(255, 255, 255, 0.25);
 }
 .glass-tabs::-webkit-scrollbar { display: none; }
+/* 桌面端可拖动滑动 */
+.glass-tabs {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.glass-tabs.is-dragging,
+.glass-tabs.is-dragging .glass-tabs-item { cursor: grabbing; }
 
 /* 鼠标动态反光 */
 .glass-tabs::after {
@@ -658,3 +666,98 @@ body {
 /* ═══════════════ HTML 源码编辑器（Monaco / VS Code 内核） ═══════════════ */
 .monaco-editor{outline:none;}
 .monaco-editor .scroll-decoration{display:none;}
+
+/* ═══════════════ 前台评论正文（Markdown 白名单渲染） ═══════════════ */
+.comment-content > :first-child { margin-top: 0; }
+.comment-content > :last-child { margin-bottom: 0; }
+.comment-content p { margin: 0.4em 0; }
+.comment-content a {
+  color: var(--color-primary, #3b82f6);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+.comment-content a:hover { opacity: 0.85; }
+.comment-content img {
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line, #e5e7eb);
+  margin: 0.5em 0;
+  object-fit: contain;
+}
+.comment-content blockquote {
+  margin: 0.5em 0;
+  padding: 0.25em 0 0.25em 0.75em;
+  border-left: 3px solid var(--color-primary, #3b82f6);
+  color: var(--color-fg-muted, #64748b);
+}
+.comment-content ul,
+.comment-content ol { margin: 0.4em 0; padding-left: 1.4em; }
+.comment-content ul { list-style: disc; }
+.comment-content ol { list-style: decimal; }
+.comment-content code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--color-bg-secondary, #f1f5f9);
+  font-size: 0.9em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.comment-content pre {
+  margin: 0.5em 0;
+  padding: 0.75em 0.9em;
+  border-radius: 8px;
+  background: var(--color-bg-secondary, #f1f5f9);
+  overflow-x: auto;
+}
+.comment-content pre code { padding: 0; background: transparent; }
+.comment-content table { width: 100%; border-collapse: collapse; margin: 0.5em 0; }
+.comment-content th,
+.comment-content td { border: 1px solid var(--color-line, #e5e7eb); padding: 0.35em 0.6em; }
+.comment-content hr { border: 0; border-top: 1px solid var(--color-line, #e5e7eb); margin: 0.8em 0; }
+
+/* 固定链接定位高亮 */
+.comment-highlight {
+  animation: comment-highlight 2.4s ease;
+  border-radius: 10px;
+}
+@keyframes comment-highlight {
+  0%, 55% { box-shadow: 0 0 0 2px var(--color-primary, #3b82f6); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+
+/* Lottie 动态表情：服务端输出 Unicode 兜底，前端懒加载后播放 */
+.rn-lottie-emoji {
+  display: inline-flex;
+  width: 1.4em;
+  height: 1.4em;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.3em;
+  line-height: 1;
+}
+.rn-lottie-emoji svg { width: 100%; height: 100%; }
+.rn-lottie-emoji.is-playing .rn-lottie-fallback { display: none; }
+
+/* 评论富文本编辑器 */
+.comment-editor-content {
+  min-height: var(--rn-editor-min, 120px);
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.7;
+  outline: none;
+}
+.comment-editor-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--fg-muted);
+  opacity: 0.6;
+}
+.comment-editor-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}

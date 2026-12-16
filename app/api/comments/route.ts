@@ -1,16 +1,37 @@
 // app/api/comments/route.ts — 评论列表 / 发表评论
 import { NextResponse, NextRequest } from 'next/server';
+import type { Session } from 'next-auth';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
-import { requireSession, requirePermission } from '@/lib/api-auth';
+import { hasPermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { mailScenes, sendMail } from '@/lib/mailer';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
+import {
+  getCommentConfig,
+  buildPublicCommentConfig,
+  isCaptchaRequired,
+} from '@/lib/comment/config';
+import { CAPTCHA_COOKIE, verifyCaptchaToken, verifyTurnstile } from '@/lib/comment/captcha';
+import { resolveClientIp } from '@/lib/comment/ip';
+import { resolveIpLocation } from '@/lib/comment/location';
+import { isRateLimited } from '@/lib/comment/rate-limit';
+import { loadCommentPage, type CommentViewer } from '@/lib/comment/query';
+import { publishCommentEvent } from '@/lib/comment/events';
+import { commentPlainText, escapeHtml } from '@/lib/comment/text';
+import { renderCommentContent } from '@/lib/markdown/comment';
 
-// 评论列表：带 postId / pageId 时公开（仅返回 APPROVED 树）；否则为后台管理列表（登录即可，支持 status/page/size）
+function viewerOf(session: Session | null): CommentViewer {
+  return {
+    id: session?.user?.id,
+    canManage: hasPermission(session, 'comment:approve') || hasPermission(session, 'comment:delete'),
+  };
+}
+
+// 评论列表：带 postId / pageId 时公开（含登录者可见的私密/待审评论）；否则为后台管理列表
 export async function GET(req: NextRequest) {
   const blocked = await pluginApiGate(req);
   if (blocked) return blocked;
@@ -19,23 +40,37 @@ export async function GET(req: NextRequest) {
   const pageId = sp.get('pageId') || '';
 
   if (postId || pageId) {
-    const list = await db.comment.findMany({
-      where: { ...(postId ? { postId } : { pageId }), status: 'APPROVED' },
-      include: {
-        user: { select: { id: true, username: true, displayName: true, avatar: true } },
+    const session = await auth();
+    const viewer = viewerOf(session);
+    const config = await getCommentConfig();
+    const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
+    const result = await loadCommentPage(
+      postId ? { postId } : { pageId },
+      config,
+      viewer,
+      page
+    );
+    return NextResponse.json({
+      ...result,
+      config: buildPublicCommentConfig(config, session?.user),
+      viewer: {
+        loggedIn: Boolean(viewer.id),
+        name: session?.user?.name ?? null,
+        canManage: viewer.canManage,
       },
-      orderBy: { createdAt: 'asc' },
     });
-    // 组装两级树
-    const top = list
-      .filter((c) => !c.parentId)
-      .map((c) => ({ ...c, replies: list.filter((r) => r.parentId === c.id) }));
-    return NextResponse.json({ list: top, total: list.length });
   }
 
   const session = await requireSession();
   if (!session?.user) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
+  }
+  if (
+    !hasPermission(session, 'comment:approve') &&
+    !hasPermission(session, 'comment:reject') &&
+    !hasPermission(session, 'comment:delete')
+  ) {
+    return NextResponse.json({ error: '没有查看评论管理的权限' }, { status: 403 });
   }
 
   const status = sp.get('status') || '';
@@ -50,18 +85,29 @@ export async function GET(req: NextRequest) {
       where,
       include: {
         post: { select: { id: true, title: true, slug: true } },
+        page: { select: { id: true, title: true, slug: true } },
         user: { select: { id: true, username: true, displayName: true, avatar: true } },
         parent: { include: { user: { select: { id: true, displayName: true } } } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
       skip: (page - 1) * size,
       take: size,
     }),
   ]);
+  // 后台需要直接展示正文：统一渲染成白名单 HTML，富文本与历史 Markdown 都能显示
+  const base = await Promise.all(
+    list.map(async (c) => ({
+      ...c,
+      contentHtml: await renderCommentContent(
+        c.content,
+        c.contentFormat === 'html' ? 'html' : 'markdown'
+      ),
+    }))
+  );
   // 插件扩展点：评论/回复行操作
   let operations: unknown[] = [];
   let replyOperations: unknown[] = [];
-  let rows: unknown[] = list;
+  let rows: unknown[] = base;
   try {
     const { collectListOperations, collectCommentSubjectRefs } = await import('@/lib/plugin/ui');
     [operations, replyOperations] = await Promise.all([
@@ -72,7 +118,7 @@ export async function GET(req: NextRequest) {
     const refs = await collectCommentSubjectRefs(session.user.permissions);
     const ref = refs[0];
     if (ref) {
-      rows = list.map((c) => {
+      rows = base.map((c) => {
         try {
           return { ...c, _subject: { key: ref.key, label: ref.label, href: ref.href(c) } };
         } catch {
@@ -85,24 +131,55 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ list: rows, total, operations, replyOperations });
 }
 
-// 发表评论（公开给已登录用户，无需后台权限）
+// 发表评论（公开：登录用户，或站点开启匿名评论后的访客）
 const createSchema = z
   .object({
     postId: z.string().min(1).optional(),
     pageId: z.string().min(1).optional(),
-    content: z.string().min(1, '评论内容不能为空').max(2000),
+    content: z.string().min(1, '评论内容不能为空').max(20000),
+    // markdown（历史/兼容）| html（富文本编辑器）
+    format: z.enum(['markdown', 'html']).optional(),
     parentId: z.string().optional().nullable(),
+    hidden: z.boolean().optional(),
+    allowNotification: z.boolean().optional(),
+    guestName: z.string().max(40).optional(),
+    guestEmail: z.string().max(160).optional(),
+    guestWebsite: z.string().max(300).optional(),
+    captchaCode: z.string().max(20).optional(),
+    captchaToken: z.string().max(4000).optional(),
     // 插件 injectCommentField 注入的结构化字段
     extra: z.record(z.string()).optional(),
   })
   .refine((v) => !!v.postId !== !!v.pageId, { message: '评论目标不合法' });
 
+function normalizeWebsite(value: string | undefined): string | null {
+  const raw = (value || '').trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** 提取 HTML 评论的纯文本，用于空内容与长度校验 */
+
+
 export async function POST(req: NextRequest) {
   const blocked = await pluginApiGate(req);
   if (blocked) return blocked;
+
   const session = await auth();
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: '请先登录后再评论' }, { status: 401 });
+  const config = await getCommentConfig();
+  const site = await getSiteSetting();
+  const ip = resolveClientIp(req.headers, site) || '127.0.0.1';
+
+  // 频率限制：匿名更严格
+  const limitKey = `comment:${session?.user?.id || ip}`;
+  if (isRateLimited(limitKey, session?.user?.id ? 15 : 6, 10 * 60_000)) {
+    return NextResponse.json({ error: '评论太频繁 请稍后再试' }, { status: 429 });
   }
 
   let body: unknown;
@@ -115,12 +192,57 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { postId, pageId, content, parentId, extra } = parsed.data;
+  const { postId, pageId, content, parentId, extra, hidden, allowNotification } = parsed.data;
+  const format = parsed.data.format ?? 'markdown';
+  const plainContent = commentPlainText(content, format);
+  const hasImage = format === 'html' && /<img\b/i.test(content);
+  if (!plainContent && !hasImage) {
+    return NextResponse.json({ error: '评论内容不能为空' }, { status: 400 });
+  }
+  if (plainContent.length > 5000) {
+    return NextResponse.json({ error: '评论内容不能超过 5000 字' }, { status: 400 });
+  }
+
+  // 匿名身份校验
+  let guestName: string | null = null;
+  let guestEmail: string | null = null;
+  let guestWebsite: string | null = null;
+  if (!session?.user?.id) {
+    if (!config.allowAnonymous) {
+      return NextResponse.json({ error: '请先登录后再评论' }, { status: 401 });
+    }
+    guestName = (parsed.data.guestName || '').trim();
+    guestEmail = (parsed.data.guestEmail || '').trim().toLowerCase();
+    guestWebsite = normalizeWebsite(parsed.data.guestWebsite);
+    if (!guestName) return NextResponse.json({ error: '请填写昵称' }, { status: 400 });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(guestEmail)) {
+      return NextResponse.json({ error: '请填写有效的邮箱' }, { status: 400 });
+    }
+  }
+
+  // 人机验证
+  if (isCaptchaRequired(config, session?.user)) {
+    if (config.captcha.type === 'TURNSTILE') {
+      const ok = await verifyTurnstile(config.captcha.turnstileSecret, parsed.data.captchaToken || '', ip);
+      if (!ok) return NextResponse.json({ error: '人机验证失败 请重试' }, { status: 400 });
+    } else {
+      const err = verifyCaptchaToken(
+        req.cookies.get(CAPTCHA_COOKIE)?.value,
+        config.captcha.type,
+        parsed.data.captchaCode || '',
+        config.captcha.ignoreCase
+      );
+      if (err) return NextResponse.json({ error: err }, { status: 400 });
+    }
+  }
 
   // 评论目标：文章或独立页面（二选一）
   let targetTitle = '';
   if (postId) {
-    const post = await db.post.findUnique({ where: { id: postId }, select: { id: true, allowComment: true, status: true, title: true } });
+    const post = await db.post.findUnique({
+      where: { id: postId },
+      select: { id: true, allowComment: true, status: true, title: true },
+    });
     if (!post) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
     if (!post.allowComment) return NextResponse.json({ error: '该文章已关闭评论' }, { status: 403 });
     targetTitle = post.title;
@@ -134,28 +256,47 @@ export async function POST(req: NextRequest) {
     targetTitle = page.title;
   }
 
+  let parent: {
+    id: string;
+    postId: string | null;
+    pageId: string | null;
+    parentId: string | null;
+    userId: string | null;
+    guestEmail: string | null;
+    guestName: string | null;
+    allowNotification: boolean;
+  } | null = null;
   if (parentId) {
-    const parent = await db.comment.findUnique({ where: { id: parentId }, select: { id: true, postId: true, pageId: true } });
+    parent = await db.comment.findUnique({
+      where: { id: parentId },
+      select: {
+        id: true,
+        postId: true,
+        pageId: true,
+        parentId: true,
+        userId: true,
+        guestEmail: true,
+        guestName: true,
+        allowNotification: true,
+      },
+    });
     const sameTarget = postId ? parent?.postId === postId : parent?.pageId === pageId;
     if (!parent || !sameTarget) {
       return NextResponse.json({ error: '回复的评论不存在' }, { status: 400 });
     }
   }
 
-  // 初始状态由站点「评论审核」开关决定
-  const site = await getSiteSetting();
-  let status: 'PENDING' | 'APPROVED' | 'REJECTED' = site.commentModeration ? 'PENDING' : 'APPROVED';
+  // 初始状态由站点「评论审核」开关决定；超级管理员（权限含 *）直接通过
+  const isSuperAdmin = Array.isArray(session?.user?.permissions) && session!.user.permissions.includes('*');
+  let status: 'PENDING' | 'APPROVED' | 'REJECTED' =
+    site.commentModeration && !isSuperAdmin ? 'PENDING' : 'APPROVED';
 
   // 插件扩展点：可覆盖审核状态
-  const ip =
-    req.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
-    req.headers.get('x-real-ip') ||
-    '127.0.0.1';
   const userAgent = req.headers.get('user-agent') || '';
   try {
     const results = await fireExtensionPoint('beforeCommentApprove', {
       postId: postId ?? '',
-      userId: session.user.id,
+      userId: session?.user?.id ?? '',
       content,
       parentId: parentId ?? null,
       ip,
@@ -167,16 +308,26 @@ export async function POST(req: NextRequest) {
     }
   } catch { /* 插件失败不影响创建 */ }
 
+  const ipLocation = await resolveIpLocation(ip);
+  const isPrivate = Boolean(hidden && config.enablePrivate);
+
   const comment = await db.comment.create({
     data: {
       postId: postId ?? null,
       pageId: pageId ?? null,
-      userId: session.user.id,
+      userId: session?.user?.id ?? null,
+      guestName,
+      guestEmail,
+      guestWebsite,
       content,
-      parentId: parentId ?? null,
+      contentFormat: format,
+      parentId: parent?.parentId ?? parentId ?? null,
       status,
+      hidden: isPrivate,
+      allowNotification: config.allowNotificationToggle ? allowNotification !== false : true,
       ip,
       userAgent,
+      ipLocation,
       extra: extra ? JSON.stringify(extra) : null,
     },
     include: {
@@ -185,16 +336,48 @@ export async function POST(req: NextRequest) {
     },
   });
   revalidatePath('/', 'layout');
+  publishCommentEvent(
+    { postId: comment.postId, pageId: comment.pageId },
+    { type: 'created', commentId: comment.id }
+  );
+
+  const commenterName =
+    comment.user?.displayName || comment.user?.username || guestName || '匿名访客';
 
   // 邮件通知管理员（fire-and-forget，SMTP 未配置时 sendMail 内部静默跳过）
-  const commenterName = comment.user.displayName || comment.user.username;
   void (status === 'PENDING'
-    ? mailScenes.newCommentPending(targetTitle, commenterName, comment.content)
+    ? mailScenes.newCommentPending(targetTitle, commenterName, escapeHtml(plainContent))
     : sendMail(site.email || '', {
         subject: `新评论通知 - ${targetTitle}`,
-        html: `<p><strong>${commenterName}</strong> 在 <em>${targetTitle}</em> 下发表了新评论：</p><blockquote>${comment.content}</blockquote>`,
+        html: `<p><strong>${escapeHtml(commenterName)}</strong> 在 <em>${escapeHtml(targetTitle)}</em> 下发表了新评论：</p><blockquote>${escapeHtml(plainContent)}</blockquote>`,
       })
   ).catch(() => {});
 
-  return NextResponse.json(comment, { status: 201 });
+  // 回复通知：通知被回复者（可在表单关闭）
+  if (parent && parent.allowNotification && status === 'APPROVED') {
+    const parentUserId = parent.userId;
+    const samePerson = parentUserId && parentUserId === session?.user?.id;
+    if (!samePerson) {
+      void (async () => {
+        try {
+          let to = parent.guestEmail || '';
+          if (parentUserId) {
+            const user = await db.user.findUnique({
+              where: { id: parentUserId },
+              select: { email: true },
+            });
+            to = user?.email || to;
+          }
+          if (to) await mailScenes.commentReply(to, targetTitle, commenterName, escapeHtml(plainContent));
+        } catch { /* 通知失败不影响评论 */ }
+      })();
+    }
+  }
+
+  const res = NextResponse.json(
+    { id: comment.id, status, pending: status === 'PENDING' },
+    { status: 201 }
+  );
+  res.cookies.delete(CAPTCHA_COOKIE);
+  return res;
 }

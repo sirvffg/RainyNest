@@ -45,7 +45,6 @@ function installExitHook() {
 
 export function startAnalyticsScheduler() {
   if (g.__rnSchedulerStarted) return;
-  g.__rnSchedulerStarted = true;
 
   // 每分钟跑一次增量聚合（水位线保证不重复计数）
   registerTask({
@@ -72,6 +71,9 @@ export function startAnalyticsScheduler() {
 
   // 启动时先合并一次
   checkpointWal();
+
+  // 任务全部注册成功后才落标记：注册过程中抛错时下次调用仍能重新注册
+  g.__rnSchedulerStarted = true;
 
   console.log('[Analytics] Scheduler started (aggregate 60s, WAL checkpoint 30min)');
 }

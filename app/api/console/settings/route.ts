@@ -6,6 +6,7 @@ import { requireSession, requirePermission, hasPermission } from '@/lib/api-auth
 import { getSiteSetting, saveSiteSetting } from '@/lib/site';
 import { db } from '@/lib/prisma';
 import { clearThemeCache } from '@/lib/theme';
+import { normalizeCommentConfig, maskCommentConfig } from '@/lib/comment/config';
 import type { SiteSetting } from '@prisma/client';
 
 // 密钥字段：GET 一律脱敏为空串 + hasXxx 标记；PUT 传空 / 掩码时保留数据库原值
@@ -34,7 +35,12 @@ export async function GET() {
   const session = await requireSession();
   const canEdit = hasPermission(session, 'settings:update');
   const site = await getSiteSetting();
-  return NextResponse.json({ ...maskSecrets(site), canEdit });
+  return NextResponse.json({
+    ...maskSecrets(site),
+    // 评论配置以对象返回，Turnstile 密钥脱敏
+    commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
+    canEdit,
+  });
 }
 
 // PUT（需更改设置权限 settings:update）— 只允许 SiteSetting 已有字段，多余字段直接丢弃
@@ -57,8 +63,11 @@ const settingSchema = z
     email: z.string().optional().nullable(),
     allowRegister: z.boolean().optional(),
     commentModeration: z.boolean().optional(),
+    // 评论功能配置（对象形式提交，服务端归一化后存为 JSON 文本）
+    commentConfig: z.record(z.unknown()).optional(),
     enableRss: z.boolean().optional(),
     enableSitemap: z.boolean().optional(),
+    usernameHistoryKeepDays: z.number().int().min(0).max(3650).optional(),
     codeLanguageBadge: z.boolean().optional(),
     enableWikiLink: z.boolean().optional(),
     enableEmailProtection: z.boolean().optional(),
@@ -105,15 +114,42 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const data = { ...parsed.data };
+    const data = { ...parsed.data } as Record<string, unknown>;
     // 密钥字段：空串 / null 视为「未修改」，保留数据库已有值，避免脱敏导致密钥被清空
     for (const key of SECRET_FIELDS) {
       const value = data[key];
       if (value === undefined) continue;
-      if (value === null || value.trim() === '') delete data[key];
+      if (value === null || (typeof value === 'string' && value.trim() === '')) delete data[key];
     }
 
-    const site = await saveSiteSetting(data);
+    // 评论配置：与现有配置深度合并，Turnstile 密钥留空时保留原值
+    const incoming = parsed.data.commentConfig as Record<string, unknown> | undefined;
+    if (incoming) {
+      const current = normalizeCommentConfig((await getSiteSetting()).commentConfig);
+      const merged = normalizeCommentConfig(
+        JSON.stringify({
+          ...current,
+          ...incoming,
+          captcha: {
+            ...current.captcha,
+            ...((incoming.captcha as Record<string, unknown>) ?? {}),
+            turnstileSecret: '',
+          },
+          avatar: {
+            ...current.avatar,
+            ...((incoming.avatar as Record<string, unknown>) ?? {}),
+          },
+        })
+      );
+      const incomingSecret = (incoming.captcha as Record<string, unknown> | undefined)?.turnstileSecret;
+      merged.captcha.turnstileSecret =
+        typeof incomingSecret === 'string' && incomingSecret.trim()
+          ? merged.captcha.turnstileSecret
+          : current.captcha.turnstileSecret;
+      data.commentConfig = JSON.stringify(merged);
+    }
+
+    const site = await saveSiteSetting(data as Partial<SiteSetting>);
 
     // 主色同步写入当前主题配置：外观页改色后刷新依然生效（SSR 由主题 cssVars 注入）
     const color = parsed.data.primaryColor;
@@ -137,7 +173,11 @@ export async function PUT(req: NextRequest) {
     }
 
     revalidatePath('/', 'layout');
-    return NextResponse.json({ ...maskSecrets(site), canEdit: true });
+    return NextResponse.json({
+      ...maskSecrets(site),
+      commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
+      canEdit: true,
+    });
   } catch (err) {
     console.error('[api/console/settings] save failed:', err);
     return NextResponse.json({ error: '保存站点设置失败' }, { status: 500 });

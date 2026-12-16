@@ -115,6 +115,23 @@ export default function PostsPage() {
   const [operations, setOperations] = useState<PluginOperation[]>([]);
   const [fields, setFields] = useState<{ key: string; label: string; width?: number }[]>([]);
   const [error, setError] = useState('');
+  // 多选与批量操作
+  const [selected, setSelected] = useState<string[]>([]);
+  const [batching, setBatching] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  // 切换筛选/分页时清空选择，避免跨页误操作
+  useEffect(() => {
+    setSelected([]);
+  }, [keyword, status, page]);
+
+  // 操作结果提示 3 秒后自动消失
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(''), 3200);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   // 搜索防抖
   useEffect(() => {
@@ -204,6 +221,50 @@ export default function PostsPage() {
     setDeleting(false);
   }
 
+  // 多选：全选当前页 / 单个切换
+  const allChecked = list.length > 0 && list.every((p) => selected.includes(p.id));
+  const toggleAll = () => setSelected(allChecked ? [] : list.map((p) => p.id));
+  const toggleOne = (id: string) =>
+    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+
+  async function runBatch(action: 'publish' | 'draft' | 'delete') {
+    if (batching || selected.length === 0) return;
+    const count = selected.length;
+    setBatching(true);
+    setError('');
+    try {
+      const data = await api<{ affected?: number; skipped?: number }>('/api/posts/batch', {
+        method: 'POST',
+        body: JSON.stringify({ action, ids: selected }),
+      });
+      const affected = Number(data?.affected ?? 0);
+      const skipped = Number(data?.skipped ?? 0);
+      if (action === 'delete') {
+        setNotice(`已删除 ${affected} 篇文章`);
+      } else if (affected === 0 && skipped > 0) {
+        setNotice(
+          action === 'publish' ? `所选的 ${skipped} 篇文章已是发布状态或没有标题` : `所选的 ${skipped} 篇文章已是草稿`
+        );
+      } else if (skipped > 0) {
+        setNotice(
+          action === 'publish'
+            ? `已发布 ${affected} 篇文章 ${skipped} 篇无需变更`
+            : `已转为草稿 ${affected} 篇文章 ${skipped} 篇无需变更`
+        );
+      } else {
+        setNotice(action === 'publish' ? `已发布 ${affected} 篇文章` : `已转为草稿 ${affected} 篇文章`);
+      }
+      setSelected([]);
+      setBatchDeleteOpen(false);
+      // 删除后当前页可能被删空 回退一页
+      if (action === 'delete' && count >= list.length && page > 1) setPage(page - 1);
+      else await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '批量操作失败');
+    }
+    setBatching(false);
+  }
+
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
@@ -250,6 +311,12 @@ export default function PostsPage() {
         <div className="anim-fade-in rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-600">{error}</div>
       )}
 
+      {notice && (
+        <div className="anim-fade-in rounded-lg border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm text-primary">
+          {notice}
+        </div>
+      )}
+
       {loading ? (
         <div className="space-y-3">
           {[0, 1, 2, 3, 4].map((i) => (
@@ -272,6 +339,46 @@ export default function PostsPage() {
         </div>
       ) : (
         <>
+          {/* 批量操作条 */}
+          {selected.length > 0 && (
+            <div className="anim-fade-in flex flex-col gap-2 rounded-lg border border-line bg-bg-secondary/60 px-4 py-2.5 text-sm sm:flex-row sm:flex-wrap sm:items-center">
+              <span className="text-fg-muted">已选 {selected.length} 篇文章</span>
+              <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+                <button
+                  type="button"
+                  disabled={batching}
+                  onClick={() => runBatch('publish')}
+                  className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+                >
+                  批量发布
+                </button>
+                <button
+                  type="button"
+                  disabled={batching}
+                  onClick={() => runBatch('draft')}
+                  className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+                >
+                  批量转草稿
+                </button>
+                <button
+                  type="button"
+                  disabled={batching}
+                  onClick={() => setBatchDeleteOpen(true)}
+                  className="rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95 disabled:opacity-60"
+                >
+                  批量删除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelected([])}
+                  className="rounded px-3 py-1.5 text-xs text-fg-muted transition-colors duration-200 hover:text-fg"
+                >
+                  取消选择
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 桌面端表格 */}
           <div
             className="anim-fade-in-up hidden overflow-y-auto rounded-lg border border-line bg-bg md:block md:min-h-0 md:flex-1"
@@ -280,6 +387,17 @@ export default function PostsPage() {
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-bg-secondary shadow-[0_1px_0_var(--color-border)]">
                 <tr className="border-b border-line bg-bg-secondary text-left text-xs text-fg-muted">
+                  <th className="w-12 px-4 py-3 align-middle">
+                    <span className="flex h-full items-center justify-center">
+                      <input
+                        type="checkbox"
+                        checked={allChecked}
+                        onChange={toggleAll}
+                        aria-label="全选文章"
+                        className="h-3.5 w-3.5 cursor-pointer accent-primary"
+                      />
+                    </span>
+                  </th>
                   <th className="px-4 py-3 font-medium">标题</th>
                   <th className="px-4 py-3 font-medium">发布时间</th>
                   <th className="px-4 py-3 font-medium">作者</th>
@@ -293,7 +411,21 @@ export default function PostsPage() {
               </thead>
               <tbody className="stagger divide-y divide-line">
                 {list.map((post) => (
-                  <tr key={post.id} className="transition-colors duration-200 hover:bg-bg-secondary/70">
+                  <tr
+                    key={post.id}
+                    className={`transition-colors duration-200 hover:bg-bg-secondary/70 ${selected.includes(post.id) ? 'bg-primary/[0.04]' : ''}`}
+                  >
+                    <td className="px-4 py-3 align-middle">
+                      <span className="flex h-full items-center justify-center">
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(post.id)}
+                          onChange={() => toggleOne(post.id)}
+                          aria-label={`选择 ${post.title || '未命名文章'}`}
+                          className="h-3.5 w-3.5 cursor-pointer accent-primary"
+                        />
+                      </span>
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex max-w-[360px] items-center gap-3">
                         {post.coverImage && (
@@ -398,21 +530,35 @@ export default function PostsPage() {
           {/* 移动端卡片 */}
           <div className="stagger space-y-3 md:hidden">
             {list.map((post) => (
-              <div key={post.id} className="rounded-lg border border-line bg-bg p-4 transition-shadow duration-200 hover:shadow-sm">
+              <div
+                key={post.id}
+                className={`rounded-lg border bg-bg p-4 transition-shadow duration-200 hover:shadow-sm ${
+                  selected.includes(post.id) ? 'border-primary/40 bg-primary/[0.03]' : 'border-line'
+                }`}
+              >
                 <div className="flex items-start justify-between gap-2">
-                  <Link
-                    href={`/console/posts/${post.id}/edit`}
-                    className={`flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary${statusTitleClass(
-                      post.status
-                    )}`}
-                  >
-                    {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                    <span
-                      title={statusTitle(post.status, post.hasPendingChanges)}
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(post.status)}`}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(post.id)}
+                      onChange={() => toggleOne(post.id)}
+                      aria-label={`选择 ${post.title || '未命名文章'}`}
+                      className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
                     />
-                    <span className="truncate">{post.title || '未命名文章'}</span>
-                  </Link>
+                    <Link
+                      href={`/console/posts/${post.id}/edit`}
+                      className={`flex min-w-0 items-center gap-1.5 font-medium transition-colors duration-200 hover:text-primary${statusTitleClass(
+                        post.status
+                      )}`}
+                    >
+                      {post.isTop && <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />}
+                      <span
+                        title={statusTitle(post.status, post.hasPendingChanges)}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(post.status)}`}
+                      />
+                      <span className="truncate">{post.title || '未命名文章'}</span>
+                    </Link>
+                  </div>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
                   <span>分类：{post.category?.name ?? '未分类'}</span>
@@ -519,6 +665,16 @@ export default function PostsPage() {
         loading={deleting}
         onConfirm={handleDelete}
         onCancel={() => setConfirmTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title="批量删除文章"
+        message={`确定删除所选的 ${selected.length} 篇文章吗 删除后无法恢复`}
+        confirmText="删除"
+        loading={batching}
+        onConfirm={() => runBatch('delete')}
+        onCancel={() => setBatchDeleteOpen(false)}
       />
     </div>
   );

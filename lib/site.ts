@@ -25,6 +25,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   commentModeration: true,
   enableRss: true,
   enableSitemap: true,
+  usernameHistoryKeepDays: 10,
   codeLanguageBadge: true,
   enableWikiLink: false,
   enableEmailProtection: true,
@@ -51,6 +52,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   primaryColor: '#3b82f6',
   ipSource: 'auto',
   ipCustomHeader: null,
+  commentConfig: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };

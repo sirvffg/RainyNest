@@ -7,9 +7,14 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   FileText,
   Inbox,
   Loader2,
+  Lock,
+  Pin,
+  PinOff,
   RefreshCw,
   Trash2,
   X,
@@ -17,6 +22,8 @@ import {
 } from 'lucide-react';
 import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
+import { LottieEmojiHtml } from '@/components/comment/LottieEmoji';
+import { escapeHtml } from '@/lib/comment/text';
 import { api, timeAgo } from '@/components/admin/utils';
 
 type CommentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -24,9 +31,16 @@ type CommentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 interface CommentItem {
   id: string;
   content: string;
+  /** 服务端白名单渲染后的正文（富文本与历史 Markdown 通用） */
+  contentHtml?: string;
   status: string;
   createdAt: string;
+  hidden?: boolean;
+  pinned?: boolean;
+  guestName?: string | null;
+  guestEmail?: string | null;
   post?: { title?: string; slug?: string };
+  page?: { title?: string; slug?: string };
   user?: { displayName?: string };
   /** commentSubjectRef 扩展点渲染结果 */
   _subject?: { key: string; label: string; href: string };
@@ -80,6 +94,19 @@ export default function CommentsPage() {
     setError('');
     try {
       await api(`/api/comments/${c.id}`, { method: 'PUT', body: JSON.stringify({ status: next }) });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '操作失败');
+    }
+    setActing(null);
+  }
+
+  // 置顶 / 私密切换
+  async function patchComment(c: CommentItem, patch: Record<string, unknown>) {
+    setActing(c.id);
+    setError('');
+    try {
+      await api(`/api/comments/${c.id}`, { method: 'PUT', body: JSON.stringify(patch) });
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败');
@@ -163,18 +190,30 @@ export default function CommentsPage() {
               >
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-medium text-blue-600">
-                    {(c.user?.displayName ?? '匿').slice(0, 1)}
+                    {(c.user?.displayName ?? c.guestName ?? '匿').slice(0, 1)}
                   </span>
                   <div className="min-w-0">
-                    <div className="text-sm font-medium">{c.user?.displayName ?? '匿名用户'}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                      {c.user?.displayName ?? c.guestName ?? '匿名访客'}
+                      {c.hidden && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-normal text-amber-600">
+                          <Lock className="h-3 w-3" /> 私密
+                        </span>
+                      )}
+                      {c.pinned && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-normal text-blue-600">
+                          <Pin className="h-3 w-3" /> 置顶
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1 text-xs text-fg-muted">
                       <FileText className="h-3 w-3 shrink-0" />
                       {c._subject ? (
-                        <a href={c._subject.href} className="truncate hover:text-primary" title={`${c._subject.label}：${c.post?.title ?? ''}`}>
-                          {c._subject.label} · {c.post?.title ?? '未知来源'}
+                        <a href={c._subject.href} className="truncate hover:text-primary" title={`${c._subject.label}：${c.post?.title ?? c.page?.title ?? ''}`}>
+                          {c._subject.label} · {c.post?.title ?? c.page?.title ?? '未知来源'}
                         </a>
                       ) : (
-                        <span className="truncate">{c.post?.title ?? '未知文章'}</span>
+                        <span className="truncate">{c.post?.title ?? c.page?.title ?? '未知来源'}</span>
                       )}
                     </div>
                   </div>
@@ -184,7 +223,10 @@ export default function CommentsPage() {
                   </div>
                 </div>
 
-                <p className="mt-2.5 break-words text-sm leading-relaxed">{c.content}</p>
+                <LottieEmojiHtml
+                  className="comment-content mt-2.5 break-words text-sm leading-relaxed"
+                  html={c.contentHtml || escapeHtml(c.content)}
+                />
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
                   {c.status !== 'APPROVED' && (
@@ -207,6 +249,22 @@ export default function CommentsPage() {
                       拒绝
                     </button>
                   )}
+                  <button
+                    onClick={() => patchComment(c, { pinned: !c.pinned })}
+                    disabled={acting === c.id}
+                    className={`${ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
+                  >
+                    {c.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                    {c.pinned ? '取消置顶' : '置顶'}
+                  </button>
+                  <button
+                    onClick={() => patchComment(c, { hidden: !c.hidden })}
+                    disabled={acting === c.id}
+                    className={`${ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
+                  >
+                    {c.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                    {c.hidden ? '设为公开' : '设为私密'}
+                  </button>
                   <button
                     onClick={() => setConfirmTarget(c)}
                     className={`${ACTION_BTN} ml-auto border-red-200 text-red-500 hover:bg-red-50`}

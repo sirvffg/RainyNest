@@ -22,6 +22,7 @@ interface RecentComment {
   id: string;
   content: string;
   createdAt: string;
+  guestName?: string | null;
   user?: { displayName?: string };
   post?: { title?: string };
 }
@@ -211,12 +212,12 @@ export default function DashboardPage() {
                       className="flex gap-3 rounded px-2.5 py-2.5 transition-colors duration-200 hover:bg-bg-secondary"
                     >
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-medium text-blue-600">
-                        {(c.user?.displayName ?? '匿').slice(0, 1)}
+                        {(c.user?.displayName ?? c.guestName ?? '匿').slice(0, 1)}
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="line-clamp-2 text-sm leading-relaxed">{c.content}</p>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted">
-                          <span className="font-medium text-fg">{c.user?.displayName ?? '匿名用户'}</span>
+                          <span className="font-medium text-fg">{c.user?.displayName ?? c.guestName ?? '匿名访客'}</span>
                           <span>评论于</span>
                           <span className="truncate">《{c.post?.title ?? '未知文章'}》</span>
                           <span className="ml-auto shrink-0">{timeAgo(c.createdAt)}</span>

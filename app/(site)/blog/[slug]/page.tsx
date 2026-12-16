@@ -3,7 +3,6 @@
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { Prisma } from '@prisma/client';
-import { MessageSquareOff } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { firstWins } from '@/lib/plugin/engine';
@@ -14,8 +13,10 @@ import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PostDetailTemplateProps, type PostDetailTemplate as PostDetailTemplateComp } from '@/lib/theme/templates';
 import PostDetailTemplate from '@/components/site/blog/PostDetailTemplate';
 import TableOfContents from '@/components/post/TableOfContents';
-import CommentList, { type CommentNode } from '@/components/comment/CommentList';
-import CommentForm from '@/components/comment/CommentForm';
+import CommentSection from '@/components/comment/CommentSection';
+import type { CommentView, CommentPage } from '@/lib/comment/types';
+import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { loadCommentPage } from '@/lib/comment/query';
 import JsonLd from '@/components/seo/JsonLd';
 
 export const revalidate = 600;
@@ -69,35 +70,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   }
 }
 
-// 已通过评论 → 树形结构（后端仅存 parentId 平铺数据）
-async function getCommentTree(postId: string): Promise<CommentNode[]> {
-  const flat = await db.comment.findMany({
-    where: { postId, status: 'APPROVED' },
-    orderBy: { createdAt: 'asc' },
-    include: { user: { select: { displayName: true, username: true, avatar: true } } },
-  });
-
-  const map = new Map<string, CommentNode>();
-  for (const c of flat) {
-    map.set(c.id, { id: c.id, content: c.content, createdAt: c.createdAt, user: c.user, replies: [] });
-  }
-  const roots: CommentNode[] = [];
-  for (const c of flat) {
-    const node = map.get(c.id)!;
-    const parent = c.parentId ? map.get(c.parentId) : undefined;
-    if (parent) parent.replies.push(node);
-    else roots.push(node);
-  }
-  return roots;
-}
-
 // 插件评论内容渲染：逐条预渲染为 HTML 挂到节点上，单条失败只回退该条原内容
 async function attachCommentContentHtml(
-  nodes: CommentNode[],
+  nodes: CommentView[],
   renderer: NonNullable<Awaited<ReturnType<typeof getCommentContentRenderer>>>
 ): Promise<void> {
-  const flat: CommentNode[] = [];
-  const walk = (list: CommentNode[]) => {
+  const flat: CommentView[] = [];
+  const walk = (list: CommentView[]) => {
     for (const node of list) {
       flat.push(node);
       walk(node.replies);
@@ -144,10 +123,27 @@ export default async function BlogPostPage({ params }: Props) {
   const html = await renderMarkdown(post.content);
   const date = post.publishedAt || post.createdAt;
 
-  let comments: CommentNode[] = [];
+  // 评论区：首屏只取公开评论（SEO），登录态与私密评论由客户端再次拉取
+  const commentConfig = await getCommentConfig();
+  let initialComments: CommentPage;
   try {
-    comments = await getCommentTree(post.id);
-  } catch { /* 数据库未就绪 */ }
+    const loaded = await loadCommentPage({ postId: post.id }, commentConfig, { canManage: false }, 1);
+    initialComments = {
+      ...loaded,
+      config: buildPublicCommentConfig(commentConfig, null),
+      viewer: { loggedIn: false, canManage: false },
+    };
+  } catch {
+    initialComments = {
+      list: [],
+      total: 0,
+      page: 1,
+      pageSize: commentConfig.pageSize,
+      totalPages: 1,
+      config: buildPublicCommentConfig(commentConfig, null),
+      viewer: { loggedIn: false, canManage: false },
+    };
+  }
 
   // 插件扩展点：文末追加块 + 第三方评论替换 + 评论表单字段 + 评论编辑器/内容渲染替换
   let postContentBlocks: string[] = [];
@@ -180,8 +176,8 @@ export default async function BlogPostPage({ params }: Props) {
   }
 
   // 插件评论内容渲染：为每条评论（含回复）预渲染 HTML
-  if (commentContentRenderer && comments.length > 0) {
-    await attachCommentContentHtml(comments, commentContentRenderer);
+  if (commentContentRenderer && initialComments.list.length > 0) {
+    await attachCommentContentHtml(initialComments.list, commentContentRenderer);
   }
 
   // JSON-LD（BlogPosting）
@@ -219,7 +215,7 @@ export default async function BlogPostPage({ params }: Props) {
       allowComment: post.allowComment,
     },
     html,
-    commentsCount: comments.length,
+    commentsCount: initialComments.total,
     slots: {
       tocMobile: <TableOfContents html={html} variant="mobile" />,
       tocDesktop: <TableOfContents html={html} variant="desktop" />,
@@ -227,19 +223,16 @@ export default async function BlogPostPage({ params }: Props) {
         <div className="anim-fade-in" dangerouslySetInnerHTML={{ __html: commentWidgetHtml }} />
       ) : (
         <div className="space-y-6">
-          {post.allowComment ? (
-            commentEditorHtml !== null ? (
-              <div className="anim-fade-in" dangerouslySetInnerHTML={{ __html: commentEditorHtml }} />
-            ) : (
-              <CommentForm postId={post.id} fields={commentFields} />
-            )
-          ) : (
-            <p className="flex items-center gap-1.5 text-sm text-fg-muted anim-fade-in">
-              <MessageSquareOff className="w-4 h-4" />
-              作者已关闭本文评论
-            </p>
+          {post.allowComment && commentEditorHtml !== null && (
+            <div className="anim-fade-in" dangerouslySetInnerHTML={{ __html: commentEditorHtml }} />
           )}
-          <CommentList comments={comments} />
+          <CommentSection
+            postId={post.id}
+            allowComment={post.allowComment}
+            fields={commentFields}
+            initial={initialComments}
+            showForm={commentEditorHtml === null}
+          />
         </div>
       ),
       contentBlocks:

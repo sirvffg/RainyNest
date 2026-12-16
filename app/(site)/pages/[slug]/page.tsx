@@ -10,8 +10,10 @@ import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PageTemplateProps } from '@/lib/theme/templates';
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
 import HtmlPageFrame from '@/components/site/HtmlPageFrame';
-import CommentForm from '@/components/comment/CommentForm';
-import CommentList, { type CommentNode } from '@/components/comment/CommentList';
+import CommentSection from '@/components/comment/CommentSection';
+import type { CommentPage } from '@/lib/comment/types';
+import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { loadCommentPage } from '@/lib/comment/query';
 import { renderPageWidgets } from '@/lib/widgets/page-widgets';
 
 export const revalidate = 600;
@@ -75,34 +77,32 @@ export default async function CustomPage({ params }: Props) {
     if (!canPreview) notFound();
   }
 
-  // 页面评论区：仅已审核通过的评论对外展示
-  let comments: CommentNode[] = [];
+  // 页面评论区：首屏只取公开评论（SEO），登录态与私密评论由客户端再次拉取
+  const commentConfig = await getCommentConfig();
+  let initialComments: CommentPage = {
+    list: [],
+    total: 0,
+    page: 1,
+    pageSize: commentConfig.pageSize,
+    totalPages: 1,
+    config: buildPublicCommentConfig(commentConfig, null),
+    viewer: { loggedIn: false, canManage: false },
+  };
   if (page.allowComment) {
     try {
-      const rows = await db.comment.findMany({
-        where: { pageId: page.id, status: 'APPROVED' },
-        include: { user: { select: { displayName: true, username: true, avatar: true } } },
-        orderBy: { createdAt: 'asc' },
-      });
-      comments = rows
-        .filter((c) => !c.parentId)
-        .map((c) => ({
-          id: c.id,
-          content: c.content,
-          createdAt: c.createdAt,
-          user: c.user,
-          replies: rows
-            .filter((r) => r.parentId === c.id)
-            .map((r) => ({ id: r.id, content: r.content, createdAt: r.createdAt, user: r.user, replies: [] })),
-        }));
+      const loaded = await loadCommentPage({ pageId: page.id }, commentConfig, { canManage: false }, 1);
+      initialComments = {
+        ...loaded,
+        config: buildPublicCommentConfig(commentConfig, null),
+        viewer: { loggedIn: false, canManage: false },
+      };
     } catch { /* 评论读取失败不影响页面 */ }
   }
 
   const commentsNode = page.allowComment ? (
     <section className="anim-fade-in mt-12 space-y-6 border-t border-line pt-8">
       <h2 className="text-lg font-semibold">评论</h2>
-      <CommentForm pageId={page.id} />
-      <CommentList comments={comments} />
+      <CommentSection pageId={page.id} allowComment initial={initialComments} />
     </section>
   ) : null;
 

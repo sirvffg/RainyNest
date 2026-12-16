@@ -1,6 +1,7 @@
 // lib/username.ts — 用户名规则与改名事务（唯一校验 + 旧名历史保留）
 // 站点所有关联（文章 / 页面 / 评论 / 会话）都通过 userId 外键，改用户名只需更新 User 表
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 
 export const USERNAME_RE = /^[A-Za-z0-9_-]{3,32}$/;
 
@@ -45,4 +46,19 @@ export async function renameUser(id: string, rawUsername: string): Promise<Renam
 
     return { changed: true };
   });
+}
+
+/**
+ * 清理超期的用户名历史
+ * 保留天数取站点设置 usernameHistoryKeepDays（0 视为永久保留，不清理）
+ * 由系统调度器与 /api/cron/username-history 调用
+ */
+export async function pruneUsernameHistory(): Promise<{ removed: number; keepDays: number }> {
+  const site = await getSiteSetting();
+  const keepDays = Number(site.usernameHistoryKeepDays ?? 10);
+  if (!Number.isFinite(keepDays) || keepDays <= 0) return { removed: 0, keepDays: 0 };
+
+  const cutoff = new Date(Date.now() - keepDays * 24 * 60 * 60 * 1000);
+  const result = await db.usernameHistory.deleteMany({ where: { changedAt: { lt: cutoff } } });
+  return { removed: result.count, keepDays };
 }

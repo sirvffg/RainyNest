@@ -46,5 +46,27 @@ export async function register() {
     } catch (err) {
       console.error('[Instrumentation] register publish task failed:', err);
     }
+
+    // 用户名历史清理：按站点设置的保留天数删除超期旧用户名
+    try {
+      const { registerTask } = await import('./lib/scheduler');
+      const { pruneUsernameHistory } = await import('./lib/username');
+      registerTask({
+        id: 'system:username-history',
+        name: '清理用户名历史',
+        description: '按站点设置的保留天数清理超期的旧用户名记录',
+        intervalSeconds: 6 * 60 * 60,
+        source: 'system',
+        handler: async () => {
+          const result = await pruneUsernameHistory();
+          if (result.removed > 0) {
+            console.log(`[Scheduler] 已清理 ${result.removed} 条超期用户名历史（保留 ${result.keepDays} 天）`);
+          }
+        },
+      });
+      console.log('[Scheduler] 用户名历史清理任务已注册（每 6 小时检查）');
+    } catch (err) {
+      console.error('[Instrumentation] register username history task failed:', err);
+    }
   }
 }

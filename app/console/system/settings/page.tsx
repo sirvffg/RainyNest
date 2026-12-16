@@ -8,6 +8,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MessagesSquare,
   Palette,
   Save,
   Search,
@@ -25,6 +26,7 @@ const TABS = [
   { key: 'basic', label: '基本', icon: Globe },
   { key: 'seo', label: 'SEO', icon: Search },
   { key: 'interact', label: '互动', icon: MessageSquare },
+  { key: 'comment', label: '评论', icon: MessagesSquare },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: 'SMTP', icon: Mail },
   { key: 'security', label: '登录/运维', icon: ShieldCheck },
@@ -94,10 +96,79 @@ function SettingsContent() {
     return () => window.removeEventListener('resize', onResize);
   }, [measureTab]);
 
+  // 桌面端也能滑动：滚轮把纵向滚动转成横向，按住鼠标可拖动
+  const tabsDragRef = useRef({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+
+  useEffect(() => {
+    const nav = tabsNavRef.current;
+    if (!nav) return;
+    const onWheel = (e: WheelEvent) => {
+      if (nav.scrollWidth <= nav.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      nav.scrollLeft += e.deltaY;
+    };
+    nav.addEventListener('wheel', onWheel, { passive: false });
+    return () => nav.removeEventListener('wheel', onWheel);
+  }, [loading]);
+
+  // 切换 Tab 时把激活项滚动到可视区域内
+  useLayoutEffect(() => {
+    const nav = tabsNavRef.current;
+    const btn = nav?.querySelector<HTMLElement>(`[data-tab="${activeTab}"]`);
+    if (!nav || !btn) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const pad = 10;
+    if (btnRect.left < navRect.left + pad) {
+      nav.scrollTo({ left: nav.scrollLeft - (navRect.left + pad - btnRect.left), behavior: 'smooth' });
+    } else if (btnRect.right > navRect.right - pad) {
+      nav.scrollTo({ left: nav.scrollLeft + (btnRect.right - navRect.right + pad), behavior: 'smooth' });
+    }
+  }, [activeTab, loading]);
+
+  function handleTabsPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerType !== 'mouse') return;
+    const nav = e.currentTarget;
+    if (nav.scrollWidth <= nav.clientWidth) return;
+    tabsDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: nav.scrollLeft,
+      moved: false,
+    };
+  }
+
   function handleTabsPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
     e.currentTarget.style.setProperty('--x', `${e.clientX - rect.left}px`);
     e.currentTarget.style.setProperty('--y', `${e.clientY - rect.top}px`);
+    if (!tabsDragRef.current.active) return;
+    const dx = e.clientX - tabsDragRef.current.startX;
+    // 超过阈值才算拖动：此时才捕获指针，避免影响按钮自身的 click
+    if (!tabsDragRef.current.moved && Math.abs(dx) > 4) {
+      tabsDragRef.current.moved = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.classList.add('is-dragging');
+    }
+    if (!tabsDragRef.current.moved) return;
+    e.currentTarget.scrollLeft = tabsDragRef.current.startScrollLeft - dx;
+  }
+
+  function handleTabsPointerEnd(e: React.PointerEvent<HTMLDivElement>) {
+    if (!tabsDragRef.current.active) return;
+    const nav = e.currentTarget;
+    tabsDragRef.current.active = false;
+    nav.classList.remove('is-dragging');
+    if (nav.hasPointerCapture(e.pointerId)) nav.releasePointerCapture(e.pointerId);
+  }
+
+  // 拖动结束后抑制这次点击，避免误切 Tab
+  function handleTabsClickCapture(e: React.MouseEvent<HTMLDivElement>) {
+    if (!tabsDragRef.current.moved) return;
+    tabsDragRef.current.moved = false;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   // 保存按钮：液态玻璃的鼠标追踪高光
@@ -144,6 +215,7 @@ function SettingsContent() {
       const body: SettingsMap = { ...settings };
       // 数字字段空值兜底
       if (body.smtpPort == null || body.smtpPort === '') body.smtpPort = null;
+      if (body.usernameHistoryKeepDays == null || body.usernameHistoryKeepDays === '') body.usernameHistoryKeepDays = 10;
       const res = await fetch('/api/console/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -283,6 +355,84 @@ function SettingsContent() {
     );
   }
 
+  // ── 评论配置（嵌套在 commentConfig JSON 中）─────────────────────────────
+  const commentConfig = (settings.commentConfig ?? {}) as Record<string, unknown>;
+  const captchaConfig = (commentConfig.captcha ?? {}) as Record<string, unknown>;
+  const avatarConfig = (commentConfig.avatar ?? {}) as Record<string, unknown>;
+
+  function setComment(patch: Record<string, unknown>) {
+    set('commentConfig', { ...commentConfig, ...patch });
+  }
+  function setCaptcha(patch: Record<string, unknown>) {
+    setComment({ captcha: { ...captchaConfig, ...patch } });
+  }
+  function setAvatar(patch: Record<string, unknown>) {
+    setComment({ avatar: { ...avatarConfig, ...patch } });
+  }
+
+  function commentToggle(key: string, label: string, hint?: string) {
+    return (
+      <label
+        key={key}
+        className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40"
+      >
+        <span>
+          <span className="block text-sm">{label}</span>
+          {hint && <span className="mt-0.5 block text-xs text-fg-muted">{hint}</span>}
+        </span>
+        <Toggle checked={Boolean(commentConfig[key])} onChange={(v) => setComment({ [key]: v })} label={label} />
+      </label>
+    );
+  }
+
+  function commentField(key: string, label: string, hint?: string, type: 'text' | 'number' = 'text') {
+    return (
+      <div key={key} className="space-y-1.5">
+        <label className="text-sm text-fg-muted">{label}</label>
+        <input
+          type={type}
+          value={commentConfig[key] == null ? '' : String(commentConfig[key])}
+          onChange={(e) =>
+            setComment({ [key]: e.target.value === '' ? '' : type === 'number' ? Number(e.target.value) : e.target.value })
+          }
+          className={inputClass}
+        />
+        {hint && <p className="text-xs text-fg-muted">{hint}</p>}
+      </div>
+    );
+  }
+
+  function captchaToggle(key: string, label: string, hint?: string) {
+    return (
+      <label key={key} className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
+        <span>
+          <span className="block text-sm">{label}</span>
+          {hint && <span className="mt-0.5 block text-xs text-fg-muted">{hint}</span>}
+        </span>
+        <Toggle checked={Boolean(captchaConfig[key])} onChange={(v) => setCaptcha({ [key]: v })} label={label} />
+      </label>
+    );
+  }
+
+  function captchaField(key: string, label: string, type: 'text' | 'number' | 'password' = 'text', hint?: string) {
+    return (
+      <div key={key} className="space-y-1.5">
+        <label className="text-sm text-fg-muted">{label}</label>
+        <input
+          type={type}
+          value={captchaConfig[key] == null ? '' : String(captchaConfig[key])}
+          onChange={(e) =>
+            setCaptcha({ [key]: e.target.value === '' ? '' : type === 'number' ? Number(e.target.value) : e.target.value })
+          }
+          placeholder={type === 'password' && captchaConfig.hasTurnstileSecret ? '已设置 留空不修改' : undefined}
+          autoComplete={type === 'password' ? 'new-password' : undefined}
+          className={inputClass}
+        />
+        {hint && <p className="text-xs text-fg-muted">{hint}</p>}
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -322,7 +472,11 @@ function SettingsContent() {
       {/* Tab 栏：液态玻璃导航（滑块跟随 + 鼠标反光） */}
       <div
         ref={tabsNavRef}
+        onPointerDown={handleTabsPointerDown}
         onPointerMove={handleTabsPointerMove}
+        onPointerUp={handleTabsPointerEnd}
+        onPointerCancel={handleTabsPointerEnd}
+        onClickCapture={handleTabsClickCapture}
         className="glass-tabs anim-fade-in-up"
         style={{ animationDelay: '0.05s' }}
       >
@@ -386,9 +540,20 @@ function SettingsContent() {
           {activeTab === 'interact' && (
             <>
               {toggleRow('allowRegister', '开放注册', '允许访客注册账号')}
-              {toggleRow('commentModeration', '评论先审后发', '新评论需审核通过后展示')}
               {toggleRow('enableRss', '启用 RSS', '提供订阅源输出')}
               {toggleRow('enableSitemap', '启用 Sitemap', '生成站点地图供搜索引擎抓取')}
+              <div className="space-y-1.5">
+                <label className="text-sm text-fg-muted">用户名历史保留天数</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  value={settings.usernameHistoryKeepDays == null ? '' : String(settings.usernameHistoryKeepDays)}
+                  onChange={(e) => set('usernameHistoryKeepDays', e.target.value === '' ? null : Number(e.target.value))}
+                  className={inputClass}
+                />
+                <p className="text-xs text-fg-muted">改名后旧用户名保留的天数 过期后可由他人注册 0 表示永久保留</p>
+              </div>
               {selectField(
                 'ipSource',
                 '访客 IP 获取方式',
@@ -404,6 +569,200 @@ function SettingsContent() {
               )}
               {settings.ipSource === 'custom' &&
                 text('ipCustomHeader', '自定义代理头名称', '如 X-CDN-Real-IP 大小写不限')}
+            </>
+          )}
+
+          {activeTab === 'comment' && (
+            <>
+              <p className="text-sm font-medium">基础</p>
+              {toggleRow('commentModeration', '评论先审后发', '新评论需审核通过后展示 超级管理员发言免审')}
+              {commentToggle('allowAnonymous', '允许匿名评论', '未登录访客填写昵称与邮箱即可评论')}
+              <div className="grid gap-4 sm:grid-cols-3">
+                {commentField('pageSize', '评论每页条数', undefined, 'number')}
+                {commentField('replyPageSize', '回复每页条数', undefined, 'number')}
+                {commentField('preloadReplyCount', '默认展开回复条数', undefined, 'number')}
+              </div>
+              {commentToggle('loadReplies', '默认展开回复', '关闭后需手动点击查看回复')}
+              {commentToggle('showUa', '显示评论者设备信息')}
+              {commentToggle('showIpLocation', '显示 IP 属地', '使用离线 ip2region 解析 仅展示 不删除已存数据')}
+              {commentToggle('enableSse', '实时评论推送', '通过 SSE 实时同步新评论 关闭后需刷新页面才能看到更新')}
+              {commentToggle('allowNotificationToggle', '允许评论者关闭回复通知')}
+              {commentToggle('enablePrivate', '支持私密评论和回复', '私密评论仅作者与管理员可见')}
+              {commentToggle('showPrivateBadge', '显示私密状态标识')}
+
+              <p className="pt-2 text-sm font-medium">编辑器</p>
+              {commentToggle('enableEmoji', '启用表情选择器')}
+              {commentField('placeholder', '评论框占位符', '留空使用默认文案')}
+              {commentToggle('enableUpload', '启用图片上传', '仅支持 JPEG / PNG / GIF / WebP / AVIF')}
+              {Boolean(commentConfig.enableUpload) && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {commentToggle('uploadAnonymous', '允许匿名用户上传')}
+                  {commentField('uploadMaxSize', '单图大小上限 MiB', undefined, 'number')}
+                </div>
+              )}
+
+              <p className="pt-2 text-sm font-medium">验证码</p>
+              {captchaToggle('enable', '启用验证码')}
+              {Boolean(captchaConfig.enable) && (
+                <>
+                  <div className="space-y-1.5">
+                    <label className="text-sm text-fg-muted">需要验证码的用户</label>
+                    <Select
+                      value={String(captchaConfig.audience ?? 'ANONYMOUS')}
+                      onChange={(v) => setCaptcha({ audience: v })}
+                      options={[
+                        { value: 'ALL', label: '所有用户' },
+                        { value: 'ANONYMOUS', label: '匿名用户' },
+                        { value: 'ROLES', label: '按角色选择' },
+                      ]}
+                      ariaLabel="需要验证码的用户"
+                      className="w-full"
+                    />
+                  </div>
+                  {captchaConfig.audience === 'ROLES' && (
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">角色名称</label>
+                      <input
+                        type="text"
+                        value={Array.isArray(captchaConfig.roles) ? (captchaConfig.roles as string[]).join(', ') : ''}
+                        onChange={(e) =>
+                          setCaptcha({
+                            roles: e.target.value
+                              .split(',')
+                              .map((v) => v.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="多个角色用英文逗号分隔"
+                        className={inputClass}
+                      />
+                      <p className="text-xs text-fg-muted">拥有任一所选角色的用户提交时需要验证码</p>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <label className="text-sm text-fg-muted">验证码类型</label>
+                    <Select
+                      value={String(captchaConfig.type ?? 'ALPHANUMERIC')}
+                      onChange={(v) => setCaptcha({ type: v })}
+                      options={[
+                        { value: 'ALPHANUMERIC', label: '字母数字组合' },
+                        { value: 'ARITHMETIC', label: '算术验证码' },
+                        { value: 'TURNSTILE', label: 'Cloudflare Turnstile' },
+                      ]}
+                      ariaLabel="验证码类型"
+                      className="w-full"
+                    />
+                  </div>
+
+                  {captchaConfig.type === 'TURNSTILE' ? (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {captchaField('turnstileSiteKey', 'Turnstile Site Key')}
+                      {captchaField('turnstileSecret', 'Turnstile Secret Key', 'password')}
+                    </div>
+                  ) : captchaConfig.type === 'ARITHMETIC' ? (
+                    captchaField('arithmeticRange', '计算范围', 'number', '加减法运算数的最大值')
+                  ) : (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {captchaField('length', '验证码长度', 'number', '建议 4-6 位')}
+                      <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
+                        <span className="text-sm">忽略大小写</span>
+                        <Toggle
+                          checked={Boolean(captchaConfig.ignoreCase)}
+                          onChange={(v) => setCaptcha({ ignoreCase: v })}
+                          label="忽略大小写"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <p className="pt-2 text-sm font-medium">头像</p>
+              <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
+                <span>
+                  <span className="block text-sm">启用第三方头像</span>
+                  <span className="mt-0.5 block text-xs text-fg-muted">无站内头像时按策略回退 Gravatar 或自定义服务</span>
+                </span>
+                <Toggle
+                  checked={Boolean(avatarConfig.enable)}
+                  onChange={(v) => setAvatar({ enable: v })}
+                  label="启用第三方头像"
+                />
+              </label>
+              {Boolean(avatarConfig.enable) && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">头像服务</label>
+                      <Select
+                        value={
+                          avatarConfig.provider === 'custom'
+                            ? 'custom'
+                            : String(avatarConfig.mirror ?? '').includes('gravatar.com')
+                              ? 'gravatar'
+                              : 'cravatar'
+                        }
+                        onChange={(v) => {
+                          if (v === 'gravatar') setAvatar({ provider: 'gravatar', mirror: 'https://www.gravatar.com' });
+                          else if (v === 'cravatar') setAvatar({ provider: 'gravatar', mirror: 'https://cravatar.cn' });
+                          else setAvatar({ provider: 'custom', mirror: '' });
+                        }}
+                        options={[
+                          { value: 'cravatar', label: '中国 Cravatar 镜像' },
+                          { value: 'gravatar', label: '官方 Gravatar' },
+                          { value: 'custom', label: '自定义头像服务' },
+                        ]}
+                        ariaLabel="头像服务"
+                        className="w-full"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">头像策略</label>
+                      <Select
+                        value={String(avatarConfig.policy ?? 'anonymousUser')}
+                        onChange={(v) => setAvatar({ policy: v })}
+                        options={[
+                          { value: 'anonymousUser', label: '仅匿名用户' },
+                          { value: 'allUser', label: '所有用户' },
+                          { value: 'noAvatarUser', label: '匿名与无头像用户' },
+                        ]}
+                        ariaLabel="头像策略"
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  {avatarConfig.provider === 'custom' && (
+                    <>
+                      <div className="space-y-1.5">
+                        <label className="text-sm text-fg-muted">头像服务地址</label>
+                        <input
+                          type="text"
+                          value={String(avatarConfig.mirror ?? '')}
+                          onChange={(e) => setAvatar({ mirror: e.target.value })}
+                          placeholder="https://avatar.example.com/{hash}"
+                          className={inputClass}
+                        />
+                        <p className="text-xs text-fg-muted">
+                          地址里可直接写 {"{hash}"} 或 {"{seed}"} 占位符
+                        </p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-sm text-fg-muted">参数模板</label>
+                        <input
+                          type="text"
+                          value={String(avatarConfig.params ?? '')}
+                          onChange={(e) => setAvatar({ params: e.target.value })}
+                          placeholder="email={seed}&size=96"
+                          className={inputClass}
+                        />
+                        <p className="text-xs text-fg-muted">
+                          按接口实际参数名填写 会自动拼到地址后面 {"{seed}"} 为邮箱原文 {"{hash}"} 为邮箱 MD5 留空则不加参数
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
             </>
           )}
 

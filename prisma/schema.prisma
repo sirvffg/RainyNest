@@ -250,20 +250,42 @@ model Comment {
   id        String        @id @default(cuid())
   postId    String?
   pageId    String?
-  userId    String
+  // 登录用户评论时写入；匿名评论为 null，身份存 guest* 字段
+  userId    String?
+  guestName    String?
+  guestEmail   String?
+  guestWebsite String?
   parentId  String?
   content   String
+  // 内容格式：markdown（历史评论）| html（富文本编辑器提交）
+  contentFormat String     @default("markdown")
   status    String        @default("PENDING") // PENDING | APPROVED | REJECTED
+  // 私密评论/回复：仅作者、被回复者与有审核权限的管理员可见
+  hidden    Boolean       @default(false)
+  // 置顶（仅顶级评论有效）
+  pinned    Boolean       @default(false)
+  // 点赞数（本地去重，服务端仅累加）
+  upvotes   Int           @default(0)
+  // 是否接收后续回复邮件通知
+  allowNotification Boolean @default(true)
   ip        String?
   userAgent String?
+  // IP 属地（离线解析，可为空）
+  ipLocation String?
   extra     String? // 插件注入的表单字段（JSON）
   createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  editedAt  DateTime?
 
   post      Post?         @relation(fields: [postId], references: [id], onDelete: Cascade)
   page      Page?         @relation(fields: [pageId], references: [id], onDelete: Cascade)
-  user      User          @relation(fields: [userId], references: [id])
+  user      User?         @relation(fields: [userId], references: [id])
   parent    Comment?      @relation("CommentReplies", fields: [parentId], references: [id])
   replies   Comment[]     @relation("CommentReplies")
+
+  @@index([postId, status, createdAt])
+  @@index([pageId, status, createdAt])
+  @@index([parentId])
 }
 
 model Page {
@@ -423,6 +445,9 @@ model SiteSetting {
   enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
 
+  // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
+  usernameHistoryKeepDays Int @default(10)
+
   // Markdown 渲染开关（仅保留渲染内核实际读取的项）
   codeLanguageBadge      Boolean @default(true)
   enableWikiLink         Boolean @default(false)
@@ -463,6 +488,32 @@ model SiteSetting {
   ipSource        String  @default("auto")
   ipCustomHeader  String?
 
+  // 评论功能配置（JSON 文本，结构见 lib/comment/config.ts）
+  commentConfig   String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+// 定时任务执行记录：调度器状态原本只在内存，进程重启后统计全部清零。
+// 这里以任务 id 为主键持久化累计次数与上次执行结果，启动注册任务时回填。
+model SchedulerTaskState {
+  id              String    @id
+  name            String
+  source          String    @default("system")
+  intervalSeconds Int
+  runCount        Int       @default(0)
+  errorCount      Int       @default(0)
+  // 计数所属日期（本地日期 YYYY-MM-DD）：跨天后 runCount / errorCount 归零重新统计
+  statDate        String?
+  lastStatus      String? // ok | error
+  lastRunAt       DateTime?
+  lastDurationMs  Int?
+  lastError       String?
+  nextRunAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([source])
+}
+

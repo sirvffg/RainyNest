@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
     'prisma',
     '@momark/core',
     'isomorphic-dompurify',
+    // IP 属地离线库：需要按包内相对路径读取 data/ip2region.xdb，不能被 bundle
+    'ip2region-ts',
   ],
   images: {
     remotePatterns: [{ protocol: 'https', hostname: '**' }],

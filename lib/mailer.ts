@@ -78,6 +78,13 @@ export const mailScenes = {
     });
   },
 
+  // 回复通知：发给被回复者（可在评论表单关闭接收）
+  commentReply: (to: string, postTitle: string, replierName: string, content: string) =>
+    sendMail(to, {
+      subject: `你的评论收到了新回复 - ${postTitle}`,
+      html: `<p><strong>${replierName}</strong> 回复了你在 <em>${postTitle}</em> 下的评论：</p><blockquote>${content}</blockquote>`,
+    }),
+
   emailVerification: (to: string, code: string, siteName: string) =>
     sendMail(to, {
       subject: `【${siteName}】邮箱验证码`,
