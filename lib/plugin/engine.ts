@@ -8,6 +8,7 @@ import { getSiteSetting } from '../site';
 import { getPluginDb } from '../plugin-db';
 import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
+import { createPluginEmojiApi } from './emoji-api';
 import { importPluginPermissions, importRoleTemplates } from './role-templates';
 import { getCoreVersion, satisfiesCoreVersion } from './semver';
 import type {
@@ -193,6 +194,7 @@ export async function bootPlugins(): Promise<void> {
             emitEvent,
             events: createPluginEventApi(dir),
             scheduler: createPluginScheduler(dir),
+            emojis: createPluginEmojiApi(),
           } as unknown as PluginContext;
 
           const handlers: ExtensionHandlers =
@@ -237,6 +239,7 @@ export async function bootPlugins(): Promise<void> {
             emitEvent,
             events: createPluginEventApi(p.slug),
             scheduler: createPluginScheduler(p.slug),
+            emojis: createPluginEmojiApi(),
           } as unknown as PluginContext;
           await p.handlers.onMount(mountCtx);
         } catch (err) {
