@@ -32,8 +32,8 @@ function useLottieEmojiScan(ref: RefObject<HTMLElement | null>) {
           if (!entry.isIntersecting) continue;
           const el = entry.target as HTMLElement;
           observer.unobserve(el);
-          const name = el.dataset.lottie;
-          if (!name || el.dataset.lottieReady === '1') continue;
+          const src = el.dataset.lottieSrc;
+          if (!src || el.dataset.lottieReady === '1') continue;
           el.dataset.lottieReady = '1';
           void (async () => {
             try {
@@ -44,7 +44,7 @@ function useLottieEmojiScan(ref: RefObject<HTMLElement | null>) {
                 renderer: 'svg',
                 loop: true,
                 autoplay: true,
-                path: el.dataset.lottieSrc || `/lottie-emoji/${name}.json`,
+                path: src,
               });
               animation.addEventListener('DOMLoaded', () => el.classList.add('is-playing'));
               animations.set(el, animation);
@@ -59,7 +59,7 @@ function useLottieEmojiScan(ref: RefObject<HTMLElement | null>) {
     );
 
     const scan = () => {
-      root.querySelectorAll<HTMLElement>('.rn-lottie-emoji[data-lottie]').forEach((el) => {
+      root.querySelectorAll<HTMLElement>('.rn-lottie-emoji[data-lottie-src]').forEach((el) => {
         if (el.dataset.lottieReady !== '1') observer.observe(el);
       });
     };

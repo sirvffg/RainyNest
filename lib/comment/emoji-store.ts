@@ -45,9 +45,9 @@ const CACHE_TTL_MS = 60_000;
 type CacheStore = { [CACHE_KEY]?: { value: CacheValue; at: number } };
 const g = globalThis as unknown as CacheStore;
 
-/** 内置库默认地址：public/lottie-emoji/{name}.json */
-export function builtinEmojiSrc(name: string): string {
-  return `/lottie-emoji/${name}.json`;
+/** 内置库资源地址：public/lottie-emoji/{库标识}/{name}.json */
+export function builtinEmojiSrc(libSlug: string, name: string): string {
+  return `/lottie-emoji/${libSlug}/${name}.json`;
 }
 
 /** 首次访问时补齐内置库记录，之后只读
@@ -97,7 +97,7 @@ async function load(): Promise<CacheValue> {
     const builtin = LOTTIE_LIBRARIES.find((lib) => lib.id === row.slug);
     if (!builtin) continue;
     const emojis: EmojiItemView[] = builtin.emojis.map((emoji) => {
-      const src = builtinEmojiSrc(emoji.name);
+      const src = builtinEmojiSrc(builtin.id, emoji.name);
       index[emoji.name] = { name: emoji.name, char: emoji.char, src };
       return {
         name: emoji.name,
@@ -159,7 +159,7 @@ async function load(): Promise<CacheValue> {
         enabled: true,
         sortOrder: i,
         emojis: lib.emojis.map((emoji) => {
-          const src = builtinEmojiSrc(emoji.name);
+          const src = builtinEmojiSrc(lib.id, emoji.name);
           index[emoji.name] = { name: emoji.name, char: emoji.char, src };
           return {
             name: emoji.name,
@@ -200,7 +200,7 @@ async function getCache(): Promise<CacheValue> {
         label: emoji.label,
         char: emoji.char,
         thumb: emoji.thumb,
-        src: builtinEmojiSrc(emoji.name),
+        src: builtinEmojiSrc(lib.id, emoji.name),
         enabled: true,
       })),
     }));
