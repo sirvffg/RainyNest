@@ -728,13 +728,20 @@ body {
 
 
 /* Lottie 动态表情：服务端输出 Unicode 兜底，前端懒加载后播放 */
+/* 评论正文里的动态表情：比正文字号大一倍多，视觉上更醒目 */
+.comment-content .rn-lottie-emoji {
+  width: 3em;
+  height: 3em;
+  vertical-align: -0.78em;
+}
+
 .rn-lottie-emoji {
   display: inline-flex;
-  width: 1.4em;
-  height: 1.4em;
+  width: 1.8em;
+  height: 1.8em;
   align-items: center;
   justify-content: center;
-  vertical-align: -0.3em;
+  vertical-align: -0.42em;
   line-height: 1;
 }
 .rn-lottie-emoji svg { width: 100%; height: 100%; }

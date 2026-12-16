@@ -10,7 +10,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeParse from 'rehype-parse';
 import rehypeStringify from 'rehype-stringify';
 import type { Root as HastRoot, Element as HastElement, ElementContent, Properties } from 'hast';
-import { LOTTIE_EMOJI_MAP, type LottieEmoji } from '@/lib/comment/lottie-emojis';
+import { getEmojiIndex, type EmojiIndexEntry } from '@/lib/comment/emoji-store';
 
 // 允许的基础排版标签（评论场景足够用）
 const ALLOWED_TAGS = new Set([
@@ -121,13 +121,17 @@ function rehypeCommentSanitize() {
 }
 
 // 动态表情：把 :name: 短代码替换为带 data-lottie 的 span，前端懒加载播放
-function buildLottieNode(emoji: LottieEmoji): HastElement {
+// 表情索引来自数据库（后台可增删表情库），每次渲染前刷新到模块变量，渲染器缓存不受影响
+let emojiIndex: Record<string, EmojiIndexEntry> = {};
+
+function buildLottieNode(emoji: EmojiIndexEntry): HastElement {
   return {
     type: 'element',
     tagName: 'span',
     properties: {
       className: ['rn-lottie-emoji'],
       'data-lottie': emoji.name,
+      'data-lottie-src': emoji.src,
       title: `:${emoji.name}:`,
     },
     children: [
@@ -146,7 +150,7 @@ function splitLottieText(value: string): ElementContent[] {
   const out: ElementContent[] = [];
   let last = 0;
   for (const match of value.matchAll(re)) {
-    const emoji = LOTTIE_EMOJI_MAP[match[1]];
+    const emoji = emojiIndex[match[1]];
     if (!emoji) continue;
     const index = match.index ?? 0;
     if (index > last) out.push({ type: 'text', value: value.slice(last, index) });
@@ -237,6 +241,7 @@ export async function renderCommentMarkdown(
 ): Promise<string> {
   const source = typeof content === 'string' ? content : '';
   try {
+    if (options?.lottie !== false) emojiIndex = await getEmojiIndex();
     return await getRenderer('markdown', options?.lottie !== false)(source);
   } catch {
     // 渲染失败不能让接口 500：原样转义输出
@@ -248,6 +253,7 @@ export async function renderCommentMarkdown(
 export async function renderCommentHtml(content: string, options?: { lottie?: boolean }): Promise<string> {
   const source = typeof content === 'string' ? content : '';
   try {
+    if (options?.lottie !== false) emojiIndex = await getEmojiIndex();
     return await getRenderer('html', options?.lottie !== false)(source);
   } catch {
     return `<p class="markdown-fallback">${escapeHtml(source)}</p>`;

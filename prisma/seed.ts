@@ -39,6 +39,7 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   { name: 'menu:create', displayName: '创建菜单', group: '内容' },
   { name: 'menu:update', displayName: '更新菜单', group: '内容' },
   { name: 'menu:delete', displayName: '删除菜单', group: '内容' },
+  { name: 'emoji:manage', displayName: '管理表情库', group: '内容' },
   // 用户系统
   { name: 'user:list', displayName: '用户列表', group: '用户' },
   { name: 'user:create', displayName: '创建用户', group: '用户' },
@@ -83,6 +84,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'comment:approve', 'comment:reject', 'comment:delete',
     'photo:upload', 'photo:delete',
     'menu:create', 'menu:update', 'menu:delete',
+    'emoji:manage',
     'settings:view',
     'console:login', 'console:access',
   ],

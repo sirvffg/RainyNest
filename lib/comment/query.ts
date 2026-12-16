@@ -9,6 +9,8 @@ import type { CommentConfig, CommentView } from './types';
 export interface CommentViewer {
   id?: string;
   canManage: boolean;
+  /** 匿名访客的 guestId 哈希（来自 cookie），用于判断访客能否编辑自己的评论 */
+  guestId?: string | null;
 }
 
 export type CommentTarget = { postId: string } | { pageId: string };
@@ -98,7 +100,11 @@ async function toView(row: RowWithUser, config: CommentConfig, viewer: CommentVi
     ua: config.showUa ? row.userAgent : null,
     ipLocation: config.showIpLocation ? row.ipLocation : null,
     allowNotification: row.allowNotification,
-    canEdit: Boolean(viewer.id && (viewer.id === row.userId || viewer.canManage)),
+    canEdit: Boolean(
+      (viewer.id && (viewer.id === row.userId || viewer.canManage)) ||
+        // 匿名评论没有 userId，用 guestId 认定作者本人
+        (viewer.guestId && !row.userId && row.guestId === viewer.guestId)
+    ),
     canDelete: viewer.canManage || Boolean(viewer.id && viewer.id === row.userId),
     replies: [],
     replyCount: 0,

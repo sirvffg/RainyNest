@@ -8,6 +8,7 @@ import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getAttachmentStorageProvider } from '@/lib/plugin/engine';
 import { normalizeImage } from '@/lib/image';
+import { matchesDeclaredType, sniffImage } from '@/lib/upload/image-type';
 
 export const runtime = 'nodejs';
 
@@ -62,6 +63,9 @@ const EXT_FALLBACK = new Set([
 
 const MAX_SIZE = 50 * 1024 * 1024; // 50MB
 
+// 按扩展名兜底时，这些后缀仍需做图片内容嗅探
+const IMAGE_FILE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']);
+
 function resolveExt(file: File): string | null {
   const mapped = ALLOWED_TYPES[file.type];
   if (mapped) return mapped;
@@ -90,7 +94,7 @@ export async function POST(req: NextRequest) {
   if (file.size > MAX_SIZE) {
     return NextResponse.json({ error: '文件超过 50MB 上限' }, { status: 400 });
   }
-  const ext = resolveExt(file);
+  let ext = resolveExt(file);
   if (!ext) {
     return NextResponse.json(
       { error: '不支持的文件类型，仅限图片 / 音频 / 视频 / 文档 / 压缩包' },
@@ -99,10 +103,25 @@ export async function POST(req: NextRequest) {
   }
 
   const rawBuffer = Buffer.from(await file.arrayBuffer());
+  let mimeType = file.type;
+  const isImageUpload = file.type.startsWith('image/') || IMAGE_FILE_EXTS.has(ext);
+  if (isImageUpload) {
+    // 图片一律按真实字节判断类型，伪装后缀 / 夹带脚本的文件直接拒绝
+    const sniffed = sniffImage(rawBuffer);
+    if (!sniffed) {
+      return NextResponse.json(
+        { error: '图片内容不合法 仅支持 JPEG / PNG / GIF / WebP / AVIF / SVG' },
+        { status: 400 }
+      );
+    }
+    if (!matchesDeclaredType(file.type, sniffed)) {
+      return NextResponse.json({ error: '文件类型与内容不一致 请勿修改扩展名' }, { status: 400 });
+    }
+    ext = sniffed.ext;
+    mimeType = sniffed.mime;
+  }
   // 图片按 EXIF 方向校正（sharp 不可用时原样返回）；其它附件原样存储
-  const buffer = file.type.startsWith('image/')
-    ? (await normalizeImage(rawBuffer)).buffer
-    : rawBuffer;
+  const buffer = isImageUpload ? (await normalizeImage(rawBuffer)).buffer : rawBuffer;
   const session = await auth();
 
   // ⭐ 插件附件存储优先（七牛 / OSS / S3 等）
@@ -113,8 +132,8 @@ export async function POST(req: NextRequest) {
     if (provider) {
       const result = await provider.upload({
         filename: file.name,
-        mimeType: file.type,
-        size: file.size,
+        mimeType,
+        size: buffer.length,
         buffer,
       });
       if (result?.url) {
@@ -144,8 +163,8 @@ export async function POST(req: NextRequest) {
       data: {
         name: file.name || `upload.${ext}`,
         url,
-        mimeType: file.type,
-        size: file.size,
+        mimeType,
+        size: buffer.length,
         storage,
         uploaderId: session?.user?.id ?? null,
       },

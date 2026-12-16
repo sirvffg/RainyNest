@@ -11,28 +11,9 @@ import { normalizeImage } from '@/lib/image';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
+import { matchesDeclaredType, sniffImage } from '@/lib/upload/image-type';
 
 export const runtime = 'nodejs';
-
-const IMAGE_TYPES: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/avif': 'avif',
-};
-
-const EXT_FALLBACK = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif']);
-
-function resolveExt(file: File): string | null {
-  const mapped = IMAGE_TYPES[file.type];
-  if (mapped) return mapped;
-  if (!file.type || file.type === 'application/octet-stream') {
-    const ext = (file.name.split('.').pop() || '').toLowerCase();
-    if (EXT_FALLBACK.has(ext)) return ext === 'jpeg' ? 'jpg' : ext;
-  }
-  return null;
-}
 
 export async function POST(req: NextRequest) {
   const site = await getSiteSetting();
@@ -64,12 +45,23 @@ export async function POST(req: NextRequest) {
   if (file.size > maxBytes) {
     return NextResponse.json({ error: `图片不能超过 ${config.uploadMaxSize}MB` }, { status: 400 });
   }
-  const ext = resolveExt(file);
-  if (!ext) {
-    return NextResponse.json({ error: '仅支持 JPEG / PNG / GIF / WebP / AVIF 图片' }, { status: 400 });
-  }
 
   const raw = Buffer.from(await file.arrayBuffer());
+  // 只认文件真实内容：把 .exe / .html 改名成 .jpg 会在这里被拦下
+  const sniffed = sniffImage(raw);
+  if (!sniffed || sniffed.svg) {
+    return NextResponse.json(
+      { error: '文件内容不是有效图片 仅支持 JPEG / PNG / GIF / WebP / AVIF' },
+      { status: 400 }
+    );
+  }
+  if (!matchesDeclaredType(file.type, sniffed)) {
+    return NextResponse.json({ error: '文件类型与内容不一致 请勿修改扩展名' }, { status: 400 });
+  }
+  // 扩展名与 MIME 以真实内容为准，避免伪造后缀
+  const ext = sniffed.ext;
+  const mimeType = sniffed.mime;
+
   const buffer = (await normalizeImage(raw)).buffer;
 
   let url = '';
@@ -78,9 +70,9 @@ export async function POST(req: NextRequest) {
     const provider = await getAttachmentStorageProvider();
     if (provider) {
       const result = await provider.upload({
-        filename: file.name,
-        mimeType: file.type,
-        size: file.size,
+        filename: `${path.parse(file.name || 'image').name}.${ext}`,
+        mimeType,
+        size: buffer.length,
         buffer,
       });
       if (result?.url) {
@@ -108,8 +100,8 @@ export async function POST(req: NextRequest) {
       data: {
         name: file.name || `comment.${ext}`,
         url,
-        mimeType: file.type,
-        size: file.size,
+        mimeType,
+        size: buffer.length,
         storage,
         uploaderId: session?.user?.id ?? null,
       },

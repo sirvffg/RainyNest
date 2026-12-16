@@ -23,11 +23,19 @@ import { loadCommentPage, type CommentViewer } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { renderCommentContent } from '@/lib/markdown/comment';
+import {
+  GUEST_COOKIE,
+  hashGuestId,
+  isValidGuestId,
+  newGuestId,
+  readGuestHash,
+} from '@/lib/comment/guest';
 
-function viewerOf(session: Session | null): CommentViewer {
+function viewerOf(session: Session | null, guestHash: string | null = null): CommentViewer {
   return {
     id: session?.user?.id,
     canManage: hasPermission(session, 'comment:approve') || hasPermission(session, 'comment:delete'),
+    guestId: guestHash,
   };
 }
 
@@ -41,7 +49,7 @@ export async function GET(req: NextRequest) {
 
   if (postId || pageId) {
     const session = await auth();
-    const viewer = viewerOf(session);
+    const viewer = viewerOf(session, readGuestHash(req.cookies.get(GUEST_COOKIE)?.value));
     const config = await getCommentConfig();
     const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
     const result = await loadCommentPage(
@@ -220,6 +228,16 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // 匿名评论者身份：没有 cookie 时生成一个随机 id 并写回，后续用于编辑自己的评论
+  let guestIdHash: string | null = null;
+  let guestCookie: string | null = null;
+  if (!session?.user?.id) {
+    const existingGuest = req.cookies.get(GUEST_COOKIE)?.value || '';
+    const raw = isValidGuestId(existingGuest) ? existingGuest : newGuestId();
+    if (raw !== existingGuest) guestCookie = raw;
+    guestIdHash = hashGuestId(raw);
+  }
+
   // 人机验证
   if (isCaptchaRequired(config, session?.user)) {
     if (config.captcha.type === 'TURNSTILE') {
@@ -319,6 +337,7 @@ export async function POST(req: NextRequest) {
       guestName,
       guestEmail,
       guestWebsite,
+      guestId: guestIdHash,
       content,
       contentFormat: format,
       parentId: parent?.parentId ?? parentId ?? null,
@@ -379,5 +398,15 @@ export async function POST(req: NextRequest) {
     { status: 201 }
   );
   res.cookies.delete(CAPTCHA_COOKIE);
+  // 访客身份凭证：httpOnly，仅用于服务端识别本人，前端脚本读不到
+  if (guestCookie) {
+    res.cookies.set(GUEST_COOKIE, guestCookie, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 365,
+      secure: process.env.NODE_ENV === 'production',
+    });
+  }
   return res;
 }

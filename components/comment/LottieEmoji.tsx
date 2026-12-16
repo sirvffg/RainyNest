@@ -44,7 +44,7 @@ function useLottieEmojiScan(ref: RefObject<HTMLElement | null>) {
                 renderer: 'svg',
                 loop: true,
                 autoplay: true,
-                path: `/lottie-emoji/${name}.json`,
+                path: el.dataset.lottieSrc || `/lottie-emoji/${name}.json`,
               });
               animation.addEventListener('DOMLoaded', () => el.classList.add('is-playing'));
               animations.set(el, animation);

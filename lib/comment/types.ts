@@ -25,6 +25,8 @@ export interface CommentAvatarConfig {
   /** 自定义服务的查询参数模板，支持 {hash} 与 {seed} */
   params: string;
   policy: CommentAvatarPolicy;
+  /** QQ 邮箱（QQ 号@qq.com 等）且无站内头像时使用 QQ 头像，独立开关 */
+  qqAvatar: boolean;
 }
 
 export interface CommentConfig {
@@ -99,6 +101,7 @@ export const DEFAULT_COMMENT_CONFIG: CommentConfig = {
     mirror: '',
     params: '',
     policy: 'anonymousUser',
+    qqAvatar: false,
   },
 };
 

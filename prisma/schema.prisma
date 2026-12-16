@@ -255,6 +255,8 @@ model Comment {
   guestName    String?
   guestEmail   String?
   guestWebsite String?
+  // 匿名评论者标识（cookie 随机值的 SHA-256），用于访客编辑自己发的评论
+  guestId   String?
   parentId  String?
   content   String
   // 内容格式：markdown（历史评论）| html（富文本编辑器提交）
@@ -286,6 +288,48 @@ model Comment {
   @@index([postId, status, createdAt])
   @@index([pageId, status, createdAt])
   @@index([parentId])
+}
+
+// ═══════════════════════════════════════════════════════════
+// 表情库（评论动态表情：内置库可开关排序，自建库可上传/批量导入）
+// ═══════════════════════════════════════════════════════════
+
+model EmojiLibrary {
+  id        String   @id @default(cuid())
+  // 库标识：内置库固定为 noto / qq，自建库由名称生成
+  slug      String   @unique
+  name      String
+  license   String?
+  homepage  String?
+  // builtin=代码内置（内容不可增删，可开关与排序）| custom=后台上传
+  source    String   @default("custom")
+  enabled   Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  emojis    EmojiItem[]
+
+  @@index([sortOrder])
+}
+
+model EmojiItem {
+  id        String       @id @default(cuid())
+  libraryId String
+  library   EmojiLibrary @relation(fields: [libraryId], references: [id], onDelete: Cascade)
+  // 短代码：评论内容中以 :name: 存储，全局唯一避免解析歧义
+  name      String       @unique
+  label     String
+  // 动画加载失败时的降级文字（可为空）
+  char      String       @default("")
+  // 动画 JSON 与静态缩略图的站内绝对路径
+  file      String
+  thumb     String?
+  enabled   Boolean      @default(true)
+  sortOrder Int          @default(0)
+  createdAt DateTime     @default(now())
+
+  @@index([libraryId, sortOrder])
 }
 
 model Page {

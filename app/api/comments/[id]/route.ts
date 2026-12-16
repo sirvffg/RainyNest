@@ -11,15 +11,19 @@ import { loadCommentDetail } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
 import { renderCommentHtml, renderCommentMarkdown } from '@/lib/markdown/comment';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
+import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
+import { isRateLimited } from '@/lib/comment/rate-limit';
 
 type Ctx = { params: Promise<{ id: string }> };
 
 // 公开：按 id 读取单条评论（用于固定链接定位讨论），可见性由查询层校验
-export async function GET(_req: NextRequest, { params }: Ctx) {
+export async function GET(req: NextRequest, { params }: Ctx) {
   const session = await auth();
   const viewer = {
     id: session?.user?.id,
     canManage: hasPermission(session, 'comment:approve') || hasPermission(session, 'comment:delete'),
+    // 匿名访客本人可以编辑自己的评论，这里也要带上 guestId 才能返回 canEdit
+    guestId: readGuestHash(req.cookies.get(GUEST_COOKIE)?.value),
   };
   const { id } = await params;
   const config = await getCommentConfig();
@@ -45,13 +49,24 @@ const putSchema = z
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
   const session = await auth();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
-
   const { id } = await params;
   const existing = await db.comment.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '评论不存在' }, { status: 404 });
+
+  // 匿名访客：cookie 里的 guestId 与评论上的哈希一致即视为作者本人（只能改正文）
+  const guestHash = readGuestHash(req.cookies.get(GUEST_COOKIE)?.value);
+  const isGuestAuthor = Boolean(
+    !existing.userId && existing.guestId && guestHash && existing.guestId === guestHash
+  );
+  if (!session?.user && !isGuestAuthor) {
+    return NextResponse.json({ error: '未登录' }, { status: 401 });
+  }
+  if (isGuestAuthor) {
+    // 访客没有账号约束，按访客身份限流，避免接口被当成免费写入口
+    if (isRateLimited(`comment-edit:${guestHash}`, 10, 10 * 60_000)) {
+      return NextResponse.json({ error: '编辑太频繁 请稍后再试' }, { status: 429 });
+    }
+  }
 
   let body: unknown;
   try {
@@ -71,16 +86,16 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   const canApprove = hasPermission(session, 'comment:approve');
   const canReject = hasPermission(session, 'comment:reject');
-  const isAuthor = Boolean(existing.userId && existing.userId === session.user.id);
+  const isAuthor = Boolean(existing.userId && session?.user?.id && existing.userId === session.user.id);
 
-  // 逐字段鉴权：审核、置顶、私密属于管理操作，正文编辑允许作者本人
+  // 逐字段鉴权：审核、置顶、私密属于管理操作，正文编辑允许作者本人（含匿名访客本人）
   if (status && !canApprove && !canReject) {
     return NextResponse.json({ error: '没有审核评论的权限' }, { status: 403 });
   }
   if ((pinned !== undefined || hidden !== undefined) && !canApprove) {
     return NextResponse.json({ error: '没有管理评论的权限' }, { status: 403 });
   }
-  if (content !== undefined && !isAuthor && !canApprove) {
+  if (content !== undefined && !isAuthor && !isGuestAuthor && !canApprove) {
     return NextResponse.json({ error: '没有编辑该评论的权限' }, { status: 403 });
   }
 

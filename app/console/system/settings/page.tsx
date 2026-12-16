@@ -662,17 +662,10 @@ function SettingsContent() {
                   ) : captchaConfig.type === 'ARITHMETIC' ? (
                     captchaField('arithmeticRange', '计算范围', 'number', '加减法运算数的最大值')
                   ) : (
-                    <div className="grid gap-4 sm:grid-cols-2">
+                    <>
                       {captchaField('length', '验证码长度', 'number', '建议 4-6 位')}
-                      <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
-                        <span className="text-sm">忽略大小写</span>
-                        <Toggle
-                          checked={Boolean(captchaConfig.ignoreCase)}
-                          onChange={(v) => setCaptcha({ ignoreCase: v })}
-                          label="忽略大小写"
-                        />
-                      </label>
-                    </div>
+                      {captchaToggle('ignoreCase', '忽略大小写', '校验评论验证码时 A 与 a 视为相同')}
+                    </>
                   )}
                 </>
               )}
@@ -687,6 +680,20 @@ function SettingsContent() {
                   checked={Boolean(avatarConfig.enable)}
                   onChange={(v) => setAvatar({ enable: v })}
                   label="启用第三方头像"
+                />
+              </label>
+              {/* QQ 邮箱头像：独立开关 不受上方第三方头像服务影响 */}
+              <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
+                <span>
+                  <span className="block text-sm">使用 QQ 邮箱头像</span>
+                  <span className="mt-0.5 block text-xs text-fg-muted">
+                    邮箱为 QQ 号开头且未设置站内头像时 自动取 QQ 头像
+                  </span>
+                </span>
+                <Toggle
+                  checked={Boolean(avatarConfig.qqAvatar)}
+                  onChange={(v) => setAvatar({ qqAvatar: v })}
+                  label="使用 QQ 邮箱头像"
                 />
               </label>
               {Boolean(avatarConfig.enable) && (

@@ -24,8 +24,24 @@ import {
   X,
 } from 'lucide-react';
 import { COMMENT_EMOJIS } from './utils';
-import { LOTTIE_EMOJIS } from '@/lib/comment/lottie-emojis';
+import { LOTTIE_LIBRARIES, type LottieEmoji, type LottieEmojiLibrary } from '@/lib/comment/lottie-emojis';
 import { LottieEmojiScope } from './LottieEmoji';
+
+// 表情库列表：优先读后台配置（/api/emojis），失败或为空时退回内置清单
+let emojiLibrariesPromise: Promise<LottieEmojiLibrary[]> | null = null;
+
+function loadEmojiLibraries(): Promise<LottieEmojiLibrary[]> {
+  if (!emojiLibrariesPromise) {
+    emojiLibrariesPromise = fetch('/api/emojis')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { libraries?: LottieEmojiLibrary[] } | null) => {
+        const list = Array.isArray(data?.libraries) ? data.libraries : [];
+        return list.length > 0 ? list : LOTTIE_LIBRARIES;
+      })
+      .catch(() => LOTTIE_LIBRARIES);
+  }
+  return emojiLibrariesPromise;
+}
 
 export interface CommentEditorProps {
   value: string;
@@ -42,6 +58,50 @@ export interface CommentEditorProps {
 const BTN_CLS =
   'inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-150 hover:bg-bg hover:text-primary active:scale-90';
 
+/** 表情面板单元：默认只显示静态缩略图，鼠标悬停时才挂载并播放动画，离开立即销毁 */
+function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      type="button"
+      title={item.label}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      onClick={onPick}
+      className="flex h-12 w-12 items-center justify-center rounded transition-transform hover:scale-110 active:scale-95"
+    >
+      {hover ? (
+        <span
+          className="rn-lottie-emoji"
+          data-lottie={item.name}
+          data-lottie-src={item.src}
+          style={{ width: 40, height: 40 }}
+        >
+          <span className="rn-lottie-fallback">
+            {item.thumb ? (
+              <img src={item.thumb} alt={item.label} className="h-full w-full object-contain" />
+            ) : (
+              item.char || item.label.slice(0, 1)
+            )}
+          </span>
+        </span>
+      ) : item.thumb ? (
+        <img
+          src={item.thumb}
+          alt={item.label}
+          loading="lazy"
+          decoding="async"
+          className="h-10 w-10 object-contain"
+        />
+      ) : (
+        <span className="text-2xl leading-none">{item.char || item.label.slice(0, 1)}</span>
+      )}
+    </button>
+  );
+}
+
 export default function CommentEditor({
   value,
   onChange,
@@ -56,7 +116,10 @@ export default function CommentEditor({
   const [, force] = useReducer((n: number) => n + 1, 0);
   const [uploading, setUploading] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const [emojiTab, setEmojiTab] = useState<'static' | 'lottie'>('static');
+  // 标签：static 为系统表情，其余为各动态表情库的库名
+  const [emojiTab, setEmojiTab] = useState<string>('static');
+  const [libraries, setLibraries] = useState<LottieEmojiLibrary[]>(LOTTIE_LIBRARIES);
+  const activeLottieLibrary = libraries.find((lib) => lib.id === emojiTab) ?? null;
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
@@ -118,6 +181,25 @@ export default function CommentEditor({
       editor.off('transaction', handler);
     };
   }, [editor]);
+
+  // 表情库列表：后台可增删库，打开编辑器后异步刷新（失败保持内置清单）
+  useEffect(() => {
+    if (!enableEmoji) return;
+    let alive = true;
+    loadEmojiLibraries().then((list) => {
+      if (alive) setLibraries(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [enableEmoji]);
+
+  // 当前选中的库被后台删除或关闭时回到静态表情
+  useEffect(() => {
+    if (emojiTab !== 'static' && !libraries.some((lib) => lib.id === emojiTab)) {
+      setEmojiTab('static');
+    }
+  }, [libraries, emojiTab]);
 
   // 点击表情面板外部关闭
   useEffect(() => {
@@ -264,23 +346,25 @@ export default function CommentEditor({
               <Smile className="h-4 w-4" />
             </button>
             {emojiOpen && (
-              <div className="anim-fade-in-up absolute left-0 top-full z-30 mt-1 w-64 rounded-lg border border-line bg-bg p-2 shadow-lg">
-                <div className="mb-2 flex gap-1">
-                  {([['static', '静态'], ['lottie', '动态']] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setEmojiTab(key)}
-                      className={`rounded px-2 py-0.5 text-xs transition-colors ${
-                        emojiTab === key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              <div className="anim-fade-in-up absolute left-0 top-full z-30 mt-1 w-80 rounded-lg border border-line bg-bg p-2 shadow-lg">
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {[{ id: 'static', label: '静态' }, ...libraries.map((lib) => ({ id: lib.id, label: lib.label }))].map(
+                    (tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setEmojiTab(tab.id)}
+                        className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                          emojiTab === tab.id ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    )
+                  )}
                 </div>
                 {emojiTab === 'static' ? (
-                  <div className="grid max-h-40 grid-cols-10 gap-1 overflow-y-auto">
+                  <div className="grid max-h-40 min-h-0 grid-cols-8 justify-items-center gap-1 overflow-x-hidden overflow-y-auto">
                     {COMMENT_EMOJIS.map((emoji) => (
                       <button
                         key={emoji}
@@ -289,33 +373,31 @@ export default function CommentEditor({
                           editor?.chain().focus().insertContent(emoji).run();
                           setEmojiOpen(false);
                         }}
-                        className="flex h-6 w-6 items-center justify-center rounded text-base transition-transform hover:scale-125"
+                        className="flex h-7 w-7 items-center justify-center rounded text-lg leading-none transition-transform hover:scale-125"
                       >
                         {emoji}
                       </button>
                     ))}
                   </div>
                 ) : (
-                  <LottieEmojiScope className="grid max-h-44 grid-cols-6 gap-1 overflow-y-auto">
-                    {LOTTIE_EMOJIS.map((item) => (
-                      <button
+                  <LottieEmojiScope className="grid max-h-[13rem] grid-cols-5 justify-items-center gap-1 overflow-x-hidden overflow-y-auto">
+                    {(activeLottieLibrary?.emojis ?? []).map((item) => (
+                      <LottieEmojiTile
                         key={item.name}
-                        type="button"
-                        title={item.label}
-                        onClick={() => {
+                        item={item}
+                        onPick={() => {
                           editor?.chain().focus().insertContent(`:${item.name}:`).run();
                           setEmojiOpen(false);
                         }}
-                        className="flex h-9 w-9 items-center justify-center rounded transition-transform hover:scale-110 active:scale-95"
-                      >
-                        <span className="rn-lottie-emoji" data-lottie={item.name}>
-                          <span className="rn-lottie-fallback">{item.char}</span>
-                        </span>
-                      </button>
+                      />
                     ))}
                   </LottieEmojiScope>
                 )}
-                <p className="mt-1.5 text-[10px] text-fg-muted">动态表情 Noto Animated Emoji · CC BY 4.0</p>
+                <p className="mt-1.5 text-[10px] text-fg-muted">
+                  {activeLottieLibrary
+                    ? `${activeLottieLibrary.label} Animated Emoji · ${activeLottieLibrary.license}`
+                    : '系统表情 随系统字体渲染'}
+                </p>
               </div>
             )}
           </div>

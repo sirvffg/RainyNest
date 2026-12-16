@@ -88,6 +88,7 @@ export function normalizeCommentConfig(raw: string | null | undefined): CommentC
         avatar.policy === 'allUser' || avatar.policy === 'noAvatarUser'
           ? avatar.policy
           : 'anonymousUser',
+      qqAvatar: bool(avatar.qqAvatar, DEFAULT_COMMENT_CONFIG.avatar.qqAvatar),
     },
   };
 }
