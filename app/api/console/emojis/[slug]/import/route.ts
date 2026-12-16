@@ -129,7 +129,7 @@ async function importIntoLibrary(slug: string, req: NextRequest): Promise<Respon
       continue;
     }
     try {
-      const assets = await saveEmojiAssets(slug, resolved.name, entry.lottie, entry.thumb);
+      const assets = await saveEmojiAssets(slug, resolved.name, entry.asset, entry.thumb);
       savedNames.push(resolved.name);
       rows.push({
         libraryId: library.id,

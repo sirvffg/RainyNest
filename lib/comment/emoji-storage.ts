@@ -3,10 +3,11 @@
 import 'server-only';
 import { mkdir, writeFile, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { sniffImage } from '@/lib/upload/image-type';
 
 export const EMOJI_ROOT = path.join(process.cwd(), 'public', 'emoji-library');
 
-/** 每张表情的动画文件上限 */
+/** 单个表情文件上限（Lottie JSON / GIF / WebP / PNG / JPG） */
 export const MAX_LOTTIE_BYTES = 4 * 1024 * 1024;
 /** 单张缩略图上限 */
 export const MAX_THUMB_BYTES = 2 * 1024 * 1024;
@@ -43,11 +44,30 @@ export function thumbExtOf(filename: string): string | null {
   return match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
 }
 
-/** 写入一张表情的动画与缩略图，返回站内访问地址 */
+/** 表情文件扩展名：json=Lottie，gif/webp=动图，png/jpg=静态图 */
+export type EmojiAssetExt = 'json' | 'gif' | 'webp' | 'png' | 'jpg';
+
+export function assetExtOf(filename: string): EmojiAssetExt | null {
+  const match = /\.(json|gif|webp|png|jpe?g)$/i.exec(filename);
+  if (!match) return null;
+  const ext = match[1].toLowerCase();
+  return (ext === 'jpeg' ? 'jpg' : ext) as EmojiAssetExt;
+}
+
+/** 校验表情内容：JSON 必须是 Lottie 结构，图片必须与 magic bytes 一致 */
+export function isValidEmojiAsset(buffer: Buffer, ext: string): boolean {
+  if (ext === 'json') return isValidLottie(buffer);
+  if (!['gif', 'webp', 'png', 'jpg'].includes(ext)) return false;
+  if (buffer.length === 0 || buffer.length > MAX_LOTTIE_BYTES) return false;
+  const sniffed = sniffImage(buffer);
+  return Boolean(sniffed && sniffed.ext === ext);
+}
+
+/** 写入一张表情的图片文件与缩略图，返回站内访问地址 */
 export async function saveEmojiAssets(
   libSlug: string,
   name: string,
-  lottie: Buffer,
+  asset: { buffer: Buffer; ext: string },
   thumb?: { buffer: Buffer; ext: string }
 ): Promise<{ file: string; thumb?: string }> {
   if (!isValidLibrarySlug(libSlug) || !isValidEmojiName(name)) {
@@ -55,22 +75,21 @@ export async function saveEmojiAssets(
   }
   const dir = path.join(EMOJI_ROOT, libSlug);
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, `${name}.json`), lottie);
+  await writeFile(path.join(dir, `${name}.${asset.ext}`), asset.buffer);
 
   let thumbUrl: string | undefined;
   if (thumb && thumb.buffer.length <= MAX_THUMB_BYTES) {
     await writeFile(path.join(dir, `${name}.${thumb.ext}`), thumb.buffer);
     thumbUrl = `/emoji-library/${libSlug}/${name}.${thumb.ext}`;
   }
-  return { file: `/emoji-library/${libSlug}/${name}.json`, thumb: thumbUrl };
+  return { file: `/emoji-library/${libSlug}/${name}.${asset.ext}`, thumb: thumbUrl };
 }
 
-/** 删除单个表情的落盘文件（缩略图可能为任意支持的扩展名） */
+/** 删除单个表情的落盘文件（动画可能是 json/gif/webp，缩略图任意支持的扩展名） */
 export async function deleteEmojiAssets(libSlug: string, name: string): Promise<void> {
   if (!isValidLibrarySlug(libSlug) || !isValidEmojiName(name)) return;
   const dir = path.join(EMOJI_ROOT, libSlug);
-  await unlink(path.join(dir, `${name}.json`)).catch(() => {});
-  for (const ext of ['png', 'webp', 'jpg', 'gif']) {
+  for (const ext of ['json', 'gif', 'webp', 'png', 'jpg']) {
     await unlink(path.join(dir, `${name}.${ext}`)).catch(() => {});
   }
 }

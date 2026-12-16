@@ -20,6 +20,7 @@ export async function GET() {
           label: item.label,
           thumb: item.thumb,
           src: item.src,
+          kind: item.kind,
         })),
       })),
     },

@@ -25,6 +25,9 @@ generated/
 public/uploads/*
 !public/uploads/.gitkeep
 
+# 自建表情库素材（后台上传，随环境变化，由程序自动创建目录）
+public/emoji-library/
+
 # Momark 静态资源（启动时由 scripts/sync-momark.js 生成）
 public/momark/
 

@@ -7,10 +7,11 @@ import { invalidateEmojiCache } from '@/lib/comment/emoji-store';
 import { LOTTIE_EMOJI_MAP } from '@/lib/comment/lottie-emojis';
 import {
   MAX_LOTTIE_BYTES,
+  assetExtOf,
   deleteEmojiAssets,
+  isValidEmojiAsset,
   isValidEmojiName,
   isValidLibrarySlug,
-  isValidLottie,
   saveEmojiAssets,
   thumbExtOf,
 } from '@/lib/comment/emoji-storage';
@@ -38,9 +39,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: stri
   }
 
   const file = form.get('file');
-  if (!(file instanceof File)) return NextResponse.json({ error: '缺少动画文件' }, { status: 400 });
+  if (!(file instanceof File)) return NextResponse.json({ error: '缺少表情文件' }, { status: 400 });
   if (file.size > MAX_LOTTIE_BYTES) {
-    return NextResponse.json({ error: '动画文件不能超过 4MB' }, { status: 400 });
+    return NextResponse.json({ error: '表情文件不能超过 4MB' }, { status: 400 });
   }
 
   const rawName = form.get('name');
@@ -55,9 +56,24 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: stri
     return NextResponse.json({ error: `短代码 ${name} 已被占用` }, { status: 409 });
   }
 
-  const lottie = Buffer.from(await file.arrayBuffer());
-  if (!isValidLottie(lottie)) {
-    return NextResponse.json({ error: '文件内容不是有效的 Lottie 动画 JSON' }, { status: 400 });
+  const asset = Buffer.from(await file.arrayBuffer());
+  const ext = assetExtOf(file.name);
+  if (!ext) {
+    return NextResponse.json(
+      { error: '表情文件仅支持 Lottie JSON / GIF / WebP / PNG / JPG' },
+      { status: 400 }
+    );
+  }
+  if (!isValidEmojiAsset(asset, ext)) {
+    return NextResponse.json(
+      {
+        error:
+          ext === 'json'
+            ? '文件内容不是有效的 Lottie 动画 JSON'
+            : `文件内容不是有效的 ${ext.toUpperCase()} 图片`,
+      },
+      { status: 400 }
+    );
   }
 
   let thumb: { buffer: Buffer; ext: string } | undefined;
@@ -68,7 +84,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: stri
     thumb = { buffer: Buffer.from(await thumbFile.arrayBuffer()), ext };
   }
 
-  const assets = await saveEmojiAssets(slug, name, lottie, thumb);
+  const assets = await saveEmojiAssets(slug, name, { buffer: asset, ext }, thumb);
   const rawChar = form.get('char');
   const char = typeof rawChar === 'string' ? rawChar.trim().slice(0, 8) : '';
 

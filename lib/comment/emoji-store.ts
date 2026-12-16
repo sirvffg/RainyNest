@@ -13,6 +13,8 @@ export interface EmojiItemView {
   char: string;
   thumb?: string;
   src?: string;
+  /** lottie=动画 JSON（前端懒加载播放），image=GIF / WebP 动图（直接 img 渲染） */
+  kind: 'lottie' | 'image';
   enabled: boolean;
 }
 
@@ -31,7 +33,14 @@ export interface EmojiLibraryView {
 export interface EmojiIndexEntry {
   name: string;
   char: string;
+  label: string;
   src: string;
+  kind: 'lottie' | 'image';
+}
+
+/** 按文件扩展名判断表情类型 */
+export function emojiKindOf(file: string): 'lottie' | 'image' {
+  return file.toLowerCase().endsWith('.json') ? 'lottie' : 'image';
 }
 
 interface CacheValue {
@@ -98,13 +107,14 @@ async function load(): Promise<CacheValue> {
     if (!builtin) continue;
     const emojis: EmojiItemView[] = builtin.emojis.map((emoji) => {
       const src = builtinEmojiSrc(builtin.id, emoji.name);
-      index[emoji.name] = { name: emoji.name, char: emoji.char, src };
+      index[emoji.name] = { name: emoji.name, char: emoji.char, label: emoji.label, src, kind: 'lottie' };
       return {
         name: emoji.name,
         label: emoji.label,
         char: emoji.char,
         thumb: emoji.thumb,
         src,
+        kind: 'lottie',
         enabled: true,
       };
     });
@@ -124,7 +134,8 @@ async function load(): Promise<CacheValue> {
   for (const row of rows) {
     if (row.source !== 'custom') continue;
     const emojis: EmojiItemView[] = row.emojis.map((item) => {
-      index[item.name] = { name: item.name, char: item.char, src: item.file };
+      const kind = emojiKindOf(item.file);
+      index[item.name] = { name: item.name, char: item.char, label: item.label, src: item.file, kind };
       return {
         id: item.id,
         name: item.name,
@@ -132,6 +143,7 @@ async function load(): Promise<CacheValue> {
         char: item.char,
         thumb: item.thumb ?? undefined,
         src: item.file,
+        kind,
         enabled: item.enabled,
       };
     });
@@ -160,13 +172,20 @@ async function load(): Promise<CacheValue> {
         sortOrder: i,
         emojis: lib.emojis.map((emoji) => {
           const src = builtinEmojiSrc(lib.id, emoji.name);
-          index[emoji.name] = { name: emoji.name, char: emoji.char, src };
+          index[emoji.name] = {
+            name: emoji.name,
+            char: emoji.char,
+            label: emoji.label,
+            src,
+            kind: 'lottie',
+          };
           return {
             name: emoji.name,
             label: emoji.label,
             char: emoji.char,
             thumb: emoji.thumb,
             src,
+            kind: 'lottie' as const,
             enabled: true,
           };
         }),
@@ -201,13 +220,20 @@ async function getCache(): Promise<CacheValue> {
         char: emoji.char,
         thumb: emoji.thumb,
         src: builtinEmojiSrc(lib.id, emoji.name),
+        kind: 'lottie' as const,
         enabled: true,
       })),
     }));
     const index: Record<string, EmojiIndexEntry> = {};
     for (const lib of libraries) {
       for (const emoji of lib.emojis) {
-        index[emoji.name] = { name: emoji.name, char: emoji.char, src: emoji.src as string };
+        index[emoji.name] = {
+          name: emoji.name,
+          char: emoji.char,
+          label: emoji.label,
+          src: emoji.src as string,
+          kind: emoji.kind,
+        };
       }
     }
     return { libraries, index };

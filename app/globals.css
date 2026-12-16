@@ -747,6 +747,21 @@ body {
 .rn-lottie-emoji svg { width: 100%; height: 100%; }
 .rn-lottie-emoji.is-playing .rn-lottie-fallback { display: none; }
 
+/* GIF / WebP 动图表情：尺寸与 Lottie 表情保持一致 */
+.comment-content .rn-emoji-image {
+  width: 3em;
+  height: 3em;
+  vertical-align: -0.78em;
+}
+
+.rn-emoji-image {
+  display: inline-block;
+  width: 1.8em;
+  height: 1.8em;
+  vertical-align: -0.42em;
+  object-fit: contain;
+}
+
 /* 评论富文本编辑器 */
 .comment-editor-content {
   min-height: var(--rn-editor-min, 120px);

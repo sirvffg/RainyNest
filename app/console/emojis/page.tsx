@@ -6,10 +6,12 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  FileJson,
   FolderPlus,
   Image as ImageIcon,
   Loader2,
   PackageOpen,
+  Pencil,
   Plus,
   RefreshCw,
   Smile,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { api } from '@/components/admin/utils';
+import { LottieEmojiScope } from '@/components/comment/LottieEmoji';
 
 interface AdminItem {
   id?: string;
@@ -27,6 +30,8 @@ interface AdminItem {
   char: string;
   thumb?: string;
   src?: string;
+  /** lottie=动画 JSON，image=GIF / WebP 动图 */
+  kind?: 'lottie' | 'image';
   enabled: boolean;
 }
 
@@ -74,6 +79,167 @@ async function sendForm(url: string, form: FormData) {
   return data as { imported?: number; skipped?: { name: string; reason: string }[] };
 }
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/** 美化文件选择：点击选择、拖拽放入、显示文件名与预览、可移除 */
+function FilePick({
+  title,
+  hint,
+  accept,
+  file,
+  preview,
+  kind,
+  onSelect,
+  onClear,
+}: {
+  title: string;
+  hint: string;
+  accept: string;
+  file: File | null;
+  preview: string | null;
+  kind: 'file' | 'image';
+  onSelect: (file: File | undefined) => void;
+  onClear: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [drag, setDrag] = useState(false);
+  const Icon = kind === 'image' ? ImageIcon : FileJson;
+
+  return (
+    <div className="space-y-1 text-xs text-fg-muted">
+      <span>{title}</span>
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDrag(false);
+          onSelect(e.dataTransfer.files?.[0]);
+        }}
+        onClick={() => inputRef.current?.click()}
+        className={`group flex cursor-pointer items-center gap-2 rounded border border-dashed px-2.5 py-2 transition-all duration-200 ${
+          drag
+            ? 'border-primary bg-primary/5 shadow-sm'
+            : file
+              ? 'border-primary/40 bg-bg'
+              : 'border-line bg-bg hover:border-primary/60 hover:bg-bg-secondary/40'
+        }`}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept={accept}
+          className="hidden"
+          onChange={(e) => {
+            onSelect(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded bg-bg-secondary transition-colors">
+          {preview ? (
+            <img src={preview} alt="" className="h-full w-full object-contain" />
+          ) : (
+            <Icon className="h-4 w-4 text-fg-muted" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className={`truncate transition-colors ${file ? 'text-fg' : 'text-fg-muted'}`}>
+            {file?.name ?? '未选择文件 可点击或拖拽'}
+          </p>
+          <p className="truncate text-[11px] text-fg-muted">{file ? formatSize(file.size) : hint}</p>
+        </div>
+        {file && (
+          <button
+            type="button"
+            title="移除文件"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClear();
+            }}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-muted transition-all duration-150 hover:bg-bg-secondary hover:text-red-500 active:scale-90"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+        <span className="shrink-0 rounded bg-primary/10 px-2 py-1 text-[11px] text-primary transition-colors group-hover:bg-primary/20">
+          选择
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** 表情格子：默认显示静态缩略图，悬停时播放动画（Lottie 懒加载，GIF 直接换图） */
+function EmojiTile({
+  item,
+  editable,
+  onToggle,
+  onDelete,
+}: {
+  item: AdminItem;
+  editable: boolean;
+  onToggle: () => void;
+  onDelete: () => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const still = item.thumb ?? (item.kind === 'image' ? item.src : undefined);
+  const animated = item.kind !== 'image' && Boolean(item.src);
+  const picture = hover && item.src ? item.src : still;
+
+  return (
+    <div
+      title={`${item.label} · :${item.name}:`}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      className={`group relative flex h-11 w-11 items-center justify-center rounded border transition-all duration-200 hover:border-primary hover:shadow-sm ${
+        item.enabled ? 'border-line/60 bg-bg-secondary/50' : 'border-dashed border-line opacity-40 hover:opacity-100'
+      }`}
+    >
+      {hover && animated ? (
+        <span
+          className="rn-lottie-emoji"
+          data-lottie={item.name}
+          data-lottie-src={item.src}
+          style={{ width: 32, height: 32 }}
+        >
+          <span className="rn-lottie-fallback">
+            {still ? <img src={still} alt={item.label} className="h-full w-full object-contain" /> : item.char}
+          </span>
+        </span>
+      ) : picture ? (
+        <img src={picture} alt={item.label} loading="lazy" decoding="async" className="h-8 w-8 object-contain" />
+      ) : (
+        <span className="text-xl leading-none">{item.char || item.label.slice(0, 1)}</span>
+      )}
+      {editable && (
+        <div className="absolute inset-0 hidden items-center justify-center gap-1 rounded bg-black/45 group-hover:flex">
+          <button
+            onClick={onToggle}
+            title={item.enabled ? '停用' : '启用'}
+            className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/90 text-[10px] text-fg transition-transform active:scale-90"
+          >
+            {item.enabled ? '关' : '开'}
+          </button>
+          <button
+            onClick={onDelete}
+            title="删除"
+            className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/90 text-red-500 transition-transform active:scale-90"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function EmojiLibraryPage() {
   const [libraries, setLibraries] = useState<AdminLibrary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,10 +259,33 @@ export default function EmojiLibraryPage() {
   const [uploadName, setUploadName] = useState('');
   const [uploadLabel, setUploadLabel] = useState('');
   const [uploadChar, setUploadChar] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
-  const thumbRef = useRef<HTMLInputElement>(null);
+  // 已选择的文件与本地预览地址（预览地址在组件卸载时统一释放）
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadThumb, setUploadThumb] = useState<File | null>(null);
+  const [assetPreview, setAssetPreview] = useState<string | null>(null);
+  const [thumbPreview, setThumbPreview] = useState<string | null>(null);
+  const previewUrls = useRef<string[]>([]);
+
+  useEffect(() => {
+    const urls = previewUrls.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+
+  /** 图片类文件生成临时预览地址，Lottie JSON 不预览 */
+  const makePreview = useCallback((file: File | null): string | null => {
+    if (!file || !file.type.startsWith('image/')) return null;
+    const url = URL.createObjectURL(file);
+    previewUrls.current.push(url);
+    return url;
+  }, []);
   const importZipRef = useRef<HTMLInputElement>(null);
   const importFilesRef = useRef<HTMLInputElement>(null);
+
+  // 修改库信息（名称 / 版权 / 来源地址）
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editLicense, setEditLicense] = useState('');
+  const [editHomepage, setEditHomepage] = useState('');
 
   // 防止同一个库被重复触发导入（双击 / 重复选择文件）
   const importingRef = useRef<Set<string>>(new Set());
@@ -143,11 +332,43 @@ export default function EmojiLibraryPage() {
     setPending(null);
   }
 
-  async function patchLibrary(lib: AdminLibrary, patch: Record<string, unknown>) {
+  /** 返回是否保存成功（失败时错误已展示，编辑态保持打开） */
+  async function patchLibrary(lib: AdminLibrary, patch: Record<string, unknown>): Promise<boolean> {
+    let ok = true;
     await run(`lib:${lib.slug}`, async () => {
-      await api(`/api/console/emojis/${lib.slug}`, { method: 'PATCH', body: JSON.stringify(patch) });
-      await load();
+      try {
+        await api(`/api/console/emojis/${lib.slug}`, { method: 'PATCH', body: JSON.stringify(patch) });
+        await load();
+      } catch (e) {
+        ok = false;
+        throw e;
+      }
     });
+    return ok;
+  }
+
+  function startEdit(lib: AdminLibrary) {
+    setEditingSlug(lib.slug);
+    setEditName(lib.name);
+    setEditLicense(lib.license ?? '');
+    setEditHomepage(lib.homepage ?? '');
+    setError('');
+  }
+
+  async function saveEdit(lib: AdminLibrary) {
+    if (!editName.trim()) {
+      setError('库名称不能为空');
+      return;
+    }
+    const ok = await patchLibrary(lib, {
+      name: editName,
+      license: editLicense,
+      homepage: editHomepage,
+    });
+    if (ok) {
+      setEditingSlug(null);
+      setNotice('表情库信息已更新');
+    }
   }
 
   async function move(index: number, dir: -1 | 1) {
@@ -221,9 +442,10 @@ export default function EmojiLibraryPage() {
     });
   }
 
-  // 选择动画文件后自动用文件名填充短代码与中文名
-  function fillFromFile() {
-    const file = fileRef.current?.files?.[0];
+  // 选择表情文件后自动用文件名填充短代码与中文名
+  function pickAsset(file: File | undefined) {
+    setUploadFile(file ?? null);
+    setAssetPreview(makePreview(file ?? null));
     if (!file) return;
     const base = file.name.replace(/\.[^.]+$/, '');
     if (!uploadName) {
@@ -233,19 +455,22 @@ export default function EmojiLibraryPage() {
     if (!uploadLabel) setUploadLabel(base.slice(0, 30));
   }
 
+  function pickThumb(file: File | undefined) {
+    setUploadThumb(file ?? null);
+    setThumbPreview(makePreview(file ?? null));
+  }
+
   async function submitUpload(slug: string) {
-    const file = fileRef.current?.files?.[0];
-    if (!file) {
-      setError('请选择 Lottie 动画 JSON 文件');
+    if (!uploadFile) {
+      setError('请选择表情文件（Lottie JSON / GIF / WebP / PNG）');
       return;
     }
     const form = new FormData();
-    form.append('file', file);
+    form.append('file', uploadFile);
     form.append('name', uploadName.trim().toLowerCase());
     form.append('label', uploadLabel.trim());
     form.append('char', uploadChar.trim());
-    const thumb = thumbRef.current?.files?.[0];
-    if (thumb) form.append('thumb', thumb);
+    if (uploadThumb) form.append('thumb', uploadThumb);
 
     await run(`upload:${slug}`, async () => {
       const res = await fetch(`/api/console/emojis/${slug}/items`, { method: 'POST', body: form });
@@ -254,8 +479,8 @@ export default function EmojiLibraryPage() {
       setUploadName('');
       setUploadLabel('');
       setUploadChar('');
-      if (fileRef.current) fileRef.current.value = '';
-      if (thumbRef.current) thumbRef.current.value = '';
+      pickAsset(undefined);
+      pickThumb(undefined);
       setUploadOpen((prev) => ({ ...prev, [slug]: false }));
       setNotice('表情已添加');
       await load();
@@ -404,6 +629,14 @@ export default function EmojiLibraryPage() {
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
                     </button>
+                    <button
+                      onClick={() => startEdit(lib)}
+                      disabled={busy}
+                      title="修改库信息"
+                      className={BTN}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
                     <Toggle
                       on={lib.enabled}
                       title={lib.enabled ? '已启用 点击关闭' : '已关闭 点击启用'}
@@ -419,6 +652,60 @@ export default function EmojiLibraryPage() {
                   </div>
                 </div>
 
+                {/* 修改库信息 */}
+                {editingSlug === lib.slug && (
+                  <div className="anim-fade-in-up space-y-2 border-t border-line bg-bg-secondary/40 px-4 py-3">
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <label className="space-y-1 text-xs text-fg-muted">
+                        <span>库名称</span>
+                        <input
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          className={INPUT}
+                          maxLength={40}
+                          autoFocus
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs text-fg-muted">
+                        <span>版权说明</span>
+                        <input
+                          value={editLicense}
+                          onChange={(e) => setEditLicense(e.target.value)}
+                          placeholder="可留空"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs text-fg-muted">
+                        <span>来源地址</span>
+                        <input
+                          value={editHomepage}
+                          onChange={(e) => setEditHomepage(e.target.value)}
+                          placeholder="可留空"
+                          className={INPUT}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => saveEdit(lib)}
+                        disabled={pending === `lib:${lib.slug}`}
+                        className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
+                      >
+                        {pending === `lib:${lib.slug}` ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Pencil className="h-4 w-4" />
+                        )}
+                        保存
+                      </button>
+                      <button onClick={() => setEditingSlug(null)} className={BTN}>
+                        取消
+                      </button>
+                      <span className="text-[11px] text-fg-muted">库标识不会改变 只更新显示名称与说明</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* 库内容 */}
                 <div
                   className={`overflow-hidden border-t border-line transition-[max-height,opacity] duration-300 ease-smooth ${
@@ -433,41 +720,19 @@ export default function EmojiLibraryPage() {
                         还没有表情 可以用下面的表单上传或批量导入
                       </div>
                     ) : (
-                      <div className="grid max-h-72 grid-cols-6 justify-items-center gap-1.5 overflow-y-auto pr-1 sm:grid-cols-8 md:grid-cols-10">
-                        {lib.emojis.map((item) => (
-                          <div
-                            key={item.id ?? item.name}
-                            title={`${item.label} · :${item.name}:`}
-                            className={`group relative flex h-11 w-11 items-center justify-center rounded border transition-all duration-200 hover:-translate-y-0.5 hover:border-primary hover:shadow-sm ${
-                              item.enabled ? 'border-transparent bg-bg-secondary/50' : 'border-dashed border-line opacity-40'
-                            }`}
-                          >
-                            {item.thumb ? (
-                              <img src={item.thumb} alt={item.label} loading="lazy" className="h-8 w-8 object-contain" />
-                            ) : (
-                              <span className="text-xl leading-none">{item.char || item.label.slice(0, 1)}</span>
-                            )}
-                            {lib.source === 'custom' && item.id && (
-                              <div className="absolute inset-0 hidden items-center justify-center gap-1 rounded bg-black/45 group-hover:flex">
-                                <button
-                                  onClick={() => toggleItem(lib.slug, item)}
-                                  title={item.enabled ? '停用' : '启用'}
-                                  className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/90 text-[10px] text-fg transition-transform active:scale-90"
-                                >
-                                  {item.enabled ? '关' : '开'}
-                                </button>
-                                <button
-                                  onClick={() => setDeleteItem({ slug: lib.slug, item })}
-                                  title="删除"
-                                  className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/90 text-red-500 transition-transform active:scale-90"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                      <LottieEmojiScope>
+                        <div className="grid max-h-72 grid-cols-6 justify-items-center gap-1.5 overflow-y-auto p-1.5 pr-2 sm:grid-cols-8 md:grid-cols-10">
+                          {lib.emojis.map((item) => (
+                            <EmojiTile
+                              key={item.id ?? item.name}
+                              item={item}
+                              editable={lib.source === 'custom' && Boolean(item.id)}
+                              onToggle={() => toggleItem(lib.slug, item)}
+                              onDelete={() => setDeleteItem({ slug: lib.slug, item })}
+                            />
+                          ))}
+                        </div>
+                      </LottieEmojiScope>
                     )}
 
                     {lib.source === 'builtin' ? (
@@ -500,7 +765,8 @@ export default function EmojiLibraryPage() {
                               </span>
                             )}
                             <span className="text-[11px] text-fg-muted">
-                              zip 内可放 .json 动画与同名图片缩略图 支持 manifest.json 指定短代码与中文名
+                              zip 内可放 .json / .gif / .webp / .png 表情与同名 PNG 缩略图 纯 PNG 包也能直接导入
+                              支持 manifest.json 指定短代码与中文名
                             </span>
                           </div>
 
@@ -515,7 +781,7 @@ export default function EmojiLibraryPage() {
                             ref={importFilesRef}
                             type="file"
                             multiple
-                            accept=".json,image/png,image/webp,image/jpeg,image/gif"
+                            accept=".json,.gif,.webp,image/png,image/webp,image/jpeg,image/gif"
                             className="hidden"
                             onChange={(e) => handleFiles(lib.slug, e.target.files)}
                           />
@@ -534,14 +800,26 @@ export default function EmojiLibraryPage() {
                                 <span>降级文字（可选）</span>
                                 <input value={uploadChar} onChange={(e) => setUploadChar(e.target.value)} placeholder="动画加载失败时显示" className={INPUT} />
                               </label>
-                              <label className="space-y-1 text-xs text-fg-muted">
-                                <span>动画文件（Lottie JSON，≤4MB）</span>
-                                <input ref={fileRef} type="file" accept=".json,application/json" onChange={fillFromFile} className="block w-full text-xs" />
-                              </label>
-                              <label className="space-y-1 text-xs text-fg-muted">
-                                <span>缩略图（可选）</span>
-                                <input ref={thumbRef} type="file" accept="image/png,image/webp,image/jpeg,image/gif" className="block w-full text-xs" />
-                              </label>
+                              <FilePick
+                                title="表情文件"
+                                hint="Lottie JSON / GIF / WebP / PNG · 不超过 4MB"
+                                accept=".json,.gif,.webp,.png,.jpg,.jpeg,application/json,image/*"
+                                file={uploadFile}
+                                preview={assetPreview}
+                                kind="file"
+                                onSelect={pickAsset}
+                                onClear={() => pickAsset(undefined)}
+                              />
+                              <FilePick
+                                title="缩略图（可选）"
+                                hint="PNG / WebP / JPG · 不填则直接用表情图"
+                                accept="image/png,image/webp,image/jpeg,image/gif"
+                                file={uploadThumb}
+                                preview={thumbPreview}
+                                kind="image"
+                                onSelect={pickThumb}
+                                onClear={() => pickThumb(undefined)}
+                              />
                               <div className="flex items-end gap-2">
                                 <button
                                   onClick={() => submitUpload(lib.slug)}

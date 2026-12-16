@@ -10,6 +10,8 @@ export interface LottieEmoji {
   thumb?: string;
   /** 动画 JSON 地址，内置库按 /lottie-emoji/{库标识}/{name}.json 取 */
   src?: string;
+  /** lottie=动画 JSON，image=GIF / WebP 动图；内置库固定为 lottie */
+  kind?: 'lottie' | 'image';
 }
 
 export interface LottieEmojiLibrary {

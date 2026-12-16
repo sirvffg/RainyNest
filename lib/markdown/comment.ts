@@ -145,6 +145,27 @@ function buildLottieNode(emoji: EmojiIndexEntry): HastElement {
   };
 }
 
+/** GIF / WebP 动图表情直接 img 渲染，无需前端脚本 */
+function buildImageNode(emoji: EmojiIndexEntry): HastElement {
+  return {
+    type: 'element',
+    tagName: 'img',
+    properties: {
+      className: ['rn-emoji-image'],
+      src: emoji.src,
+      alt: emoji.label || `:${emoji.name}:`,
+      title: `:${emoji.name}:`,
+      loading: 'lazy',
+      decoding: 'async',
+    },
+    children: [],
+  };
+}
+
+function buildEmojiNode(emoji: EmojiIndexEntry): HastElement {
+  return emoji.kind === 'image' ? buildImageNode(emoji) : buildLottieNode(emoji);
+}
+
 function splitLottieText(value: string): ElementContent[] {
   const re = /:([a-z0-9_+-]+):/g;
   const out: ElementContent[] = [];
@@ -154,7 +175,7 @@ function splitLottieText(value: string): ElementContent[] {
     if (!emoji) continue;
     const index = match.index ?? 0;
     if (index > last) out.push({ type: 'text', value: value.slice(last, index) });
-    out.push(buildLottieNode(emoji));
+    out.push(buildEmojiNode(emoji));
     last = index + match[0].length;
   }
   if (!out.length) return [{ type: 'text', value }];

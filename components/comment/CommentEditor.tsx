@@ -58,9 +58,11 @@ export interface CommentEditorProps {
 const BTN_CLS =
   'inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-150 hover:bg-bg hover:text-primary active:scale-90';
 
-/** 表情面板单元：默认只显示静态缩略图，鼠标悬停时才挂载并播放动画，离开立即销毁 */
+/** 表情面板单元：默认只显示静态缩略图，鼠标悬停时才播放动画（GIF 直接换图，Lottie 懒加载） */
 function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => void }) {
   const [hover, setHover] = useState(false);
+  const isImage = item.kind === 'image';
+  const preview = item.thumb ?? (isImage ? item.src : undefined);
   return (
     <button
       type="button"
@@ -72,7 +74,9 @@ function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => vo
       onClick={onPick}
       className="flex h-12 w-12 items-center justify-center rounded transition-transform hover:scale-110 active:scale-95"
     >
-      {hover ? (
+      {hover && isImage ? (
+        <img src={item.src} alt={item.label} className="h-10 w-10 object-contain" />
+      ) : hover ? (
         <span
           className="rn-lottie-emoji"
           data-lottie={item.name}
@@ -87,9 +91,9 @@ function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => vo
             )}
           </span>
         </span>
-      ) : item.thumb ? (
+      ) : preview ? (
         <img
-          src={item.thumb}
+          src={preview}
           alt={item.label}
           loading="lazy"
           decoding="async"
