@@ -213,6 +213,10 @@ export default function CommentsPage() {
   const ACTION_BTN =
     'inline-flex items-center gap-1 rounded border px-3 py-1.5 text-xs transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60';
 
+  // 卡片操作行：移动端按钮平分整行高度加大（避免「删除」被挤到第二行右侧留白），sm 起恢复紧凑尺寸
+  const CARD_ACTION_BTN =
+    'inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded border px-2 text-xs transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:h-auto sm:flex-none sm:px-3';
+
   return (
     <div className="space-y-5">
       {/* Tab 切换：窄屏下 Tab 区横向滚动，右侧实时状态与刷新固定不动 */}
@@ -437,7 +441,7 @@ export default function CommentsPage() {
                     <button
                       onClick={() => changeStatus(c, 'APPROVED')}
                       disabled={acting === c.id}
-                      className={`${ACTION_BTN} border-blue-200 text-blue-600 hover:bg-blue-50`}
+                      className={`${CARD_ACTION_BTN} border-blue-200 text-blue-600 hover:bg-blue-50`}
                     >
                       {acting === c.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                       通过
@@ -447,7 +451,7 @@ export default function CommentsPage() {
                     <button
                       onClick={() => changeStatus(c, 'REJECTED')}
                       disabled={acting === c.id}
-                      className={`${ACTION_BTN} border-amber-200 text-amber-600 hover:bg-amber-50`}
+                      className={`${CARD_ACTION_BTN} border-amber-200 text-amber-600 hover:bg-amber-50`}
                     >
                       <X className="h-3.5 w-3.5" />
                       拒绝
@@ -456,7 +460,7 @@ export default function CommentsPage() {
                   <button
                     onClick={() => patchComment(c, { pinned: !c.pinned })}
                     disabled={acting === c.id}
-                    className={`${ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
+                    className={`${CARD_ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
                   >
                     {c.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
                     {c.pinned ? '取消置顶' : '置顶'}
@@ -464,14 +468,14 @@ export default function CommentsPage() {
                   <button
                     onClick={() => patchComment(c, { hidden: !c.hidden })}
                     disabled={acting === c.id}
-                    className={`${ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
+                    className={`${CARD_ACTION_BTN} border-line text-fg-muted hover:border-primary hover:text-primary`}
                   >
                     {c.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                     {c.hidden ? '设为公开' : '设为私密'}
                   </button>
                   <button
                     onClick={() => setConfirmTarget(c)}
-                    className={`${ACTION_BTN} ml-auto border-red-200 text-red-500 hover:bg-red-50`}
+                    className={`${CARD_ACTION_BTN} border-red-200 text-red-500 hover:bg-red-50 sm:ml-auto`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     删除
@@ -483,7 +487,7 @@ export default function CommentsPage() {
                         .replace('{id}', c.id)
                         .replace('{postSlug}', (c as { post?: { slug?: string } }).post?.slug ?? '')
                         .replace('{userId}', (c as { userId?: string }).userId ?? '')}
-                      className={ACTION_BTN + ' border-line hover:border-primary hover:text-primary'}
+                      className={CARD_ACTION_BTN + ' border-line hover:border-primary hover:text-primary'}
                     >
                       {op.label}
                     </a>
