@@ -407,16 +407,58 @@ model Photo {
   gallery   Gallery  @relation(fields: [galleryId], references: [id], onDelete: Cascade)
 }
 
+model LinkGroup {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  order       Int      @default(0)
+  createdAt   DateTime @default(now())
+  links       Link[]
+}
+
 model Link {
   id          String     @id @default(cuid())
   name        String
   url         String
   logo        String?
   description String?
-  category    String?
+  groupId     String?
   order       Int        @default(0)
   status      String     @default("PUBLISHED")
   createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // 可达性检测（后台「异常链接」筛选与检测任务写回）
+  checkState      String    @default("UNKNOWN") // UNKNOWN | ACCESSIBLE | INACCESSIBLE
+  checkStatusCode Int?
+  checkFinalUrl   String?
+  checkError      String?
+  checkedAt       DateTime?
+
+  // 反链检测：对方页面上是否包含指向本站的链接
+  backlinkScanUrl    String?
+  backlinkState      String    @default("NOT_CONFIGURED") // NOT_CONFIGURED | FOUND | MISSING | FAILED
+  backlinkMatchedUrl String?
+  backlinkCheckedAt  DateTime?
+
+  group LinkGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+}
+
+model LinkApplication {
+  id          String   @id @default(cuid())
+  name        String
+  url         String
+  logo        String?
+  description String?
+  email       String?
+  feedUrls    String?
+  status      String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  source      String   @default("FORM") // FORM | ADMIN
+  ip          String?
+  userAgent   String?
+  reviewNote  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime @default(now())
 }
 
 model Menu {
@@ -489,6 +531,10 @@ model SiteSetting {
   commentModeration  Boolean @default(true)
   enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
+
+  // 友链申请：开关与待审核容量（容量到达后暂停接收新申请）
+  linkApplicationEnabled  Boolean @default(true)
+  linkApplicationCapacity Int     @default(100)
 
   // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
   usernameHistoryKeepDays Int @default(10)

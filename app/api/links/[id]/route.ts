@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
+import { normalizeHttpUrl } from '@/lib/link/url';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,9 +13,10 @@ const putSchema = z.object({
   url: z.string().min(1).optional(),
   logo: z.string().optional().nullable(),
   description: z.string().max(500).optional().nullable(),
-  category: z.string().max(50).optional().nullable(),
+  groupId: z.string().optional().nullable(),
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
+  backlinkScanUrl: z.string().optional().nullable(),
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
@@ -35,8 +37,60 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
+  const data = parsed.data;
 
-  const link = await db.link.update({ where: { id }, data: parsed.data });
+  const nextUrl = data.url !== undefined ? normalizeHttpUrl(data.url) : existing.url;
+  if (!nextUrl) return NextResponse.json({ error: '请输入合法的 http(s) 链接地址' }, { status: 400 });
+
+  const nextLogo =
+    data.logo === undefined ? existing.logo : data.logo ? normalizeHttpUrl(data.logo) : null;
+  if (data.logo && !nextLogo) {
+    return NextResponse.json({ error: 'Logo 地址格式不正确' }, { status: 400 });
+  }
+
+  const nextBacklink =
+    data.backlinkScanUrl === undefined
+      ? existing.backlinkScanUrl
+      : data.backlinkScanUrl
+        ? normalizeHttpUrl(data.backlinkScanUrl)
+        : null;
+
+  const groupId = data.groupId === undefined ? existing.groupId : data.groupId || null;
+  if (groupId) {
+    const group = await db.linkGroup.findUnique({ where: { id: groupId } });
+    if (!group) return NextResponse.json({ error: '分组不存在' }, { status: 400 });
+  }
+
+  // 地址或反链扫描页变化时清空检测结果，等待下一轮检测
+  const checkChanged =
+    nextUrl !== existing.url || nextBacklink !== existing.backlinkScanUrl;
+
+  const link = await db.link.update({
+    where: { id },
+    data: {
+      name: data.name?.trim() ?? existing.name,
+      url: nextUrl,
+      logo: nextLogo,
+      description: data.description === undefined ? existing.description : data.description?.trim() || null,
+      groupId,
+      order: data.order ?? existing.order,
+      status: data.status ?? existing.status,
+      backlinkScanUrl: nextBacklink,
+      ...(checkChanged
+        ? {
+            checkState: 'UNKNOWN',
+            checkStatusCode: null,
+            checkFinalUrl: null,
+            checkError: null,
+            checkedAt: null,
+            backlinkState: nextBacklink ? 'MISSING' : 'NOT_CONFIGURED',
+            backlinkMatchedUrl: null,
+            backlinkCheckedAt: null,
+          }
+        : {}),
+    },
+    include: { group: { select: { id: true, name: true } } },
+  });
   revalidatePath('/', 'layout');
   return NextResponse.json(link);
 }

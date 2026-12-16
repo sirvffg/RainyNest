@@ -247,6 +247,20 @@ export interface LinksTemplateProps {
     logo: string | null;
     description: string | null;
   }[];
+  /** 按分组组织的友链；主题可选用，未分组链接放在最后一个分组里 */
+  groups?: {
+    id: string | null;
+    name: string;
+    links: {
+      id: string;
+      name: string;
+      url: string;
+      logo: string | null;
+      description: string | null;
+    }[];
+  }[];
+  /** 是否开放访客申请，主题据此决定是否展示申请入口 */
+  applicationEnabled?: boolean;
   slots: {
     list: ReactNode;
   };

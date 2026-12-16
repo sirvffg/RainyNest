@@ -47,6 +47,14 @@ export async function register() {
       console.error('[Instrumentation] register publish task failed:', err);
     }
 
+    // 友链检测：注册到系统级调度器（每 30 分钟挑到期链接检测）
+    try {
+      const { startLinkScheduler } = await import('./lib/link/scheduler');
+      startLinkScheduler();
+    } catch (err) {
+      console.error('[Instrumentation] register link verify task failed:', err);
+    }
+
     // 用户名历史清理：按站点设置的保留天数删除超期旧用户名
     try {
       const { registerTask } = await import('./lib/scheduler');

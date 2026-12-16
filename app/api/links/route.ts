@@ -5,12 +5,34 @@ import { revalidatePath } from 'next/cache';
 import { requireSession, requirePermission } from '@/lib/api-auth';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { db } from '@/lib/prisma';
+import { normalizeHttpUrl } from '@/lib/link/url';
 
-// 列表（未登录只看已发布）
-export async function GET() {
+// 列表：未登录只返回已发布；支持分组（groupId=ungrouped 查未分组）、状态与关键词筛选
+export async function GET(req: NextRequest) {
   const session = await requireSession();
+  const sp = req.nextUrl.searchParams;
+  const groupId = sp.get('groupId');
+  const status = sp.get('status');
+  const keyword = sp.get('keyword')?.trim();
+
+  const where: Record<string, unknown> = {};
+  if (!session) where.status = 'PUBLISHED';
+  else if (status && status !== 'ALL') where.status = status;
+
+  if (groupId === 'ungrouped') where.groupId = null;
+  else if (groupId) where.groupId = groupId;
+
+  if (keyword) {
+    where.OR = [
+      { name: { contains: keyword } },
+      { url: { contains: keyword } },
+      { description: { contains: keyword } },
+    ];
+  }
+
   const list = await db.link.findMany({
-    where: session ? {} : { status: 'PUBLISHED' },
+    where,
+    include: { group: { select: { id: true, name: true } } },
     orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
   });
   return NextResponse.json({ list });
@@ -21,9 +43,10 @@ const createSchema = z.object({
   url: z.string().min(1, 'URL 不能为空'),
   logo: z.string().optional().nullable(),
   description: z.string().max(500).optional().nullable(),
-  category: z.string().max(50).optional().nullable(),
+  groupId: z.string().optional().nullable(),
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
+  backlinkScanUrl: z.string().optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
@@ -43,7 +66,41 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
-  const link = await db.link.create({ data: parsed.data });
+  const url = normalizeHttpUrl(parsed.data.url);
+  if (!url) return NextResponse.json({ error: '请输入合法的 http(s) 链接地址' }, { status: 400 });
+  const logo = parsed.data.logo ? normalizeHttpUrl(parsed.data.logo) : null;
+  if (parsed.data.logo && !logo) {
+    return NextResponse.json({ error: 'Logo 地址格式不正确' }, { status: 400 });
+  }
+  const backlinkScanUrl = parsed.data.backlinkScanUrl
+    ? normalizeHttpUrl(parsed.data.backlinkScanUrl)
+    : null;
+
+  const groupId = parsed.data.groupId || null;
+  if (groupId) {
+    const group = await db.linkGroup.findUnique({ where: { id: groupId } });
+    if (!group) return NextResponse.json({ error: '分组不存在' }, { status: 400 });
+  }
+
+  let order = parsed.data.order;
+  if (order === undefined) {
+    const max = await db.link.aggregate({ where: { groupId }, _max: { order: true } });
+    order = (max._max.order ?? -1) + 1;
+  }
+
+  const link = await db.link.create({
+    data: {
+      name: parsed.data.name.trim(),
+      url,
+      logo,
+      description: parsed.data.description?.trim() || null,
+      groupId,
+      order,
+      status: parsed.data.status ?? 'PUBLISHED',
+      backlinkScanUrl,
+    },
+    include: { group: { select: { id: true, name: true } } },
+  });
   revalidatePath('/', 'layout');
   return NextResponse.json(link, { status: 201 });
 }

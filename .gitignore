@@ -10,6 +10,9 @@ next-env.d.ts
 # vendor precompiled
 .vendor-compiled/
 
+# 本地工具链（便携 JRE、反编译器等）
+.tools/
+
 # databases
 db/*.db
 db/*.db-journal

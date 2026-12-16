@@ -85,6 +85,16 @@ export const mailScenes = {
       html: `<p><strong>${replierName}</strong> 回复了你在 <em>${postTitle}</em> 下的评论：</p><blockquote>${content}</blockquote>`,
     }),
 
+  // 新友链申请：通知站长去后台审核
+  newLinkApplication: async (name: string, url: string) => {
+    const site = await getSiteSetting();
+    if (!site?.email) return null;
+    return sendMail(site.email, {
+      subject: `新的友链申请 - ${name}`,
+      html: `<p><strong>${name}</strong> 申请添加友链：</p><p><a href="${url}">${url}</a></p><p><a href="${site.url}/console/links?tab=applications">去审核</a></p>`,
+    });
+  },
+
   emailVerification: (to: string, code: string, siteName: string) =>
     sendMail(to, {
       subject: `【${siteName}】邮箱验证码`,

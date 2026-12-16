@@ -25,6 +25,8 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   commentModeration: true,
   enableRss: true,
   enableSitemap: true,
+  linkApplicationEnabled: true,
+  linkApplicationCapacity: 100,
   usernameHistoryKeepDays: 10,
   codeLanguageBadge: true,
   enableWikiLink: false,
