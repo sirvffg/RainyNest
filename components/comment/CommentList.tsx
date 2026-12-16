@@ -51,12 +51,12 @@ function Avatar({ src, name }: { src?: string | null; name: string }) {
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="h-9 w-9 shrink-0 rounded-full border border-line/60 object-cover transition-transform duration-200 hover:scale-105"
+        className="h-10 w-10 shrink-0 rounded-full border border-line/60 object-cover transition-transform duration-200 hover:scale-105 md:h-9 md:w-9"
       />
     );
   }
   return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-sm font-semibold text-fg-muted transition-colors duration-200 hover:text-primary">
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-sm font-semibold text-fg-muted transition-colors duration-200 hover:text-primary md:h-9 md:w-9">
       {(name || '?').charAt(0)}
     </span>
   );
@@ -112,9 +112,13 @@ function ManageMenu({
     }
     const rect = btnRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = 148;
+    const width = window.innerWidth < 768 ? Math.min(180, window.innerWidth - 16) : 148;
     const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8);
-    setPos({ top: rect.bottom + 6, left });
+    // 菜单高度随可见项数量变化，底部放不下时改为向上展开
+    const estHeight = 44 + 10 * 8;
+    const below = rect.bottom + 6;
+    const top = below + estHeight > window.innerHeight ? Math.max(8, rect.top - estHeight - 6) : below;
+    setPos({ top, left });
     setOpen(true);
   }
 
@@ -153,7 +157,7 @@ function ManageMenu({
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className={`flex h-7 items-center gap-1 rounded px-1.5 text-xs transition-colors hover:bg-bg-secondary hover:text-primary ${open ? 'bg-bg-secondary text-primary' : 'text-fg-muted'}`}
+        className={`flex h-8 items-center gap-1 rounded px-2 text-xs transition-colors hover:bg-bg-secondary hover:text-primary active:scale-95 md:h-7 md:px-1.5 ${open ? 'bg-bg-secondary text-primary' : 'text-fg-muted'}`}
       >
         <Settings2 className="h-3.5 w-3.5" />
         管理
@@ -163,36 +167,36 @@ function ManageMenu({
         <div
           ref={menuRef}
           style={{ top: pos.top, left: pos.left }}
-          className="anim-fade-in-down fixed z-[120] min-w-[8.5rem] rounded-lg border border-line bg-bg p-1 shadow-xl"
+          className="anim-fade-in-down fixed z-[120] w-max min-w-[10rem] rounded-lg border border-line bg-bg p-1 shadow-xl"
         >
           {comment.canEdit && (
-            <button type="button" onClick={run(onEdit)} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-bg-secondary">
+            <button type="button" onClick={run(onEdit)} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs transition-colors hover:bg-bg-secondary md:px-2.5 md:py-1.5">
               <Pencil className="h-3.5 w-3.5" /> 编辑
             </button>
           )}
           {canManage && !comment.pinned && isRoot && (
-            <button type="button" onClick={run(() => void onChange({ pinned: true }))} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-bg-secondary">
+            <button type="button" onClick={run(() => void onChange({ pinned: true }))} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs transition-colors hover:bg-bg-secondary md:px-2.5 md:py-1.5">
               <Pin className="h-3.5 w-3.5" /> 置顶
             </button>
           )}
           {canManage && comment.pinned && (
-            <button type="button" onClick={run(() => void onChange({ pinned: false }))} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-bg-secondary">
+            <button type="button" onClick={run(() => void onChange({ pinned: false }))} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs transition-colors hover:bg-bg-secondary md:px-2.5 md:py-1.5">
               <PinOff className="h-3.5 w-3.5" /> 取消置顶
             </button>
           )}
           {canManage && comment.status !== 'APPROVED' && (
-            <button type="button" onClick={run(() => void onChange({ status: 'APPROVED' }))} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-blue-600 transition-colors hover:bg-blue-50">
+            <button type="button" onClick={run(() => void onChange({ status: 'APPROVED' }))} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs text-blue-600 transition-colors hover:bg-blue-50 md:px-2.5 md:py-1.5">
               <Check className="h-3.5 w-3.5" /> 通过审核
             </button>
           )}
           {canManage && (
-            <button type="button" onClick={run(() => void onChange({ hidden: !comment.hidden }))} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-bg-secondary">
+            <button type="button" onClick={run(() => void onChange({ hidden: !comment.hidden }))} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs transition-colors hover:bg-bg-secondary md:px-2.5 md:py-1.5">
               {comment.hidden ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
               {comment.hidden ? '设为公开' : '设为私密'}
             </button>
           )}
           {comment.canDelete && (
-            <button type="button" onClick={run(onDelete)} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-red-500 transition-colors hover:bg-red-50">
+            <button type="button" onClick={run(onDelete)} className="flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-xs text-red-500 transition-colors hover:bg-red-50 md:px-2.5 md:py-1.5">
               <Trash2 className="h-3.5 w-3.5" /> 删除
             </button>
           )}
@@ -368,7 +372,8 @@ function CommentItem({
 
             {comment.ua && (
               <span className="text-[11px] text-fg-muted/80">
-                {ua.device} · {ua.os} · {ua.browser}
+                <span className="hidden sm:inline">{ua.device} · </span>
+                {ua.os} · {ua.browser}
               </span>
             )}
             {comment.ipLocation && (
@@ -442,13 +447,13 @@ function CommentItem({
             />
           )}
 
-          <div className="mt-2 flex flex-wrap items-center gap-1">
+          <div className="mt-2 flex flex-wrap items-center gap-1 md:gap-0.5">
             <button
               type="button"
               onClick={() => void handleUpvote()}
               aria-pressed={hasUpvoted}
               title={hasUpvoted ? '取消点赞' : '点赞'}
-              className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+              className={`inline-flex h-9 items-center gap-1 rounded px-2 text-xs transition-all duration-200 active:scale-95 md:h-7 md:px-1.5 ${
                 hasUpvoted ? 'text-red-500' : 'text-fg-muted hover:bg-bg-secondary hover:text-red-500'
               }`}
             >
@@ -459,7 +464,7 @@ function CommentItem({
             <button
               type="button"
               onClick={() => setReplyingTo(replyingTo === comment.id ? null : comment.id)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary active:scale-95"
+              className="inline-flex h-9 items-center gap-1 rounded px-2 text-xs text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary active:scale-95 md:h-7 md:px-1.5"
             >
               <CornerDownRight className="h-3.5 w-3.5" />
               回复
@@ -606,7 +611,7 @@ export default function CommentList({
             />
 
             {replies.length > 0 && (
-              <div className="mt-4 ml-8 space-y-4 border-l-2 border-line pl-4 md:ml-11">
+              <div className="mt-4 ml-6 space-y-4 border-l-2 border-line pl-3 md:ml-11 md:pl-4">
                 {replies.map((reply) => (
                   <div key={reply.id}>
                     <CommentItem
@@ -641,12 +646,12 @@ export default function CommentList({
             )}
 
             {(replies.length === 0 ? comment.replyCount > 0 : hasMore) && (
-              <div className="ml-8 mt-2 md:ml-11">
+              <div className="ml-6 mt-2 md:ml-11">
                 <button
                   type="button"
                   onClick={() => void loadMoreReplies(comment.id)}
                   disabled={loadingReplies === comment.id}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-primary transition-all hover:bg-primary/5 active:scale-95 disabled:opacity-60"
+                  className="inline-flex h-9 items-center gap-1 rounded px-2 text-xs text-primary transition-all hover:bg-primary/5 active:scale-95 disabled:opacity-60 md:h-7 md:px-2"
                 >
                   {loadingReplies === comment.id ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -727,7 +732,7 @@ function ReplyFormBox({
   }, []);
 
   return (
-    <div ref={ref} className="ml-8 mt-3 md:ml-11">
+    <div ref={ref} className="ml-6 mt-3 md:ml-11">
       <CommentForm
         postId={postId}
         pageId={pageId}

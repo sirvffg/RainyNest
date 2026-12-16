@@ -215,36 +215,38 @@ export default function CommentsPage() {
 
   return (
     <div className="space-y-5">
-      {/* Tab 切换 */}
-      <div className="anim-fade-in-down flex gap-1 border-b border-line">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => {
-              setStatus(t.key);
-              setPage(1);
-            }}
-            className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm transition-all duration-200 active:scale-95 ${
-              status === t.key
-                ? 'border-primary font-medium text-primary'
-                : 'border-transparent text-fg-muted hover:text-fg'
-            }`}
-          >
-            <t.icon className="h-4 w-4" />
-            {t.label}
-            {typeof counts[t.key] === 'number' && (
-              <span
-                className={`rounded-full px-1.5 text-[11px] transition-colors duration-200 ${
-                  status === t.key ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
-                }`}
-              >
-                {counts[t.key]}
-              </span>
-            )}
-          </button>
-        ))}
+      {/* Tab 切换：窄屏下 Tab 区横向滚动，右侧实时状态与刷新固定不动 */}
+      <div className="anim-fade-in-down flex items-center gap-1 border-b border-line">
+        <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto md:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => {
+                setStatus(t.key);
+                setPage(1);
+              }}
+              className={`-mb-px inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition-all duration-200 active:scale-95 sm:px-4 ${
+                status === t.key
+                  ? 'border-primary font-medium text-primary'
+                  : 'border-transparent text-fg-muted hover:text-fg'
+              }`}
+            >
+              <t.icon className="h-4 w-4" />
+              {t.label}
+              {typeof counts[t.key] === 'number' && (
+                <span
+                  className={`rounded-full px-1.5 text-[11px] transition-colors duration-200 ${
+                    status === t.key ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
+                  }`}
+                >
+                  {counts[t.key]}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
         <span
-          className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-fg-muted"
+          className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] text-fg-muted"
           title={live ? '已连接实时推送 新评论会自动出现' : '实时推送未连接 可能正在重连'}
         >
           <span
@@ -252,12 +254,12 @@ export default function CommentsPage() {
               live ? 'animate-pulse bg-emerald-500' : 'bg-slate-300'
             }`}
           />
-          {live ? '实时' : '未连接'}
+          <span className="hidden sm:inline">{live ? '实时' : '未连接'}</span>
         </span>
         <button
           onClick={() => load()}
           title="刷新"
-          className="inline-flex h-9 w-9 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
         >
           <RefreshCw className="h-4 w-4" />
         </button>
@@ -342,7 +344,7 @@ export default function CommentsPage() {
                   selected.includes(c.id) ? 'border-primary/60 ring-1 ring-primary/20' : 'border-line'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <input
                     type="checkbox"
                     checked={selected.includes(c.id)}
@@ -353,7 +355,7 @@ export default function CommentsPage() {
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-medium text-blue-600">
                     {(c.user?.displayName ?? c.guestName ?? '匿').slice(0, 1)}
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                       {c.user?.displayName ?? c.guestName ?? '匿名访客'}
                       {c.hidden && (
@@ -419,7 +421,7 @@ export default function CommentsPage() {
                       </div>
                     )}
                   </div>
-                  <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2">
                     <span className="hidden text-xs text-fg-muted sm:block">{timeAgo(c.createdAt)}</span>
                     <StatusBadge status={c.status} />
                   </div>
@@ -492,7 +494,7 @@ export default function CommentsPage() {
           </div>
 
           {/* 分页 */}
-          <div className="anim-fade-in flex items-center justify-between text-sm text-fg-muted">
+          <div className="anim-fade-in flex flex-col gap-3 text-sm text-fg-muted sm:flex-row sm:items-center sm:justify-between">
             <span>
               共 {total.toLocaleString('zh-CN')} 条 · 第 {page} / {maxPage} 页
             </span>
@@ -500,14 +502,14 @@ export default function CommentsPage() {
               <button
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page <= 1}
-                className="rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-10 flex-1 items-center justify-center rounded border border-line px-3.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:flex-none"
               >
                 上一页
               </button>
               <button
                 onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
                 disabled={page >= maxPage || list.length < PAGE_SIZE}
-                className="rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-10 flex-1 items-center justify-center rounded border border-line px-3.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:flex-none"
               >
                 下一页
               </button>

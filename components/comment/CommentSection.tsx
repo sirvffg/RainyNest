@@ -219,7 +219,7 @@ export default function CommentSection({
 
       {/* 分页 */}
       {data.totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-line pt-4 text-sm text-fg-muted anim-fade-in">
+        <div className="flex flex-col gap-3 border-t border-line pt-4 text-sm text-fg-muted anim-fade-in sm:flex-row sm:items-center sm:justify-between">
           <span>
             共 {data.total.toLocaleString('zh-CN')} 条 · 第 {data.page} / {data.totalPages} 页
           </span>
@@ -228,7 +228,7 @@ export default function CommentSection({
               type="button"
               onClick={() => void load(page - 1)}
               disabled={page <= 1 || loading}
-              className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded border border-line px-3.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:flex-none"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               上一页
@@ -237,7 +237,7 @@ export default function CommentSection({
               type="button"
               onClick={() => void load(page + 1)}
               disabled={page >= data.totalPages || loading}
-              className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded border border-line px-3.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:flex-none"
             >
               下一页
               <ChevronRight className="h-3.5 w-3.5" />

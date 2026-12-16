@@ -56,7 +56,10 @@ export interface CommentEditorProps {
 }
 
 const BTN_CLS =
-  'inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-150 hover:bg-bg hover:text-primary active:scale-90';
+  'inline-flex h-8 w-8 items-center justify-center rounded text-fg-muted transition-all duration-150 hover:bg-bg hover:text-primary active:scale-90 md:h-7 md:w-7';
+// 浮层定位：移动端固定为底部弹层（绝对定位 w-80 会溢出窄屏），md 起恢复锚定面板
+const POPOVER_CLS =
+  'anim-fade-in-up fixed inset-x-2 bottom-2 z-[130] rounded-lg border border-line bg-bg p-2 shadow-xl md:absolute md:inset-auto md:left-0 md:top-full md:mt-1 md:shadow-lg';
 
 /** 表情面板单元：默认只显示静态缩略图，鼠标悬停时才播放动画（GIF 直接换图，Lottie 懒加载） */
 function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => void }) {
@@ -305,7 +308,7 @@ export default function CommentEditor({
             <Link2 className="h-4 w-4" />
           </button>
           {linkOpen && (
-            <div className="anim-fade-in-up absolute left-0 top-full z-30 mt-1 flex w-64 items-center gap-1 rounded-lg border border-line bg-bg p-2 shadow-lg">
+            <div className={`${POPOVER_CLS} flex items-center gap-1 md:w-64`}>
               <input
                 value={linkUrl}
                 onChange={(e) => setLinkUrl(e.target.value)}
@@ -350,15 +353,15 @@ export default function CommentEditor({
               <Smile className="h-4 w-4" />
             </button>
             {emojiOpen && (
-              <div className="anim-fade-in-up absolute left-0 top-full z-30 mt-1 w-80 rounded-lg border border-line bg-bg p-2 shadow-lg">
-                <div className="mb-2 flex flex-wrap gap-1">
+              <div className={`${POPOVER_CLS} md:w-80`}>
+                <div className="mb-2 flex gap-1 overflow-x-auto md:flex-wrap md:overflow-visible">
                   {[{ id: 'static', label: '静态' }, ...libraries.map((lib) => ({ id: lib.id, label: lib.label }))].map(
                     (tab) => (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setEmojiTab(tab.id)}
-                        className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                        className={`shrink-0 rounded px-2.5 py-1 text-xs transition-colors md:px-2 md:py-0.5 ${
                           emojiTab === tab.id ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
                         }`}
                       >
@@ -368,7 +371,7 @@ export default function CommentEditor({
                   )}
                 </div>
                 {emojiTab === 'static' ? (
-                  <div className="grid max-h-40 min-h-0 grid-cols-8 justify-items-center gap-1 overflow-x-hidden overflow-y-auto">
+                  <div className="grid max-h-44 min-h-0 grid-cols-8 justify-items-center gap-1 overflow-x-hidden overflow-y-auto md:max-h-40">
                     {COMMENT_EMOJIS.map((emoji) => (
                       <button
                         key={emoji}
@@ -377,14 +380,14 @@ export default function CommentEditor({
                           editor?.chain().focus().insertContent(emoji).run();
                           setEmojiOpen(false);
                         }}
-                        className="flex h-7 w-7 items-center justify-center rounded text-lg leading-none transition-transform hover:scale-125"
+                        className="flex h-9 w-9 items-center justify-center rounded text-lg leading-none transition-transform hover:scale-125 active:scale-90 md:h-7 md:w-7"
                       >
                         {emoji}
                       </button>
                     ))}
                   </div>
                 ) : (
-                  <LottieEmojiScope className="grid max-h-[13rem] grid-cols-5 justify-items-center gap-1 overflow-x-hidden overflow-y-auto">
+                  <LottieEmojiScope className="grid max-h-56 grid-cols-5 justify-items-center gap-1 overflow-x-hidden overflow-y-auto md:max-h-[13rem]">
                     {(activeLottieLibrary?.emojis ?? []).map((item) => (
                       <LottieEmojiTile
                         key={item.name}

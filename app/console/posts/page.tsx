@@ -269,8 +269,8 @@ export default function PostsPage() {
 
   return (
     <div className="flex min-h-[calc(100dvh-10.5rem)] flex-col gap-3 md:h-[calc(100dvh-10.5rem)]">
-      {/* 筛选栏 */}
-      <div className="anim-fade-in-up relative z-20 flex flex-col gap-3 sm:flex-row sm:items-center" style={{ animationDelay: '0.05s' }}>
+      {/* 筛选栏（Select 面板渲染到 body 无需抬高层级，z-20 会盖住 sticky z-20 的页头） */}
+      <div className="anim-fade-in-up flex flex-col gap-3 sm:flex-row sm:items-center" style={{ animationDelay: '0.05s' }}>
         <div className="relative flex-1 sm:max-w-xs">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
           <input

@@ -20,7 +20,7 @@ import { escapeHtml } from '@/lib/comment/text';
 import CommentEditor from './CommentEditor';
 
 const FIELD_CLS =
-  'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 placeholder:text-fg-muted/60 focus:border-primary focus:ring-2 focus:ring-primary/20';
+  'w-full rounded border border-line bg-bg px-3 py-2.5 text-sm outline-none transition-all duration-200 placeholder:text-fg-muted/60 focus:border-primary focus:ring-2 focus:ring-primary/20 md:py-2';
 
 function initExtra(fields: CommentFieldDef[]): Record<string, string> {
   const init: Record<string, string> = {};
@@ -515,31 +515,31 @@ export default function CommentForm({
       {/* 选项与提交 */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         {config.enablePrivate && (
-          <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-fg-muted transition-colors hover:text-fg">
+          <label className="inline-flex min-h-11 cursor-pointer select-none items-center gap-1.5 text-xs text-fg-muted transition-colors hover:text-fg md:min-h-0">
             <input
               type="checkbox"
               checked={hidden}
               onChange={(e) => setHidden(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--primary)]"
+              className="h-4 w-4 accent-[var(--primary)] md:h-3.5 md:w-3.5"
             />
             <Lock className="h-3.5 w-3.5" />
             私密评论
           </label>
         )}
         {config.allowNotificationToggle && (
-          <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-fg-muted transition-colors hover:text-fg">
+          <label className="inline-flex min-h-11 cursor-pointer select-none items-center gap-1.5 text-xs text-fg-muted transition-colors hover:text-fg md:min-h-0">
             <input
               type="checkbox"
               checked={allowNotification}
               onChange={(e) => setAllowNotification(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--primary)]"
+              className="h-4 w-4 accent-[var(--primary)] md:h-3.5 md:w-3.5"
             />
             <Bell className="h-3.5 w-3.5" />
             接收回复通知
           </label>
         )}
 
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
           <p className={`text-xs ${contentText.length > 5000 ? 'text-red-500' : 'text-fg-muted'}`}>
             {contentText.length} / 5000
           </p>
@@ -547,7 +547,7 @@ export default function CommentForm({
             <button
               type="button"
               onClick={onCancel}
-              className="rounded border border-line px-3 py-2 text-sm text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+              className="rounded border border-line px-3 py-2.5 text-sm text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 md:py-2"
             >
               取消
             </button>
@@ -555,7 +555,7 @@ export default function CommentForm({
           <button
             type="submit"
             disabled={loading || !hasContent || contentText.length > 5000}
-            className="inline-flex shrink-0 items-center gap-2 rounded bg-primary px-4 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover hover:shadow-md active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none"
+            className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded bg-primary px-5 py-2.5 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover hover:shadow-md active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none md:min-h-0 md:px-4 md:py-2"
           >
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             {loading ? '提交中' : '发表评论'}
