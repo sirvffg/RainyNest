@@ -16,6 +16,10 @@ const MAX_ARCHIVE_BYTES = 60 * 1024 * 1024;
 /** 单次最多导入的表情数量 */
 const MAX_ITEMS = 300;
 
+// 同一个库同时只允许一个导入任务：双击 / 重复选择压缩包时第二次直接拒绝，
+// 否则两个请求会互相删除对方刚写入的文件
+const importLocks = new Set<string>();
+
 function baseName(source: string): string {
   return (source.replace(/\\/g, '/').split('/').pop() || source).replace(/\.[^.]+$/, '');
 }
@@ -49,13 +53,7 @@ function resolveLabel(entry: ImportEntry): string {
   return label.slice(0, 30) || '未命名表情';
 }
 
-export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: string }> }) {
-  const deny = await requirePermission('emoji:manage');
-  if (deny) return deny;
-
-  const { slug } = await ctx.params;
-  if (!isValidLibrarySlug(slug)) return NextResponse.json({ error: '非法的库标识' }, { status: 400 });
-
+async function importIntoLibrary(slug: string, req: NextRequest): Promise<Response> {
   const library = await db.emojiLibrary.findUnique({ where: { slug }, select: { id: true, source: true } });
   if (!library) return NextResponse.json({ error: '表情库不存在' }, { status: 404 });
   if (library.source === 'builtin') {
@@ -161,4 +159,22 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: stri
 
   invalidateEmojiCache();
   return NextResponse.json({ imported: rows.length, skipped }, { status: 201 });
+}
+
+export async function POST(req: NextRequest, ctx: { params: Promise<{ slug: string }> }) {
+  const deny = await requirePermission('emoji:manage');
+  if (deny) return deny;
+
+  const { slug } = await ctx.params;
+  if (!isValidLibrarySlug(slug)) return NextResponse.json({ error: '非法的库标识' }, { status: 400 });
+
+  if (importLocks.has(slug)) {
+    return NextResponse.json({ error: '该表情库正在导入中 请稍候' }, { status: 409 });
+  }
+  importLocks.add(slug);
+  try {
+    return await importIntoLibrary(slug, req);
+  } finally {
+    importLocks.delete(slug);
+  }
 }

@@ -33,6 +33,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Smile,
   Sparkles,
   Tags,
   Users,
@@ -70,6 +71,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/console/posts', title: '文章', icon: FileText },
       { href: '/console/comments', title: '评论', icon: MessageSquare },
+      { href: '/console/emojis', title: '表情库', icon: Smile },
       { href: '/console/pages', title: '页面', icon: FileStack },
       { href: '/console/moments', title: '说说', icon: Sparkles },
       { href: '/console/attachments', title: '附件', icon: Paperclip },

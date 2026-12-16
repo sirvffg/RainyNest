@@ -59,8 +59,8 @@ function Toggle({ on, onClick, title }: { on: boolean; onClick: () => void; titl
       className={`relative h-5 w-9 shrink-0 rounded-full transition-colors duration-300 ${on ? 'bg-primary' : 'bg-line'}`}
     >
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-300 ease-smooth ${
-          on ? 'translate-x-[18px]' : 'translate-x-0.5'
+        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-300 ease-smooth ${
+          on ? 'translate-x-4' : 'translate-x-0'
         }`}
       />
     </button>
@@ -97,6 +97,9 @@ export default function EmojiLibraryPage() {
   const thumbRef = useRef<HTMLInputElement>(null);
   const importZipRef = useRef<HTMLInputElement>(null);
   const importFilesRef = useRef<HTMLInputElement>(null);
+
+  // 防止同一个库被重复触发导入（双击 / 重复选择文件）
+  const importingRef = useRef<Set<string>>(new Set());
 
   const [deleteLibrary, setDeleteLibrary] = useState<AdminLibrary | null>(null);
   const [deleteItem, setDeleteItem] = useState<{ slug: string; item: AdminItem } | null>(null);
@@ -260,27 +263,37 @@ export default function EmojiLibraryPage() {
   }
 
   async function handleZip(slug: string, file: File | undefined) {
-    if (!file) return;
-    await run(`import:${slug}`, async () => {
-      const form = new FormData();
-      form.append('archive', file);
-      const data = await sendForm(`/api/console/emojis/${slug}/import`, form);
-      setNotice(formatImportMessage(data));
-      await load();
-    });
-    if (importZipRef.current) importZipRef.current.value = '';
+    if (!file || importingRef.current.has(slug)) return;
+    importingRef.current.add(slug);
+    try {
+      await run(`import:${slug}`, async () => {
+        const form = new FormData();
+        form.append('archive', file);
+        const data = await sendForm(`/api/console/emojis/${slug}/import`, form);
+        setNotice(formatImportMessage(data));
+        await load();
+      });
+    } finally {
+      importingRef.current.delete(slug);
+      if (importZipRef.current) importZipRef.current.value = '';
+    }
   }
 
   async function handleFiles(slug: string, files: FileList | null) {
-    if (!files?.length) return;
-    await run(`import:${slug}`, async () => {
-      const form = new FormData();
-      for (const file of Array.from(files)) form.append('files', file);
-      const data = await sendForm(`/api/console/emojis/${slug}/import`, form);
-      setNotice(formatImportMessage(data));
-      await load();
-    });
-    if (importFilesRef.current) importFilesRef.current.value = '';
+    if (!files?.length || importingRef.current.has(slug)) return;
+    importingRef.current.add(slug);
+    try {
+      await run(`import:${slug}`, async () => {
+        const form = new FormData();
+        for (const file of Array.from(files)) form.append('files', file);
+        const data = await sendForm(`/api/console/emojis/${slug}/import`, form);
+        setNotice(formatImportMessage(data));
+        await load();
+      });
+    } finally {
+      importingRef.current.delete(slug);
+      if (importFilesRef.current) importFilesRef.current.value = '';
+    }
   }
 
   return (
@@ -396,15 +409,13 @@ export default function EmojiLibraryPage() {
                       title={lib.enabled ? '已启用 点击关闭' : '已关闭 点击启用'}
                       onClick={() => patchLibrary(lib, { enabled: !lib.enabled })}
                     />
-                    {lib.source === 'custom' && (
-                      <button
-                        onClick={() => setDeleteLibrary(lib)}
-                        title="删除表情库"
-                        className={`${BTN} border-red-200 text-red-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <button
+                      onClick={() => setDeleteLibrary(lib)}
+                      title="删除表情库"
+                      className={`${BTN} border-red-200 text-red-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
 
@@ -461,7 +472,7 @@ export default function EmojiLibraryPage() {
 
                     {lib.source === 'builtin' ? (
                       <p className="text-[11px] text-fg-muted">
-                        内置库内容随程序发布 不可增删 但可以关闭整个库或调整顺序
+                        内置库内容随程序发布 单张表情不可增删 但可以关闭或删除整个库 也可以调整顺序
                       </p>
                     ) : (
                       <>
@@ -569,7 +580,9 @@ export default function EmojiLibraryPage() {
         title="删除表情库"
         message={
           deleteLibrary
-            ? `确定删除「${deleteLibrary.name}」吗 库内 ${deleteLibrary.emojis.length} 个表情与落盘文件会一并删除`
+            ? deleteLibrary.source === 'builtin'
+              ? `确定删除内置库「${deleteLibrary.name}」吗 删除后评论表情面板不再提供该库 内置素材文件仍保留在程序中`
+              : `确定删除「${deleteLibrary.name}」吗 库内 ${deleteLibrary.emojis.length} 个表情与落盘文件会一并删除`
             : ''
         }
         confirmText="删除"

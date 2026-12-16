@@ -50,10 +50,12 @@ export function builtinEmojiSrc(name: string): string {
   return `/lottie-emoji/${name}.json`;
 }
 
-/** 首次访问时补齐内置库记录，之后只读 */
+/** 首次访问时补齐内置库记录，之后只读
+ *  查询不限定 source：已被删除的内置库会留下 builtin-removed 占位记录，这里不能把它当成缺失重建
+ */
 async function ensureBuiltinLibraries(): Promise<void> {
   const existing = await db.emojiLibrary.findMany({
-    where: { source: 'builtin' },
+    where: { slug: { in: LOTTIE_LIBRARIES.map((lib) => lib.id) } },
     select: { slug: true },
   });
   const exists = new Set(existing.map((row) => row.slug));
@@ -118,9 +120,9 @@ async function load(): Promise<CacheValue> {
     });
   }
 
-  // 自建库：全部来自数据库
+  // 自建库：全部来自数据库（builtin-removed 占位记录跳过）
   for (const row of rows) {
-    if (row.source === 'builtin') continue;
+    if (row.source !== 'custom') continue;
     const emojis: EmojiItemView[] = row.emojis.map((item) => {
       index[item.name] = { name: item.name, char: item.char, src: item.file };
       return {
@@ -145,8 +147,8 @@ async function load(): Promise<CacheValue> {
     });
   }
 
-  // 兜底：数据库不可用时仍然能渲染内置表情
-  if (libraries.length === 0) {
+  // 兜底：表里完全没有记录（异常空库）时才用静态清单，避免已删除的内置库被重新放出
+  if (libraries.length === 0 && rows.length === 0) {
     for (const [i, lib] of LOTTIE_LIBRARIES.entries()) {
       libraries.push({
         slug: lib.id,

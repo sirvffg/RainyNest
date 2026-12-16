@@ -52,7 +52,8 @@ function baseKey(filename: string): string {
 function parseManifest(text: string): Map<string, ManifestMeta> {
   const map = new Map<string, ManifestMeta>();
   try {
-    const data = JSON.parse(text) as { items?: unknown };
+    // Windows 下另存的 JSON 常带 BOM，先去干净再解析
+    const data = JSON.parse(text.replace(/^\uFEFF/, '')) as { items?: unknown };
     const items = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
     for (const raw of items) {
       if (!raw || typeof raw !== 'object') continue;

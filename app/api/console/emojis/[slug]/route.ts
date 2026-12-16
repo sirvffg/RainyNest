@@ -43,8 +43,15 @@ export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ slug: s
 
   const library = await db.emojiLibrary.findUnique({ where: { slug }, select: { source: true } });
   if (!library) return NextResponse.json({ error: '表情库不存在' }, { status: 404 });
+
   if (library.source === 'builtin') {
-    return NextResponse.json({ error: '内置表情库不能删除 可以关闭它' }, { status: 403 });
+    // 内置库内容随程序发布：删除只写占位标记，既不在后台/前台出现，也不会被自动重建
+    await db.emojiLibrary.update({
+      where: { slug },
+      data: { source: 'builtin-removed', enabled: false },
+    });
+    invalidateEmojiCache();
+    return NextResponse.json({ ok: true });
   }
 
   await db.emojiLibrary.delete({ where: { slug } });

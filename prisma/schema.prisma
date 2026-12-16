@@ -301,7 +301,8 @@ model EmojiLibrary {
   name      String
   license   String?
   homepage  String?
-  // builtin=代码内置（内容不可增删，可开关与排序）| custom=后台上传
+  // builtin=代码内置（内容不可增删，可开关与排序）
+  // custom=后台上传；builtin-removed=内置库已被删除的占位记录（阻止再次自动生成）
   source    String   @default("custom")
   enabled   Boolean  @default(true)
   sortOrder Int      @default(0)
