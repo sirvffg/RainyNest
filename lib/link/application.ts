@@ -18,7 +18,7 @@ export interface ApplicationInput {
   description?: string | null;
   email?: string | null;
   feedUrls?: string[] | null;
-  source?: 'FORM' | 'ADMIN';
+  source?: 'FORM' | 'ADMIN' | 'COMMENT';
   ip?: string | null;
   userAgent?: string | null;
 }
@@ -40,16 +40,18 @@ function shorten(value: string | null | undefined, max: number): string | null {
 export async function createLinkApplication(input: ApplicationInput): Promise<CreateApplicationResult> {
   const site = await getSiteSetting();
   if (!site.linkApplicationEnabled) return { status: 'DISABLED' };
+  // 访客自助提交受独立开关控制；管理员补录不受限
+  if (input.source !== 'ADMIN' && !site.linkSelfSubmissionEnabled) return { status: 'DISABLED' };
 
   const url = normalizeHttpUrl(input.url);
-  if (!url) return { status: 'INVALID', message: '请输入合法的 http(s) 链接地址' };
+  if (!url) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
   const name = shorten(input.name, 100);
   if (!name) return { status: 'INVALID', message: '请填写站点名称' };
   const logo = normalizeHttpUrl(input.logo) ?? null;
   if (input.logo && !logo) return { status: 'INVALID', message: 'Logo 地址格式不正确' };
 
   const key = canonicalUrlKey(url);
-  if (!key) return { status: 'INVALID', message: '请输入合法的 http(s) 链接地址' };
+  if (!key) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
 
   const [links, pending] = await Promise.all([
     db.link.findMany({ select: { url: true } }),
@@ -80,7 +82,7 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
   });
 
   // 通知失败不影响申请落库
-  if (site.email) {
+  if (site.linkApplicationNotify && site.email) {
     mailScenes
       .newLinkApplication(name, url)
       .catch((err) => console.error('[Link] 申请通知发送失败:', err));

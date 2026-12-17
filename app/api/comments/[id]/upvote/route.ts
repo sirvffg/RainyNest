@@ -19,7 +19,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const existing = await db.comment.findUnique({
     where: { id },
-    select: { id: true, status: true, postId: true, pageId: true },
+    select: { id: true, status: true, postId: true, pageId: true, targetKey: true },
   });
   if (!existing || existing.status !== 'APPROVED') {
     return NextResponse.json({ error: '评论不存在' }, { status: 404 });
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const updated = await db.comment.findUnique({ where: { id }, select: { upvotes: true } });
   const upvotes = updated?.upvotes ?? 0;
   publishCommentEvent(
-    { postId: existing.postId, pageId: existing.pageId },
+    { postId: existing.postId, pageId: existing.pageId, targetKey: existing.targetKey },
     { type: 'upvote', commentId: id, upvotes }
   );
   return NextResponse.json({ upvotes });

@@ -90,7 +90,7 @@ export default function LinkApplyForm({ enabled }: Props) {
         <input
           value={form.url}
           onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
-          placeholder="站点地址 https:// *"
+          placeholder="站点地址 如 example.com *"
           className={inputClass}
         />
         <input

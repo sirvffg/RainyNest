@@ -9,6 +9,7 @@ import { mailScenes } from '@/lib/mailer';
 import { getCommentConfig } from '@/lib/comment/config';
 import { loadCommentDetail } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
+import { commentTargetLabel } from '@/lib/comment/targets';
 import { renderCommentHtml, renderCommentMarkdown } from '@/lib/markdown/comment';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
@@ -126,7 +127,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const comment = await db.comment.update({ where: { id }, data });
   revalidatePath('/', 'layout');
   publishCommentEvent(
-    { postId: comment.postId, pageId: comment.pageId },
+    { postId: comment.postId, pageId: comment.pageId, targetKey: comment.targetKey },
     { type: 'updated', commentId: comment.id }
   );
 
@@ -144,7 +145,10 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
         });
         const to = detail?.user?.email || detail?.guestEmail || '';
         if (to) {
-          const targetTitle = detail?.post?.title ?? detail?.page?.title ?? '页面评论';
+          const targetTitle =
+            detail?.post?.title ??
+            detail?.page?.title ??
+            (detail?.targetKey ? commentTargetLabel(detail.targetKey) : '页面评论');
           const plain = detail ? commentPlainText(detail.content, detail.contentFormat) : '';
           await mailScenes.commentApproved(to, targetTitle, escapeHtml(plain));
         }
@@ -176,7 +180,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   await db.comment.delete({ where: { id } });
   revalidatePath('/', 'layout');
   publishCommentEvent(
-    { postId: existing.postId, pageId: existing.pageId },
+    { postId: existing.postId, pageId: existing.pageId, targetKey: existing.targetKey },
     { type: 'deleted', commentId: id }
   );
   return NextResponse.json({ ok: true });

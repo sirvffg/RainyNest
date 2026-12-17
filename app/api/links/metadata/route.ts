@@ -14,13 +14,19 @@ export async function GET(req: NextRequest) {
   }
 
   const url = normalizeHttpUrl(req.nextUrl.searchParams.get('url'));
-  if (!url) return NextResponse.json({ error: '请输入合法的 http(s) 链接地址' }, { status: 400 });
+  if (!url) return NextResponse.json({ error: '请输入合法的站点地址（如 example.com）' }, { status: 400 });
 
   try {
     const metadata = await fetchSiteMetadata(url);
     return NextResponse.json(metadata);
   } catch (err) {
-    const message = err instanceof UnsafeUrlError ? err.message : '抓取站点信息失败，请手动填写';
-    return NextResponse.json({ error: message }, { status: 400 });
+    if (err instanceof UnsafeUrlError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    const name = (err as Error)?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      return NextResponse.json({ error: '站点响应超时，请稍后重试或手动填写' }, { status: 408 });
+    }
+    return NextResponse.json({ error: '抓取站点信息失败，请手动填写' }, { status: 400 });
   }
 }

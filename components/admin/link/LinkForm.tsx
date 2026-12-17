@@ -1,12 +1,13 @@
 'use client';
 
-// components/admin/link/LinkEditor.tsx — 友链新建 / 编辑表单（含一键抓取站点信息）
+// components/admin/link/LinkForm.tsx — 友链表单（模态内使用，含一键抓取站点信息）
 import { useEffect, useState } from 'react';
-import { Loader2, Save, Sparkles, X } from 'lucide-react';
+import { Loader2, Save, Sparkles } from 'lucide-react';
 import ImageInput from '@/components/admin/ImageInput';
 import Toggle from '@/components/admin/Toggle';
+import Select from '@/components/admin/Select';
 
-export interface LinkEditorItem {
+export interface LinkFormItem {
   id: string;
   name: string;
   url: string;
@@ -16,6 +17,7 @@ export interface LinkEditorItem {
   order: number;
   status: string;
   backlinkScanUrl: string | null;
+  rssUrl: string | null;
 }
 
 interface GroupOption {
@@ -25,24 +27,18 @@ interface GroupOption {
 
 interface Props {
   groups: GroupOption[];
-  editing: LinkEditorItem | null;
+  editing: LinkFormItem | null;
   defaultGroupId?: string | null;
   onSaved: (message: string) => void;
+  /** 抓取站点信息成功：只提示，不关闭弹窗 */
+  onFetched?: (message: string) => void;
   onError: (message: string) => void;
-  onCancel: () => void;
 }
 
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
-export default function LinkEditor({
-  groups,
-  editing,
-  defaultGroupId,
-  onSaved,
-  onError,
-  onCancel,
-}: Props) {
+export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onFetched, onError }: Props) {
   const [form, setForm] = useState({
     name: '',
     url: '',
@@ -51,6 +47,7 @@ export default function LinkEditor({
     groupId: '',
     status: 'PUBLISHED',
     backlinkScanUrl: '',
+    rssUrl: '',
   });
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(false);
@@ -64,6 +61,7 @@ export default function LinkEditor({
       groupId: editing?.groupId ?? defaultGroupId ?? '',
       status: editing?.status ?? 'PUBLISHED',
       backlinkScanUrl: editing?.backlinkScanUrl ?? '',
+      rssUrl: editing?.rssUrl ?? '',
     });
   }, [editing, defaultGroupId]);
 
@@ -83,7 +81,7 @@ export default function LinkEditor({
         description: prev.description.trim() ? prev.description : data.description ?? '',
         logo: prev.logo.trim() ? prev.logo : data.logo ?? '',
       }));
-      onSaved('已填充站点信息');
+      onFetched?.('已填充站点信息');
     } catch (err) {
       onError((err as Error).message);
     }
@@ -99,26 +97,23 @@ export default function LinkEditor({
     }
     setSaving(true);
     try {
-      const body = {
-        name: form.name.trim(),
-        url: form.url.trim(),
-        logo: form.logo || null,
-        description: form.description || null,
-        groupId: form.groupId || null,
-        status: form.status,
-        backlinkScanUrl: form.backlinkScanUrl || null,
-      };
       const res = await fetch(editing ? `/api/links/${editing.id}` : '/api/links', {
         method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          name: form.name.trim(),
+          url: form.url.trim(),
+          logo: form.logo || null,
+          description: form.description || null,
+          groupId: form.groupId || null,
+          status: form.status,
+          backlinkScanUrl: form.backlinkScanUrl || null,
+          rssUrl: form.rssUrl || null,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '保存失败');
       onSaved(editing ? '友链已更新' : '友链已添加');
-      if (!editing) {
-        setForm({ name: '', url: '', logo: '', description: '', groupId: form.groupId, status: 'PUBLISHED', backlinkScanUrl: '' });
-      }
     } catch (err) {
       onError((err as Error).message);
     }
@@ -126,24 +121,7 @@ export default function LinkEditor({
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="anim-fade-in-up h-fit space-y-4 rounded-lg border border-line bg-bg p-4 sm:p-5 lg:sticky lg:top-20"
-    >
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">{editing ? '编辑友链' : '新建友链'}</h2>
-        {editing && (
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-fg-muted transition-all duration-200 hover:text-fg active:scale-95"
-          >
-            <X className="h-3.5 w-3.5" />
-            取消编辑
-          </button>
-        )}
-      </div>
-
+    <form onSubmit={handleSubmit} className="space-y-4">
       <div className="space-y-1.5">
         <label className="text-sm text-fg-muted">链接 *</label>
         <div className="flex gap-2">
@@ -151,7 +129,7 @@ export default function LinkEditor({
             type="text"
             value={form.url}
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
-            placeholder="https://example.com"
+            placeholder="example.com 或 https://example.com"
             className={inputClass}
           />
           <button
@@ -197,18 +175,25 @@ export default function LinkEditor({
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <label className="text-sm text-fg-muted">分组</label>
-          <select
+          <Select
             value={form.groupId}
-            onChange={(e) => setForm((f) => ({ ...f, groupId: e.target.value }))}
+            onChange={(value) => setForm((f) => ({ ...f, groupId: value }))}
+            options={[
+              { value: '', label: '未分组' },
+              ...groups.map((group) => ({ value: group.id, label: group.name })),
+            ]}
+            ariaLabel="选择分组"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-sm text-fg-muted">订阅地址</label>
+          <input
+            type="text"
+            value={form.rssUrl}
+            onChange={(e) => setForm((f) => ({ ...f, rssUrl: e.target.value }))}
+            placeholder="留空自动发现"
             className={inputClass}
-          >
-            <option value="">未分组</option>
-            {groups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.name}
-              </option>
-            ))}
-          </select>
+          />
         </div>
         <div className="space-y-1.5">
           <label className="text-sm text-fg-muted">反链检测页</label>

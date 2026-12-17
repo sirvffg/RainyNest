@@ -3,6 +3,7 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { DEMO_PAGES } from './seed-pages';
+import { DEFAULT_LINK_GROUPS } from '../lib/link/default-groups';
 
 const db = new PrismaClient();
 
@@ -185,6 +186,15 @@ async function main() {
     create: { id: 'default' },
   });
   console.log('[Seed] ✓ 站点设置');
+
+  // 5.1 默认友链分组（仅在分组表为空时创建，不覆盖已有分类）
+  const linkGroupCount = await db.linkGroup.count();
+  if (linkGroupCount === 0) {
+    await db.linkGroup.createMany({
+      data: DEFAULT_LINK_GROUPS.map((name, index) => ({ name, order: index })),
+    });
+    console.log('[Seed] ✓ 默认友链分组');
+  }
 
   // 6. 默认主题（激活）
   await db.theme.upsert({

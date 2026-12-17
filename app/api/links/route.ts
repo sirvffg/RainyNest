@@ -47,6 +47,7 @@ const createSchema = z.object({
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
   backlinkScanUrl: z.string().optional().nullable(),
+  rssUrl: z.string().optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
@@ -67,7 +68,7 @@ export async function POST(req: NextRequest) {
   }
 
   const url = normalizeHttpUrl(parsed.data.url);
-  if (!url) return NextResponse.json({ error: '请输入合法的 http(s) 链接地址' }, { status: 400 });
+  if (!url) return NextResponse.json({ error: '请输入合法的站点地址（如 example.com）' }, { status: 400 });
   const logo = parsed.data.logo ? normalizeHttpUrl(parsed.data.logo) : null;
   if (parsed.data.logo && !logo) {
     return NextResponse.json({ error: 'Logo 地址格式不正确' }, { status: 400 });
@@ -75,6 +76,10 @@ export async function POST(req: NextRequest) {
   const backlinkScanUrl = parsed.data.backlinkScanUrl
     ? normalizeHttpUrl(parsed.data.backlinkScanUrl)
     : null;
+  const rssUrl = parsed.data.rssUrl ? normalizeHttpUrl(parsed.data.rssUrl) : null;
+  if (parsed.data.rssUrl && !rssUrl) {
+    return NextResponse.json({ error: '订阅地址格式不正确' }, { status: 400 });
+  }
 
   const groupId = parsed.data.groupId || null;
   if (groupId) {
@@ -98,6 +103,7 @@ export async function POST(req: NextRequest) {
       order,
       status: parsed.data.status ?? 'PUBLISHED',
       backlinkScanUrl,
+      rssUrl,
     },
     include: { group: { select: { id: true, name: true } } },
   });

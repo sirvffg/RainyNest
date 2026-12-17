@@ -2,6 +2,7 @@
 // 匿名可访问：只推送评论 id 与点赞数，不包含任何评论内容；可见性仍由列表接口校验
 import type { NextRequest } from 'next/server';
 import { commentTargetKey, subscribeCommentEvents, type CommentEvent } from '@/lib/comment/events';
+import { isCommentTargetKey } from '@/lib/comment/targets';
 import { getSiteSetting } from '@/lib/site';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { getCommentConfig } from '@/lib/comment/config';
@@ -26,9 +27,11 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const postId = sp.get('postId');
   const pageId = sp.get('pageId');
-  const key = commentTargetKey({ postId, pageId });
+  const rawTargetKey = sp.get('targetKey');
+  const targetKey = isCommentTargetKey(rawTargetKey) ? rawTargetKey : null;
+  const key = commentTargetKey({ postId, pageId, targetKey });
   if (!key) {
-    return new Response('缺少 postId 或 pageId', { status: 400 });
+    return new Response('缺少 postId、pageId 或 targetKey', { status: 400 });
   }
 
   const config = await getCommentConfig();

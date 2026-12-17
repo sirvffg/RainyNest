@@ -66,7 +66,8 @@ function resolve(href: string | null | undefined, base: string): string | null {
 
 /** 抓取站点信息；抓取失败时抛出可读错误 */
 export async function fetchSiteMetadata(rawUrl: string): Promise<SiteMetadata> {
-  const result = await safeFetch(rawUrl, { maxBytes: 512 * 1024, timeoutMs: 8000 });
+  // 部分站点首字节较慢（实测 10s+），给足 15s 再判失败
+  const result = await safeFetch(rawUrl, { maxBytes: 512 * 1024, timeoutMs: 15000 });
   const html = result.body;
   const finalUrl = result.url;
   const meta = metaMap(html);

@@ -13,7 +13,7 @@ export interface CommentViewer {
   guestId?: string | null;
 }
 
-export type CommentTarget = { postId: string } | { pageId: string };
+export type CommentTarget = { postId: string } | { pageId: string } | { targetKey: string };
 
 type RowWithUser = CommentRow & {
   user: Pick<User, 'id' | 'username' | 'displayName' | 'avatar' | 'email'> | null;

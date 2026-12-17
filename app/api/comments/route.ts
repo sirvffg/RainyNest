@@ -10,6 +10,7 @@ import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { mailScenes, sendMail } from '@/lib/mailer';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
+import { recognizeLinkApplicationFromComment } from '@/lib/link/comment-apply';
 import {
   getCommentConfig,
   buildPublicCommentConfig,
@@ -21,6 +22,7 @@ import { resolveIpLocation } from '@/lib/comment/location';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { loadCommentPage, type CommentViewer } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
+import { isCommentTargetKey, commentTargetLabel } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { renderCommentContent } from '@/lib/markdown/comment';
 import {
@@ -39,25 +41,26 @@ function viewerOf(session: Session | null, guestHash: string | null = null): Com
   };
 }
 
-// 评论列表：带 postId / pageId 时公开（含登录者可见的私密/待审评论）；否则为后台管理列表
+// 评论列表：带 postId / pageId / targetKey 时公开（含登录者可见的私密/待审评论）；否则为后台管理列表
 export async function GET(req: NextRequest) {
   const blocked = await pluginApiGate(req);
   if (blocked) return blocked;
   const sp = req.nextUrl.searchParams;
   const postId = sp.get('postId') || '';
   const pageId = sp.get('pageId') || '';
+  const rawTargetKey = sp.get('targetKey') || '';
 
-  if (postId || pageId) {
+  if (postId || pageId || isCommentTargetKey(rawTargetKey)) {
+    const target = postId
+      ? { postId }
+      : pageId
+        ? { pageId }
+        : { targetKey: rawTargetKey };
     const session = await auth();
     const viewer = viewerOf(session, readGuestHash(req.cookies.get(GUEST_COOKIE)?.value));
     const config = await getCommentConfig();
     const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
-    const result = await loadCommentPage(
-      postId ? { postId } : { pageId },
-      config,
-      viewer,
-      page
-    );
+    const result = await loadCommentPage(target, config, viewer, page);
     return NextResponse.json({
       ...result,
       config: buildPublicCommentConfig(config, session?.user),
@@ -156,6 +159,8 @@ const createSchema = z
   .object({
     postId: z.string().min(1).optional(),
     pageId: z.string().min(1).optional(),
+    // 非文章/页面的评论挂载点（友链墙等），需已在 lib/comment/targets.ts 登记
+    targetKey: z.string().min(1).optional(),
     content: z.string().min(1, '评论内容不能为空').max(20000),
     // markdown（历史/兼容）| html（富文本编辑器）
     format: z.enum(['markdown', 'html']).optional(),
@@ -170,7 +175,9 @@ const createSchema = z
     // 插件 injectCommentField 注入的结构化字段
     extra: z.record(z.string()).optional(),
   })
-  .refine((v) => !!v.postId !== !!v.pageId, { message: '评论目标不合法' });
+  .refine((v) => [v.postId, v.pageId, v.targetKey].filter(Boolean).length === 1, {
+    message: '评论目标不合法',
+  });
 
 function normalizeWebsite(value: string | undefined): string | null {
   const raw = (value || '').trim();
@@ -212,7 +219,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { postId, pageId, content, parentId, extra, hidden, allowNotification } = parsed.data;
+  const { postId, pageId, targetKey, content, parentId, extra, hidden, allowNotification } = parsed.data;
   const format = parsed.data.format ?? 'markdown';
   const plainContent = commentPlainText(content, format);
   const hasImage = format === 'html' && /<img\b/i.test(content);
@@ -266,9 +273,18 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 评论目标：文章或独立页面（二选一）
+  // 评论目标：文章、独立页面或已登记的挂载点（三选一）
   let targetTitle = '';
-  if (postId) {
+  if (targetKey) {
+    if (!isCommentTargetKey(targetKey)) {
+      return NextResponse.json({ error: '评论目标不合法' }, { status: 400 });
+    }
+    // 挂载点各自的开关在这里校验，不能只靠前台隐藏
+    if (targetKey === 'links' && !site.linkCommentsEnabled) {
+      return NextResponse.json({ error: '友链留言已关闭' }, { status: 403 });
+    }
+    targetTitle = commentTargetLabel(targetKey);
+  } else if (postId) {
     const post = await db.post.findUnique({
       where: { id: postId },
       select: { id: true, allowComment: true, status: true, title: true },
@@ -290,6 +306,7 @@ export async function POST(req: NextRequest) {
     id: string;
     postId: string | null;
     pageId: string | null;
+    targetKey: string | null;
     parentId: string | null;
     userId: string | null;
     guestEmail: string | null;
@@ -303,6 +320,7 @@ export async function POST(req: NextRequest) {
         id: true,
         postId: true,
         pageId: true,
+        targetKey: true,
         parentId: true,
         userId: true,
         guestEmail: true,
@@ -310,7 +328,11 @@ export async function POST(req: NextRequest) {
         allowNotification: true,
       },
     });
-    const sameTarget = postId ? parent?.postId === postId : parent?.pageId === pageId;
+    const sameTarget = targetKey
+      ? parent?.targetKey === targetKey
+      : postId
+        ? parent?.postId === postId
+        : parent?.pageId === pageId;
     if (!parent || !sameTarget) {
       return NextResponse.json({ error: '回复的评论不存在' }, { status: 400 });
     }
@@ -345,6 +367,7 @@ export async function POST(req: NextRequest) {
     data: {
       postId: postId ?? null,
       pageId: pageId ?? null,
+      targetKey: targetKey ?? null,
       userId: session?.user?.id ?? null,
       guestName,
       guestEmail,
@@ -367,8 +390,19 @@ export async function POST(req: NextRequest) {
     },
   });
   revalidatePath('/', 'layout');
+
+  // 友链申请识别：只认「友链墙」评论区，其余文章/页面评论不生成申请
+  void recognizeLinkApplicationFromComment({
+    content: plainContent,
+    nickname: comment.user?.displayName || comment.user?.username || guestName,
+    email: guestEmail,
+    ip,
+    userAgent,
+    targetKey: comment.targetKey,
+  });
+
   publishCommentEvent(
-    { postId: comment.postId, pageId: comment.pageId },
+    { postId: comment.postId, pageId: comment.pageId, targetKey: comment.targetKey },
     { type: 'created', commentId: comment.id }
   );
 

@@ -11,7 +11,7 @@ type CommentEventInput =
   | { type: 'upvote'; commentId: string; upvotes: number };
 
 type Listener = (event: CommentEvent) => void;
-type Target = { postId?: string | null; pageId?: string | null };
+type Target = { postId?: string | null; pageId?: string | null; targetKey?: string | null };
 
 const GLOBAL_KEY = Symbol.for('rainynest.commentEventBus');
 type Store = Map<string, Set<Listener>>;
@@ -25,6 +25,7 @@ function store(): Store {
 export function commentTargetKey(target: Target): string | null {
   if (target.postId) return `post:${target.postId}`;
   if (target.pageId) return `page:${target.pageId}`;
+  if (target.targetKey) return `target:${target.targetKey}`;
   return null;
 }
 

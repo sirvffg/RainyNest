@@ -493,6 +493,7 @@ export default function CommentList({
   viewer,
   postId,
   pageId,
+  targetKey,
   onRefresh,
 }: {
   comments: CommentView[];
@@ -500,6 +501,7 @@ export default function CommentList({
   viewer: { loggedIn: boolean; canManage: boolean };
   postId?: string;
   pageId?: string;
+  targetKey?: string;
   onRefresh: () => void;
 }) {
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
@@ -601,6 +603,7 @@ export default function CommentList({
               replyingTo={replyingTo}
               postId={postId}
               pageId={pageId}
+              targetKey={targetKey}
               config={config}
               viewer={viewer}
               onDone={() => {
@@ -632,6 +635,7 @@ export default function CommentList({
                       replyingTo={replyingTo}
                       postId={postId}
                       pageId={pageId}
+                      targetKey={targetKey}
                       config={config}
                       viewer={viewer}
                       onDone={() => {
@@ -676,6 +680,7 @@ function ReplyAnchor({
   replyingTo,
   postId,
   pageId,
+  targetKey,
   config,
   viewer,
   onDone,
@@ -686,6 +691,7 @@ function ReplyAnchor({
   replyingTo: string | null;
   postId?: string;
   pageId?: string;
+  targetKey?: string;
   config: PublicCommentConfig;
   viewer: { loggedIn: boolean; canManage: boolean };
   onDone: () => void;
@@ -697,6 +703,7 @@ function ReplyAnchor({
       rootId={rootId}
       postId={postId}
       pageId={pageId}
+      targetKey={targetKey}
       config={config}
       viewer={viewer}
       onDone={onDone}
@@ -709,6 +716,7 @@ function ReplyFormBox({
   rootId,
   postId,
   pageId,
+  targetKey,
   config,
   viewer,
   onDone,
@@ -717,6 +725,7 @@ function ReplyFormBox({
   rootId: string;
   postId?: string;
   pageId?: string;
+  targetKey?: string;
   config: PublicCommentConfig;
   viewer: { loggedIn: boolean; canManage: boolean };
   onDone: () => void;
@@ -736,6 +745,7 @@ function ReplyFormBox({
       <CommentForm
         postId={postId}
         pageId={pageId}
+        targetKey={targetKey}
         parentId={rootId}
         config={config}
         viewer={viewer}

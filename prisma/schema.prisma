@@ -250,6 +250,8 @@ model Comment {
   id        String        @id @default(cuid())
   postId    String?
   pageId    String?
+  // 非文章/页面的评论挂载点（见 lib/comment/targets.ts），如 links = 友链墙
+  targetKey String?
   // 登录用户评论时写入；匿名评论为 null，身份存 guest* 字段
   userId    String?
   guestName    String?
@@ -287,6 +289,7 @@ model Comment {
 
   @@index([postId, status, createdAt])
   @@index([pageId, status, createdAt])
+  @@index([targetKey, status, createdAt])
   @@index([parentId])
 }
 
@@ -441,7 +444,38 @@ model Link {
   backlinkMatchedUrl String?
   backlinkCheckedAt  DateTime?
 
+  // RSS 订阅：留空时自动从站点发现，抓取结果写入 LinkFeedItem
+  rssUrl         String?
+  rssState       String    @default("IDLE") // IDLE | OK | FAILED | DISABLED
+  rssError       String?
+  rssCheckedAt   DateTime?
+  // 条件请求验证器与连续失败次数（用于 304 短路与失败退避）
+  rssEtag          String?
+  rssLastModified  String?
+  rssFailureCount  Int     @default(0)
+
+  feedItems LinkFeedItem[]
+
   group LinkGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+}
+
+model LinkFeedItem {
+  id          String    @id @default(cuid())
+  linkId      String
+  title       String
+  url         String
+  summary     String?
+  publishedAt DateTime?
+  read        Boolean   @default(false)
+  favorite    Boolean   @default(false)
+  readLater   Boolean   @default(false)
+  hidden      Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+
+  link Link @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@unique([linkId, url])
+  @@index([publishedAt])
 }
 
 model LinkApplication {
@@ -532,9 +566,22 @@ model SiteSetting {
   enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
 
-  // 友链申请：开关与待审核容量（容量到达后暂停接收新申请）
+  // 友链：页面标题、申请、检测、RSS 订阅、评论识别
+  linkPageTitle           String  @default("链接")
   linkApplicationEnabled  Boolean @default(true)
   linkApplicationCapacity Int     @default(100)
+  linkSelfSubmissionEnabled Boolean @default(true) // 允许访客自助提交申请
+  linkApplicationNotify   Boolean @default(true)   // 新申请邮件通知站长
+  linkVerifyEnabled       Boolean @default(true)   // 定时可达性检测
+  linkVerifyIntervalHours Int     @default(24)
+  linkVerifyMaxPerRun     Int     @default(50)
+  linkVerifyCheckBacklink Boolean @default(true)   // 检测时同时检查反链
+  linkRssEnabled          Boolean @default(true)   // 定时抓取友链 RSS
+  linkRssIntervalHours    Int     @default(6)
+  linkRssMaxPerRun        Int     @default(20)
+  linkRssPublic           Boolean @default(false)  // 匿名可读订阅条目
+  linkCommentApplyEnabled Boolean @default(false)  // 从新评论中识别友链申请
+  linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区
 
   // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
   usernameHistoryKeepDays Int @default(10)

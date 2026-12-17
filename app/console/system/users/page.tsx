@@ -72,6 +72,8 @@ function UsersContent() {
   const [batching, setBatching] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [sessions, setSessions] = useState<{ id: string; device?: string | null; ip?: string | null; lastActiveAt: string }[]>([]);
+  // 会话 IP 归属地（走系统统一的 /api/geo/ip 批量查询）
+  const [sessionGeo, setSessionGeo] = useState<Record<string, string>>({});
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [form, setForm] = useState({
     username: '',
@@ -211,10 +213,27 @@ function UsersContent() {
     setDetailUser(user);
     setDetailTab(detailTabs[0]?.key ?? '');
     setLoadingSessions(true);
+    setSessionGeo({});
     try {
       const res = await fetch(`/api/console/users/${user.id}/sessions`);
       const d = await res.json();
-      setSessions(Array.isArray(d?.list) ? d.list : []);
+      const list = Array.isArray(d?.list) ? d.list : [];
+      setSessions(list);
+
+      // 批量补归属地，失败不影响会话列表展示
+      const ips = [...new Set(list.map((s: { ip?: string | null }) => s.ip).filter(Boolean))] as string[];
+      if (ips.length > 0) {
+        fetch(`/api/geo/ip?ips=${encodeURIComponent(ips.join(','))}`)
+          .then((r) => (r.ok ? r.json() : { list: [] }))
+          .then((data: { list?: { ip: string; location: string | null }[] }) => {
+            const map: Record<string, string> = {};
+            for (const item of data?.list ?? []) {
+              if (item?.ip && item.location) map[item.ip] = item.location;
+            }
+            setSessionGeo(map);
+          })
+          .catch(() => {});
+      }
     } catch {
       setSessions([]);
     }
@@ -570,7 +589,12 @@ function UsersContent() {
                 <ul className="space-y-1.5">
                   {sessions.map((s) => (
                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2 text-xs">
-                      <span>{s.device || '未知设备'} · {s.ip || '-'}</span>
+                      <span>
+                        {s.device || '未知设备'} · {s.ip || '-'}
+                        {s.ip && sessionGeo[s.ip] && (
+                          <span className="text-fg-muted"> · {sessionGeo[s.ip]}</span>
+                        )}
+                      </span>
                       <span className="text-fg-muted">{fmtDateTime(s.lastActiveAt)}</span>
                     </li>
                   ))}

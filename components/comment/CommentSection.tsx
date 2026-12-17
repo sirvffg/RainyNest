@@ -29,6 +29,7 @@ function patchUpvotes(data: CommentPage, id: string, upvotes: number): CommentPa
 export default function CommentSection({
   postId,
   pageId,
+  targetKey,
   allowComment,
   fields = [],
   initial,
@@ -36,6 +37,8 @@ export default function CommentSection({
 }: {
   postId?: string;
   pageId?: string;
+  /** 非文章/页面的评论挂载点（见 lib/comment/targets.ts），如 links */
+  targetKey?: string;
   allowComment: boolean;
   fields?: CommentFieldDef[];
   initial: CommentPage;
@@ -48,7 +51,11 @@ export default function CommentSection({
   const [detailLoading, setDetailLoading] = useState(false);
   const sectionRef = useRef<HTMLDivElement>(null);
 
-  const query = postId ? `postId=${encodeURIComponent(postId)}` : `pageId=${encodeURIComponent(pageId || '')}`;
+  const query = postId
+    ? `postId=${encodeURIComponent(postId)}`
+    : targetKey
+      ? `targetKey=${encodeURIComponent(targetKey)}`
+      : `pageId=${encodeURIComponent(pageId || '')}`;
 
   const load = useCallback(
     async (nextPage: number, options?: { silent?: boolean }) => {
@@ -148,6 +155,7 @@ export default function CommentSection({
           <CommentForm
             postId={postId}
             pageId={pageId}
+            targetKey={targetKey}
             fields={fields}
             config={config}
             viewer={viewer}
@@ -192,6 +200,7 @@ export default function CommentSection({
               viewer={viewer}
               postId={postId}
               pageId={pageId}
+              targetKey={targetKey}
               onRefresh={() => void loadDetail(detail.id)}
             />
           ) : (
@@ -213,6 +222,7 @@ export default function CommentSection({
           viewer={viewer}
           postId={postId}
           pageId={pageId}
+          targetKey={targetKey}
           onRefresh={() => void load(page)}
         />
       )}

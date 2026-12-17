@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { Loader2, Upload } from 'lucide-react';
 import Modal from '@/components/admin/Modal';
+import Select from '@/components/admin/Select';
 
 interface PreviewItem {
   name: string;
@@ -116,21 +117,16 @@ export default function LinkImportModal({ open, groups, onClose, onImported, onE
             />
             按书签文件夹自动建分组
           </label>
-          <label className="flex items-center gap-2 text-fg-muted">
+          <span className="flex items-center gap-2 text-fg-muted">
             统一放入
-            <select
+            <Select
               value={targetGroup}
-              onChange={(e) => setTargetGroup(e.target.value)}
-              className="rounded border border-line bg-bg px-2 py-1 text-sm"
-            >
-              <option value="">（不指定）</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setTargetGroup}
+              options={[{ value: '', label: '（不指定）' }, ...groups.map((group) => ({ value: group.id, label: group.name }))]}
+              className="w-36"
+              ariaLabel="统一放入分组"
+            />
+          </span>
         </div>
 
         {preview && (

@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import {
   FileCode2,
   Globe,
+  Link2,
   Loader2,
   Mail,
   MessageSquare,
@@ -26,6 +27,7 @@ const TABS = [
   { key: 'basic', label: '基本', icon: Globe },
   { key: 'seo', label: 'SEO', icon: Search },
   { key: 'interact', label: '互动', icon: MessageSquare },
+  { key: 'links', label: '友链', icon: Link2 },
   { key: 'comment', label: '评论', icon: MessagesSquare },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: 'SMTP', icon: Mail },
@@ -340,6 +342,24 @@ function SettingsContent() {
     );
   }
 
+  function numberField(key: string, label: string, hint: string, min: number, max: number) {
+    const raw = settings[key];
+    return (
+      <div key={key} className="space-y-1.5">
+        <label className="text-sm text-fg-muted">{label}</label>
+        <input
+          type="number"
+          min={min}
+          max={max}
+          value={raw == null ? '' : String(raw)}
+          onChange={(e) => set(key, Math.min(max, Math.max(min, Number(e.target.value) || min)))}
+          className={inputClass}
+        />
+        <p className="text-xs text-fg-muted">{hint}</p>
+      </div>
+    );
+  }
+
   function toggleRow(key: string, label: string, hint?: string) {
     return (
       <label
@@ -569,6 +589,76 @@ function SettingsContent() {
               )}
               {settings.ipSource === 'custom' &&
                 text('ipCustomHeader', '自定义代理头名称', '如 X-CDN-Real-IP 大小写不限')}
+            </>
+          )}
+
+          {activeTab === 'links' && (
+            <>
+              <p className="text-sm font-medium">基本</p>
+              {text('linkPageTitle', '友链页标题', '前台 /links 页面的标题')}
+              {toggleRow('linkCommentsEnabled', '显示友链评论区', '关闭后前台友链页隐藏留言区 提交接口同时拒绝')}
+
+              <p className="pt-2 text-sm font-medium">友链申请</p>
+              {toggleRow('linkApplicationEnabled', '允许访客申请友链', '关闭后前台隐藏申请入口 提交接口同时拒绝')}
+              {settings.linkApplicationEnabled === true && (
+                <>
+                  {toggleRow('linkSelfSubmissionEnabled', '允许访客自助提交', '关闭后仅管理员可添加友链 访客申请接口一并拒绝')}
+                  {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
+                  {toggleRow('linkApplicationNotify', '新申请邮件通知', '创建成功后向站长邮箱发送提醒')}
+                  {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
+                </>
+              )}
+
+              <p className="pt-2 text-sm font-medium">链接检测</p>
+              {toggleRow('linkVerifyEnabled', '启用定时检测', '关闭后只能在友链管理里手动检测')}
+              {settings.linkVerifyEnabled === true && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {numberField('linkVerifyIntervalHours', '检测间隔（小时）', '同一条链接两次检测的最小间隔', 1, 720)}
+                    {numberField('linkVerifyMaxPerRun', '每轮最多检测数', '单次任务处理的链接上限', 1, 500)}
+                  </div>
+                  {toggleRow('linkVerifyCheckBacklink', '同时检测反链', '抓取对方友链页 判断是否链接回本站')}
+                </>
+              )}
+
+              <p className="pt-2 text-sm font-medium">RSS 订阅</p>
+              {toggleRow('linkRssEnabled', '自动抓取订阅', '链接未填订阅地址时 自动从站点发现 RSS')}
+              {settings.linkRssEnabled === true && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {numberField('linkRssIntervalHours', '抓取间隔（小时）', '同一条链接两次抓取的最小间隔', 1, 720)}
+                  {numberField('linkRssMaxPerRun', '每轮最多抓取数', '单次任务处理的链接上限', 1, 500)}
+                </div>
+              )}
+              {toggleRow('linkRssPublic', '公开订阅动态', '开启后匿名访问者可读取已抓取的 RSS 条目')}
+
+              <div className="space-y-2 rounded-lg border border-line bg-bg-secondary/40 p-3">
+                <p className="text-sm font-medium">相关入口</p>
+                <p className="text-xs text-fg-muted">
+                  友链分组、排序、批量导入、可达性与反链检测、申请审核、订阅动态都在「友链管理」里操作
+                </p>
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  <a
+                    href="/console/links"
+                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                  >
+                    友链管理
+                  </a>
+                  <a
+                    href="/console/feeds"
+                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                  >
+                    订阅动态
+                  </a>
+                  <a
+                    href="/links"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                  >
+                    查看前台友链页
+                  </a>
+                </div>
+              </div>
             </>
           )}
 

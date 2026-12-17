@@ -9,7 +9,7 @@ import { getSiteSetting } from '@/lib/site';
 
 export async function GET(req: NextRequest) {
   const site = await getSiteSetting();
-  if (!site.linkApplicationEnabled) {
+  if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) {
     return NextResponse.json({ error: '友链申请暂未开放' }, { status: 404 });
   }
 

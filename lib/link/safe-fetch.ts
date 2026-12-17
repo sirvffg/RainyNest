@@ -17,6 +17,8 @@ export interface SafeFetchOptions {
   maxBytes?: number;
   accept?: string;
   method?: 'GET' | 'HEAD';
+  /** 额外请求头（如条件请求的 If-None-Match / If-Modified-Since） */
+  headers?: Record<string, string>;
 }
 
 export interface SafeFetchResult {
@@ -26,6 +28,9 @@ export interface SafeFetchResult {
   body: string;
   contentType: string;
   truncated: boolean;
+  /** 响应里的缓存验证器，供下一次条件请求使用 */
+  etag: string | null;
+  lastModified: string | null;
 }
 
 function isPrivateIPv4(ip: string): boolean {
@@ -146,7 +151,12 @@ export async function safeFetch(
       redirect: 'manual',
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+      headers: {
+        'user-agent': USER_AGENT,
+        accept,
+        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        ...(options.headers ?? {}),
+      },
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -158,8 +168,18 @@ export async function safeFetch(
     }
 
     const contentType = response.headers.get('content-type') ?? '';
-    if (method === 'HEAD') {
-      return { url: current.toString(), status: response.status, body: '', contentType, truncated: false };
+    const etag = response.headers.get('etag');
+    const lastModified = response.headers.get('last-modified');
+    if (method === 'HEAD' || response.status === 304) {
+      return {
+        url: current.toString(),
+        status: response.status,
+        body: '',
+        contentType,
+        truncated: false,
+        etag,
+        lastModified,
+      };
     }
     const { bytes, truncated } = await readLimited(response, maxBytes);
     return {
@@ -168,6 +188,8 @@ export async function safeFetch(
       body: decodeBody(bytes, contentType),
       contentType,
       truncated,
+      etag,
+      lastModified,
     };
   }
   throw new Error('重定向次数过多');

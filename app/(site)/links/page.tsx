@@ -1,10 +1,15 @@
-// app/(site)/links/page.tsx — 友链墙（按分组展示 + 访客申请入口，可被主题 templates/links.tsx 覆盖）
+// app/(site)/links/page.tsx — 友链墙（按分组展示 + 访客申请入口 + 友链留言区，可被主题 templates/links.tsx 覆盖）
 import { Link2 } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import LinkCard, { type LinkCardData } from '@/components/link/LinkCard';
 import LinkApplyForm from '@/components/link/LinkApplyForm';
+import CommentSection from '@/components/comment/CommentSection';
 import { resolveSystemTemplate, type LinksTemplateProps } from '@/lib/theme/templates';
 import { getSiteSetting } from '@/lib/site';
+import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { loadCommentPage } from '@/lib/comment/query';
+import type { CommentPage } from '@/lib/comment/types';
+import { COMMENT_TARGETS } from '@/lib/comment/targets';
 
 export const revalidate = 300;
 
@@ -18,6 +23,8 @@ export default async function LinksPage() {
   let links: LinkCardData[] = [];
   let sections: LinkGroupSection[] = [];
   let applicationEnabled = false;
+  let commentsEnabled = true;
+  let pageTitle = '链接';
 
   try {
     const [groups, rows, site] = await Promise.all([
@@ -25,7 +32,9 @@ export default async function LinksPage() {
       db.link.findMany({ where: { status: 'PUBLISHED' }, orderBy: { order: 'asc' } }),
       getSiteSetting(),
     ]);
-    applicationEnabled = site.linkApplicationEnabled;
+    applicationEnabled = site.linkApplicationEnabled && site.linkSelfSubmissionEnabled;
+    commentsEnabled = site.linkCommentsEnabled;
+    pageTitle = site.linkPageTitle || '链接';
     links = rows;
     const known = new Set(groups.map((group) => group.id));
     sections = groups
@@ -43,9 +52,40 @@ export default async function LinksPage() {
     /* 数据库未就绪 */
   }
 
+  // 友链留言区：挂在 links 这个评论挂载点上，首屏带上公开评论（SEO）
+  let commentsNode: React.ReactNode = null;
+  if (commentsEnabled) {
+    const commentConfig = await getCommentConfig();
+    let initialComments: CommentPage;
+    try {
+      const loaded = await loadCommentPage({ targetKey: 'links' }, commentConfig, { canManage: false }, 1);
+      initialComments = {
+        ...loaded,
+        config: buildPublicCommentConfig(commentConfig, null),
+        viewer: { loggedIn: false, canManage: false },
+      };
+    } catch {
+      initialComments = {
+        list: [],
+        total: 0,
+        page: 1,
+        pageSize: commentConfig.pageSize,
+        totalPages: 1,
+        config: buildPublicCommentConfig(commentConfig, null),
+        viewer: { loggedIn: false, canManage: false },
+      };
+    }
+
+    commentsNode = (
+      <section className="mt-14 border-t border-line pt-8 anim-fade-in-up">
+        <h2 className="mb-4 text-lg font-semibold">{COMMENT_TARGETS.links.label}留言</h2>
+        <CommentSection targetKey="links" allowComment initial={initialComments} />
+      </section>
+    );
+  }
+
   const gridClass =
     'mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 stagger';
-
   const listNode =
     links.length === 0 ? (
       <div className="mt-10 rounded-lg border border-dashed border-line p-12 text-center text-fg-muted anim-fade-in">
@@ -87,6 +127,7 @@ export default async function LinksPage() {
           slots={{ list: listNode }}
         />
         <LinkApplyForm enabled={applicationEnabled} />
+        {commentsNode}
       </>
     );
   }
@@ -96,7 +137,7 @@ export default async function LinksPage() {
       <header className="anim-fade-in-up">
         <h1 className="text-3xl font-bold inline-flex items-center gap-3">
           <Link2 className="w-7 h-7 text-primary" />
-          友情链接
+          {pageTitle}
         </h1>
         <p className="mt-2 text-fg-muted text-sm">
           共 {links.length} 个站点{sections.length > 1 ? ` · ${sections.length} 个分组` : ''}
@@ -105,6 +146,7 @@ export default async function LinksPage() {
 
       {listNode}
       <LinkApplyForm enabled={applicationEnabled} />
+      {commentsNode}
     </div>
   );
 }

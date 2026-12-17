@@ -8,6 +8,7 @@ import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { mailScenes } from '@/lib/mailer';
 import { publishCommentEvent } from '@/lib/comment/events';
+import { commentTargetLabel } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 
 const schema = z.object({
@@ -55,6 +56,7 @@ export async function POST(req: NextRequest) {
       guestEmail: true,
       postId: true,
       pageId: true,
+      targetKey: true,
       post: { select: { title: true } },
       page: { select: { title: true } },
       user: { select: { email: true } },
@@ -71,7 +73,10 @@ export async function POST(req: NextRequest) {
     const result = await db.comment.deleteMany({ where: { id: { in: validIds } } });
     revalidatePath('/', 'layout');
     for (const c of comments) {
-      publishCommentEvent({ postId: c.postId, pageId: c.pageId }, { type: 'deleted', commentId: c.id });
+      publishCommentEvent(
+        { postId: c.postId, pageId: c.pageId, targetKey: c.targetKey },
+        { type: 'deleted', commentId: c.id }
+      );
     }
     return NextResponse.json({ deleted: result.count });
   }
@@ -80,7 +85,10 @@ export async function POST(req: NextRequest) {
   const result = await db.comment.updateMany({ where: { id: { in: validIds } }, data: { status } });
   revalidatePath('/', 'layout');
   for (const c of comments) {
-    publishCommentEvent({ postId: c.postId, pageId: c.pageId }, { type: 'updated', commentId: c.id });
+    publishCommentEvent(
+      { postId: c.postId, pageId: c.pageId, targetKey: c.targetKey },
+      { type: 'updated', commentId: c.id }
+    );
   }
 
   // 批量通过时，对原本不是已通过的评论补发通知（失败不影响结果）
@@ -91,7 +99,10 @@ export async function POST(req: NextRequest) {
         try {
           const to = c.user?.email || c.guestEmail || '';
           if (!to) continue;
-          const targetTitle = c.post?.title ?? c.page?.title ?? '页面评论';
+          const targetTitle =
+            c.post?.title ??
+            c.page?.title ??
+            (c.targetKey ? commentTargetLabel(c.targetKey) : '页面评论');
           const plain = commentPlainText(c.content, c.contentFormat);
           await mailScenes.commentApproved(to, targetTitle, escapeHtml(plain));
         } catch { /* 邮件失败不影响审核结果 */ }

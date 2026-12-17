@@ -17,6 +17,7 @@ const putSchema = z.object({
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
   backlinkScanUrl: z.string().optional().nullable(),
+  rssUrl: z.string().optional().nullable(),
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
@@ -55,6 +56,16 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
         ? normalizeHttpUrl(data.backlinkScanUrl)
         : null;
 
+  const nextRss =
+    data.rssUrl === undefined
+      ? existing.rssUrl
+      : data.rssUrl
+        ? normalizeHttpUrl(data.rssUrl)
+        : null;
+  if (data.rssUrl && !nextRss) {
+    return NextResponse.json({ error: '订阅地址格式不正确' }, { status: 400 });
+  }
+
   const groupId = data.groupId === undefined ? existing.groupId : data.groupId || null;
   if (groupId) {
     const group = await db.linkGroup.findUnique({ where: { id: groupId } });
@@ -76,6 +87,10 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
       order: data.order ?? existing.order,
       status: data.status ?? existing.status,
       backlinkScanUrl: nextBacklink,
+      rssUrl: nextRss,
+      ...(nextRss !== existing.rssUrl
+        ? { rssState: 'IDLE', rssError: null, rssCheckedAt: null, rssEtag: null, rssLastModified: null, rssFailureCount: 0 }
+        : {}),
       ...(checkChanged
         ? {
             checkState: 'UNKNOWN',

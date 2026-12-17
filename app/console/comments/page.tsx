@@ -28,6 +28,7 @@ import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { LottieEmojiHtml } from '@/components/comment/LottieEmoji';
 import { escapeHtml } from '@/lib/comment/text';
 import { describeUserAgent } from '@/lib/comment/ua';
+import { commentTargetLabel } from '@/lib/comment/targets';
 import { api, timeAgo } from '@/components/admin/utils';
 
 type CommentStatus = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -48,6 +49,8 @@ interface CommentItem {
   userAgent?: string | null;
   post?: { title?: string; slug?: string };
   page?: { title?: string; slug?: string };
+  /** 非文章/页面的评论挂载点（见 lib/comment/targets.ts） */
+  targetKey?: string | null;
   user?: { displayName?: string; email?: string | null };
   /** commentSubjectRef 扩展点渲染结果 */
   _subject?: { key: string; label: string; href: string };
@@ -378,6 +381,16 @@ export default function CommentsPage() {
                       {c._subject ? (
                         <a href={c._subject.href} className="truncate hover:text-primary" title={`${c._subject.label}：${c.post?.title ?? c.page?.title ?? ''}`}>
                           {c._subject.label} · {c.post?.title ?? c.page?.title ?? '未知来源'}
+                        </a>
+                      ) : c.targetKey ? (
+                        <a
+                          href={`/links?comment=${c.id}#comment-${c.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="在友链页打开这条评论"
+                          className="truncate transition-colors hover:text-primary hover:underline"
+                        >
+                          {commentTargetLabel(c.targetKey)}
                         </a>
                       ) : c.post?.slug || c.page?.slug ? (
                         <a

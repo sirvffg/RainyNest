@@ -82,6 +82,7 @@ async function loadTurnstileScript(): Promise<TurnstileApi | undefined> {
 export default function CommentForm({
   postId,
   pageId,
+  targetKey,
   parentId,
   fields = [],
   config,
@@ -92,6 +93,8 @@ export default function CommentForm({
 }: {
   postId?: string;
   pageId?: string;
+  /** 非文章/页面的评论挂载点（见 lib/comment/targets.ts），如 links */
+  targetKey?: string;
   parentId?: string;
   fields?: CommentFieldDef[];
   config: PublicCommentConfig;
@@ -101,8 +104,12 @@ export default function CommentForm({
   onCancel?: () => void;
 }) {
   const pathname = usePathname();
-  const targetKey = postId ? `post:${postId}` : `page:${pageId}`;
-  const draftKey = `rn-comment-draft:${targetKey}${parentId ? `:${parentId}` : ''}`;
+  const draftTarget = postId
+    ? `post:${postId}`
+    : targetKey
+      ? `target:${targetKey}`
+      : `page:${pageId}`;
+  const draftKey = `rn-comment-draft:${draftTarget}${parentId ? `:${parentId}` : ''}`;
 
   const [content, setContent] = useState('');
   const [contentText, setContentText] = useState('');
@@ -282,6 +289,7 @@ export default function CommentForm({
       };
       if (postId) payload.postId = postId;
       if (pageId) payload.pageId = pageId;
+      if (targetKey) payload.targetKey = targetKey;
       if (parentId) payload.parentId = parentId;
       if (fields.length > 0) payload.extra = extra;
       if (!viewer.loggedIn) {

@@ -1,61 +1,54 @@
 'use client';
 
-// app/console/links/page.tsx — 友链管理：分组、拖拽排序、批量操作、导入、检测与申请审核
+// app/console/links/page.tsx — 友链管理（仿 Halo 链接插件：工具条 + 分组卡片 + 徽章网格）
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { createPortal } from 'react-dom';
 import {
+  Activity,
   Check,
   ExternalLink,
-  Globe,
-  GripVertical,
-  Inbox,
   Loader2,
-  Pencil,
+  MoreHorizontal,
   Plus,
   RefreshCw,
+  Rss,
   ShieldAlert,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
-import LinkEditor, { type LinkEditorItem } from '@/components/admin/link/LinkEditor';
+import LinkForm, { type LinkFormItem } from '@/components/admin/link/LinkForm';
+import LinkBadge, { type LinkBadgeData } from '@/components/admin/link/LinkBadge';
+import SortDialog from '@/components/admin/link/SortDialog';
 import LinkImportModal from '@/components/admin/link/LinkImportModal';
-import LinkApplicationsModal from '@/components/admin/link/LinkApplicationsModal';
+import DropdownMenu from '@/components/admin/DropdownMenu';
 
-interface LinkRow {
-  id: string;
-  name: string;
-  url: string;
-  logo: string | null;
-  description: string | null;
+interface LinkRow extends LinkBadgeData {
   groupId: string | null;
   order: number;
-  status: string;
-  checkState: string;
-  checkStatusCode: number | null;
-  checkError: string | null;
   checkedAt: string | null;
-  backlinkScanUrl: string | null;
-  backlinkState: string;
+  rssUrl: string | null;
 }
 
 interface GroupRow {
   id: string;
   name: string;
   order: number;
-  _count?: { links: number };
+  links?: LinkRow[];
 }
 
-type FilterKey = 'all' | 'published' | 'hidden' | 'error' | 'nobacklink';
+type StatusFilter = 'all' | 'error' | 'backlink';
 
-const FILTERS: { key: FilterKey; label: string }[] = [
+const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
   { key: 'all', label: '全部' },
-  { key: 'published', label: '已发布' },
-  { key: 'hidden', label: '已隐藏' },
   { key: 'error', label: '访问异常' },
-  { key: 'nobacklink', label: '无正常反链' },
+  { key: 'backlink', label: '无正常反链' },
 ];
+
+/** 未分组卡片的固定 key */
+const UNGROUPED = 'ungrouped';
 
 export default function LinksPage() {
   return (
@@ -70,22 +63,26 @@ function LinksContent() {
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeGroup, setActiveGroup] = useState('all');
-  const [filter, setFilter] = useState<FilterKey>('all');
-  const [keyword, setKeyword] = useState('');
-  const [editing, setEditing] = useState<LinkRow | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dropId, setDropId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<StatusFilter>('all');
   const [pendingCount, setPendingCount] = useState(0);
-  const [importOpen, setImportOpen] = useState(false);
-  const [appsOpen, setAppsOpen] = useState(false);
+
+  // 编辑 / 排序 / 批量选择 / 删除 等交互态
+  const [editor, setEditor] = useState<{ link: LinkRow | null; groupId: string | null } | null>(null);
+  const [sorting, setSorting] = useState<{ type: 'groups' } | { type: 'links'; groupKey: string } | null>(null);
+  const [selectKey, setSelectKey] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deleteTarget, setDeleteTarget] = useState<LinkRow | null>(null);
+  const [deleteGroup, setDeleteGroup] = useState<GroupRow | null>(null);
   const [groupModal, setGroupModal] = useState<{ mode: 'create' | 'edit'; id?: string; name: string } | null>(
     null
   );
-  const [deleteTarget, setDeleteTarget] = useState<LinkRow | null>(null);
-  const [deleteGroup, setDeleteGroup] = useState<GroupRow | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  // 「跳转到前台」渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -115,79 +112,61 @@ function LinksContent() {
     load();
   }, [load]);
 
-  // 支持从邮件/其它入口直接打开审核面板
+  // 兼容旧入口：带 ?tab=applications 直接跳到独立的申请审核页
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('tab') === 'applications') {
-      setAppsOpen(true);
+      window.location.replace('/console/links/applications');
     }
   }, []);
 
-  const groupIds = useMemo(() => new Set(groups.map((g) => g.id)), [groups]);
+  const groupIds = useMemo(() => new Set(groups.map((group) => group.id)), [groups]);
 
-  const groupOf = useCallback(
-    (link: LinkRow) => (link.groupId && groupIds.has(link.groupId) ? link.groupId : null),
-    [groupIds]
+  const matchesFilter = useCallback(
+    (link: LinkRow) => {
+      if (filter === 'error') return link.checkState === 'INACCESSIBLE';
+      if (filter === 'backlink') return link.backlinkScanUrl !== null && link.backlinkState !== 'FOUND';
+      return true;
+    },
+    [filter]
   );
 
-  const visible = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    return links.filter((link) => {
-      if (activeGroup === 'ungrouped') {
-        if (groupOf(link) !== null) return false;
-      } else if (activeGroup !== 'all' && groupOf(link) !== activeGroup) {
-        return false;
-      }
-      if (filter === 'published' && link.status !== 'PUBLISHED') return false;
-      if (filter === 'hidden' && link.status === 'PUBLISHED') return false;
-      if (filter === 'error' && link.checkState !== 'INACCESSIBLE') return false;
-      if (filter === 'nobacklink' && link.backlinkState !== 'MISSING') return false;
-      if (kw) {
-        const hay = `${link.name} ${link.url} ${link.description ?? ''}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
-      return true;
-    });
-  }, [links, activeGroup, filter, keyword, groupOf]);
-
-  const canDrag = activeGroup !== 'all' && filter === 'all' && !keyword.trim();
-
-  useEffect(() => {
-    setSelected(new Set());
-  }, [activeGroup, filter, keyword]);
-
-  async function handleDrop(target: LinkRow) {
-    setDropId(null);
-    const sourceId = dragId;
-    setDragId(null);
-    if (!sourceId || sourceId === target.id) return;
-
-    const ordered = [...visible];
-    const from = ordered.findIndex((item) => item.id === sourceId);
-    const to = ordered.findIndex((item) => item.id === target.id);
-    if (from < 0 || to < 0) return;
-    const [moved] = ordered.splice(from, 1);
-    ordered.splice(to, 0, moved);
-
-    setLinks((prev) => {
-      const map = new Map(ordered.map((item, index) => [item.id, index]));
-      return prev.map((item) => (map.has(item.id) ? { ...item, order: map.get(item.id)! } : item));
-    });
-
-    try {
-      const res = await fetch('/api/links/sort', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'links', ids: ordered.map((item) => item.id) }),
-      });
-      if (!res.ok) throw new Error('排序保存失败');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-      load();
+  /** 分组卡片数据：真实分组 + 未分组，并按状态筛选裁剪 */
+  const sections = useMemo(() => {
+    const list: { key: string; name: string; group: GroupRow | null; links: LinkRow[] }[] = groups.map(
+      (group) => ({
+        key: group.id,
+        name: group.name,
+        group,
+        links: links.filter(
+          (link) => link.groupId === group.id && groupIds.has(group.id) && matchesFilter(link)
+        ),
+      })
+    );
+    const ungrouped = links.filter(
+      (link) => (!link.groupId || !groupIds.has(link.groupId)) && matchesFilter(link)
+    );
+    if (ungrouped.length > 0 || !list.length) {
+      list.push({ key: UNGROUPED, name: '未分组', group: null, links: ungrouped });
     }
-  }
+    return list;
+  }, [groups, links, groupIds, matchesFilter]);
+
+  const sortItems = useMemo(() => {
+    if (!sorting) return [];
+    if (sorting.type === 'groups') {
+      return groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        meta: `${links.filter((link) => link.groupId === group.id).length} 条`,
+      }));
+    }
+    return links
+      .filter((link) => (sorting.groupKey === UNGROUPED ? !link.groupId || !groupIds.has(link.groupId) : link.groupId === sorting.groupKey))
+      .map((link) => ({ id: link.id, name: link.name, meta: link.status === 'PUBLISHED' ? undefined : '已隐藏' }));
+  }, [sorting, groups, links, groupIds]);
 
   async function batch(action: 'publish' | 'hide' | 'delete' | 'move', groupId?: string | null) {
-    const ids = [...selected];
+    const ids = [...selectedIds];
     if (ids.length === 0) return;
     try {
       const res = await fetch('/api/links/batch', {
@@ -198,7 +177,8 @@ function LinksContent() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '批量操作失败');
       toast(`已处理 ${data.affected ?? ids.length} 条友链`);
-      setSelected(new Set());
+      setSelectedIds(new Set());
+      setSelectKey(null);
       load();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -249,15 +229,13 @@ function LinksContent() {
   async function removeGroup(deleteLinks: boolean) {
     if (!deleteGroup) return;
     try {
-      const res = await fetch(
-        `/api/links/groups/${deleteGroup.id}${deleteLinks ? '?deleteLinks=1' : ''}`,
-        { method: 'DELETE' }
-      );
+      const res = await fetch(`/api/links/groups/${deleteGroup.id}${deleteLinks ? '?deleteLinks=1' : ''}`, {
+        method: 'DELETE',
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '删除失败');
       toast(deleteLinks ? '分组与组内友链已删除' : '分组已删除，组内友链转为未分组');
       setDeleteGroup(null);
-      if (activeGroup === deleteGroup.id) setActiveGroup('all');
       load();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -270,7 +248,6 @@ function LinksContent() {
       const res = await fetch(`/api/links/${deleteTarget.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('删除失败');
       toast('友链已删除');
-      if (editing?.id === deleteTarget.id) setEditing(null);
       setDeleteTarget(null);
       load();
     } catch (err) {
@@ -279,7 +256,7 @@ function LinksContent() {
   }
 
   function toggleSelect(id: string) {
-    setSelected((prev) => {
+    setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -287,363 +264,340 @@ function LinksContent() {
     });
   }
 
-  const allSelected = visible.length > 0 && visible.every((item) => selected.has(item.id));
-
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
-        <LinkEditor
-          key={editing?.id ?? 'new'}
-          groups={groups}
-          editing={editing as LinkEditorItem | null}
-          defaultGroupId={activeGroup !== 'all' && activeGroup !== 'ungrouped' ? activeGroup : null}
-          onSaved={(message) => {
-            toast(message);
-            setEditing(null);
-            load();
-          }}
-          onError={(message) => toast(message, 'error')}
-          onCancel={() => setEditing(null)}
-        />
+    <div className="space-y-4">
+      {headerSlot &&
+        createPortal(
+          <a
+            href="/links"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            跳转到前台
+          </a>,
+          headerSlot
+        )}
 
-        <div className="space-y-3">
-          {/* 工具条 */}
-          <div className="anim-fade-in-up flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg p-3">
-            <button
-              type="button"
-              onClick={() => setGroupModal({ mode: 'create', name: '' })}
-              className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建分组
-            </button>
-            <button
-              type="button"
-              onClick={() => setImportOpen(true)}
-              className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              批量导入
-            </button>
-            <button
-              type="button"
-              onClick={() => setAppsOpen(true)}
-              className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-            >
-              <Inbox className="h-3.5 w-3.5" />
-              友链申请
-              {pendingCount > 0 && (
-                <span className="rounded-full bg-primary/10 px-1.5 text-[10px] font-medium text-primary">
-                  {pendingCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => verify()}
-              disabled={verifying}
-              className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:opacity-60"
-            >
-              {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-              检测全部
-            </button>
+      {/* 待审核提示 */}
+      {pendingCount > 0 && (
+        <div className="anim-fade-in flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/60 px-4 py-2.5 text-sm">
+          <span>有 {pendingCount} 条待审核的友链申请</span>
+          <Link
+            href="/console/links/applications"
+            className="text-xs font-medium text-primary transition-all duration-200 hover:underline active:scale-95"
+          >
+            查看并处理申请
+          </Link>
+        </div>
+      )}
 
-            <div className="ml-auto flex items-center gap-2">
-              <input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder="搜索名称或地址"
-                className="w-36 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-all duration-200 focus:border-primary sm:w-44"
-              />
-              <button
-                type="button"
-                onClick={load}
-                title="刷新"
-                className="rounded p-1.5 text-fg-muted transition-all duration-200 hover:bg-bg-secondary active:scale-90"
-              >
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
+      {/* 工具条 */}
+      <div className="anim-fade-in-up flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setGroupModal({ mode: 'create', name: '' })}
+            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            新建分组
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (groups.length < 2) {
+                toast('至少需要两个分组才能调整排序', 'error');
+                return;
+              }
+              setSorting({ type: 'groups' });
+            }}
+            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            调整排序
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            批量导入
+          </button>
+          <Link
+            href="/console/links/applications"
+            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            友链申请
+          </Link>
+          <button
+            type="button"
+            onClick={() => verify()}
+            disabled={verifying}
+            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:opacity-60"
+          >
+            {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+            检测全部
+          </button>
+          <Link
+            href="/console/feeds"
+            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+          >
+            <Rss className="h-3.5 w-3.5" />
+            订阅动态
+          </Link>
+        </div>
 
-          {/* 分组与状态筛选 */}
-          <div className="anim-fade-in-up flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'all', name: `全部 ${links.length}` },
-              { id: 'ungrouped', name: `未分组 ${links.filter((l) => groupOf(l) === null).length}` },
-              ...groups.map((group) => ({
-                id: group.id,
-                name: `${group.name} ${links.filter((l) => groupOf(l) === group.id).length}`,
-              })),
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveGroup(tab.id);
-                  setEditing(null);
-                }}
-                className={`rounded-full px-3 py-1.5 text-xs transition-all duration-200 active:scale-95 ${
-                  activeGroup === tab.id
-                    ? 'bg-primary/10 font-medium text-primary'
-                    : 'text-fg-muted hover:bg-bg-secondary'
-                }`}
-              >
-                {tab.name}
-              </button>
-            ))}
-            {activeGroup !== 'all' && activeGroup !== 'ungrouped' && (
-              <span className="ml-1 flex items-center gap-0.5">
-                <button
-                  type="button"
-                  title="重命名分组"
-                  onClick={() => {
-                    const group = groups.find((g) => g.id === activeGroup);
-                    setGroupModal({ mode: 'edit', id: activeGroup, name: group?.name ?? '' });
-                  }}
-                  className="rounded p-1.5 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="删除分组"
-                  onClick={() => setDeleteGroup(groups.find((g) => g.id === activeGroup) ?? null)}
-                  className="rounded p-1.5 text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {FILTERS.map((item) => (
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 rounded border border-line p-0.5">
+            {STATUS_FILTERS.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setFilter(item.key)}
-                className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
-                  filter === item.key
-                    ? 'bg-bg-secondary font-medium text-fg'
-                    : 'text-fg-muted hover:text-fg'
+                className={`rounded px-2 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                  filter === item.key ? 'bg-primary/10 font-medium text-primary' : 'text-fg-muted hover:text-fg'
                 }`}
               >
                 {item.label}
               </button>
             ))}
-            {canDrag && <span className="text-xs text-fg-muted">可拖拽排序</span>}
           </div>
-
-          {/* 批量操作条 */}
-          {selected.size > 0 && (
-            <div className="anim-fade-in flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-xs">
-              <span className="font-medium text-primary">已选 {selected.size} 项</span>
-              <button type="button" onClick={() => batch('publish')} className="rounded px-2 py-1 transition-all duration-200 hover:bg-bg active:scale-95">
-                发布
-              </button>
-              <button type="button" onClick={() => batch('hide')} className="rounded px-2 py-1 transition-all duration-200 hover:bg-bg active:scale-95">
-                隐藏
-              </button>
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  if (e.target.value) batch('move', e.target.value === 'none' ? null : e.target.value);
-                  e.target.value = '';
-                }}
-                className="rounded border border-line bg-bg px-2 py-1"
-              >
-                <option value="">移动到分组…</option>
-                <option value="none">未分组</option>
-                {groups.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => verify([...selected])}
-                disabled={verifying}
-                className="rounded px-2 py-1 transition-all duration-200 hover:bg-bg active:scale-95 disabled:opacity-60"
-              >
-                检测
-              </button>
-              <button
-                type="button"
-                onClick={() => batch('delete')}
-                className="rounded px-2 py-1 text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95"
-              >
-                删除
-              </button>
-              <button type="button" onClick={() => setSelected(new Set())} className="ml-auto rounded px-2 py-1 text-fg-muted hover:text-fg">
-                取消选择
-              </button>
-            </div>
-          )}
-
-          {/* 列表 */}
-          {loading ? (
-            <div className="space-y-3">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="skeleton h-20 w-full" />
-              ))}
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="anim-fade-in rounded-lg border border-dashed border-line px-6 py-16 text-center text-fg-muted">
-              <Globe className="mx-auto h-10 w-10 text-fg-muted/40" strokeWidth={1.5} />
-              <p className="mt-3 text-sm">没有符合条件的友链</p>
-            </div>
-          ) : (
-            <div className="stagger space-y-2">
-              {visible.map((item) => {
-                const isDragging = dragId === item.id;
-                const isDropTarget = dropId === item.id && dragId !== null && dragId !== item.id;
-                return (
-                  <div
-                    key={item.id}
-                    draggable={canDrag}
-                    onDragStart={() => canDrag && setDragId(item.id)}
-                    onDragEnd={() => {
-                      setDragId(null);
-                      setDropId(null);
-                    }}
-                    onDragOver={(e) => {
-                      if (canDrag && dragId && dragId !== item.id) {
-                        e.preventDefault();
-                        setDropId(item.id);
-                      }
-                    }}
-                    onDragLeave={() => setDropId((cur) => (cur === item.id ? null : cur))}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (canDrag) handleDrop(item);
-                    }}
-                    className={`group flex flex-wrap items-center gap-3 rounded-lg border bg-bg p-4 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-md sm:flex-nowrap ${
-                      editing?.id === item.id ? 'border-primary/60 ring-1 ring-primary/20' : 'border-line'
-                    } ${isDragging ? 'scale-[0.98] opacity-40' : ''} ${
-                      isDropTarget ? 'border-primary border-dashed ring-2 ring-primary/30' : ''
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selected.has(item.id)}
-                      onChange={() => toggleSelect(item.id)}
-                      className="h-4 w-4 shrink-0"
-                      aria-label={`选择 ${item.name}`}
-                    />
-                    {canDrag && (
-                      <span className="hidden shrink-0 cursor-grab text-fg-muted/50 transition-colors hover:text-primary active:cursor-grabbing sm:block">
-                        <GripVertical className="h-4 w-4" />
-                      </span>
-                    )}
-                    {item.logo ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={item.logo} alt={item.name} className="h-10 w-10 shrink-0 rounded-lg border border-line object-cover" />
-                    ) : (
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-bg-secondary">
-                        <Globe className="h-5 w-5 text-fg-muted" />
-                      </span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-medium transition-colors duration-200 hover:text-primary"
-                        >
-                          {item.name}
-                          <ExternalLink className="h-3 w-3 text-fg-muted" />
-                        </a>
-                        {item.checkState === 'INACCESSIBLE' && (
-                          <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] text-red-500" title={item.checkError ?? ''}>
-                            访问异常
-                          </span>
-                        )}
-                        {item.backlinkState === 'MISSING' && (
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
-                            无反链
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 truncate text-xs text-fg-muted">{item.description || item.url}</p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2 text-xs text-fg-muted">
-                      <button
-                        type="button"
-                        onClick={() => verify([item.id])}
-                        title="检测这个链接"
-                        className="rounded px-1.5 py-0.5 font-mono transition-all duration-200 hover:bg-bg-secondary active:scale-90"
-                      >
-                        {item.checkStatusCode ?? '—'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await fetch(`/api/links/${item.id}`, {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              status: item.status === 'PUBLISHED' ? 'HIDDEN' : 'PUBLISHED',
-                            }),
-                          });
-                          if (res.ok) {
-                            toast(item.status === 'PUBLISHED' ? '已隐藏' : '已发布');
-                            load();
-                          } else {
-                            toast('操作失败', 'error');
-                          }
-                        }}
-                        className={`rounded-full px-2 py-0.5 font-medium transition-all duration-200 active:scale-95 ${
-                          item.status === 'PUBLISHED'
-                            ? 'bg-emerald-50 text-emerald-600'
-                            : 'bg-bg-secondary text-fg-muted'
-                        }`}
-                      >
-                        {item.status === 'PUBLISHED' ? '已发布' : '已隐藏'}
-                      </button>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        title="编辑"
-                        onClick={() => setEditing(item)}
-                        className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        title="删除"
-                        onClick={() => setDeleteTarget(item)}
-                        className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {visible.length > 0 && (
-            <label className="flex items-center gap-2 px-1 text-xs text-fg-muted">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={() => {
-                  if (allSelected) setSelected(new Set());
-                  else setSelected(new Set(visible.map((item) => item.id)));
-                }}
-                className="h-4 w-4"
-              />
-              全选当前列表
-            </label>
-          )}
+          <button
+            type="button"
+            onClick={load}
+            title="刷新"
+            className="rounded p-1.5 text-fg-muted transition-all duration-200 hover:bg-bg-secondary active:scale-90"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
+
+      {/* 分组卡片 */}
+      {loading ? (
+        <div className="space-y-3">
+          {[0, 1].map((i) => (
+            <div key={i} className="skeleton h-40 w-full" />
+          ))}
+        </div>
+      ) : (
+        <div className="stagger space-y-4">
+          {sections.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-line bg-bg py-12 text-center text-sm text-fg-muted">
+              暂无符合条件的链接
+            </div>
+          ) : (
+            sections.map((section) => {
+              const selectMode = selectKey === section.key;
+              const selectedInSection = section.links.filter((link) => selectedIds.has(link.id));
+              return (
+                <section
+                  key={section.key}
+                  className="anim-fade-in-up overflow-hidden rounded-lg border border-line bg-bg"
+                >
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">
+                        {section.name}
+                        <span className="ml-1 font-normal text-fg-muted">（{section.links.length}）</span>
+                      </span>
+
+                      {selectMode ? (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedIds(new Set(section.links.map((link) => link.id)))}
+                            className="rounded border border-line px-2 py-1 transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+                          >
+                            全选
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedIds(new Set())}
+                            className="rounded border border-line px-2 py-1 transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+                          >
+                            清空选择
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedInSection.length === 0 || verifying}
+                            onClick={() => verify(selectedInSection.map((link) => link.id))}
+                            className="rounded border border-line px-2 py-1 transition-all duration-200 hover:bg-bg-secondary active:scale-95 disabled:opacity-50"
+                          >
+                            检测
+                          </button>
+                          <DropdownMenu
+                            ariaLabel="移动到分组"
+                            trigger={<span>移动</span>}
+                            triggerClassName="rounded border border-line px-2 py-1 text-xs transition-all duration-200 hover:bg-bg-secondary"
+                            items={[
+                              {
+                                key: '__ungrouped',
+                                label: '未分组',
+                                disabled: section.key === UNGROUPED,
+                                onSelect: () => batch('move', null),
+                              },
+                              ...groups
+                                .filter((group) => group.id !== section.key)
+                                .map((group) => ({
+                                  key: group.id,
+                                  label: group.name,
+                                  onSelect: () => batch('move', group.id),
+                                })),
+                            ]}
+                          />
+                          <button
+                            type="button"
+                            disabled={selectedInSection.length === 0}
+                            onClick={() => batch('delete')}
+                            className="rounded border border-red-200 px-2 py-1 text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95 disabled:opacity-50"
+                          >
+                            删除
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectKey(null);
+                              setSelectedIds(new Set());
+                            }}
+                            className="rounded px-2 py-1 text-fg-muted transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+                          >
+                            取消
+                          </button>
+                          {selectedInSection.length > 0 && (
+                            <span className="text-fg-muted">已选 {selectedInSection.length}</span>
+                          )}
+                        </div>
+                      ) : (
+                        <DropdownMenu
+                          ariaLabel="更多操作"
+                          trigger={<MoreHorizontal className="h-4 w-4" />}
+                          items={[
+                            ...(section.links.length > 0
+                              ? [
+                                  {
+                                    key: 'sort',
+                                    label: '排序',
+                                    onSelect: () => setSorting({ type: 'links', groupKey: section.key }),
+                                  },
+                                  {
+                                    key: 'select',
+                                    label: '批量选择',
+                                    onSelect: () => {
+                                      setSelectKey(section.key);
+                                      setSelectedIds(new Set());
+                                    },
+                                  },
+                                  {
+                                    key: 'verify',
+                                    label: '检测本组',
+                                    onSelect: () => verify(section.links.map((link) => link.id)),
+                                  },
+                                ]
+                              : []),
+                            ...(section.group
+                              ? [
+                                  {
+                                    key: 'editGroup',
+                                    label: '编辑分组',
+                                    onSelect: () =>
+                                      setGroupModal({
+                                        mode: 'edit',
+                                        id: section.group!.id,
+                                        name: section.group!.name,
+                                      }),
+                                  },
+                                  {
+                                    key: 'deleteGroup',
+                                    label: '删除分组',
+                                    danger: true,
+                                    onSelect: () => setDeleteGroup(section.group),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditor({
+                          link: null,
+                          groupId: section.key === UNGROUPED ? null : section.key,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      新建
+                    </button>
+                  </header>
+
+                  {section.links.length === 0 ? (
+                    <p className="px-4 py-4 text-center text-sm text-fg-muted">此分组下暂无链接</p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2.5 p-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      {section.links.map((link) => (
+                        <LinkBadge
+                          key={link.id}
+                          link={link}
+                          selectMode={selectMode}
+                          selected={selectedIds.has(link.id)}
+                          onToggle={() => toggleSelect(link.id)}
+                          onEdit={() => setEditor({ link, groupId: link.groupId })}
+                          onDelete={() => setDeleteTarget(link)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* 新建 / 编辑链接 */}
+      <Modal
+        open={!!editor}
+        onClose={() => setEditor(null)}
+        title={editor?.link ? '编辑链接' : '新建链接'}
+        maxWidth="max-w-xl"
+      >
+        <LinkForm
+          key={editor?.link?.id ?? `new-${editor?.groupId ?? ''}`}
+          groups={groups}
+          editing={editor?.link as LinkFormItem | null}
+          defaultGroupId={editor?.groupId ?? null}
+          onSaved={(message) => {
+            toast(message);
+            setEditor(null);
+            load();
+          }}
+          onFetched={(message) => toast(message)}
+          onError={(message) => toast(message, 'error')}
+        />
+      </Modal>
+
+      <SortDialog
+        open={!!sorting}
+        title={
+          sorting?.type === 'groups'
+            ? '调整分组排序'
+            : `排序 · ${sections.find((section) => section.key === (sorting as { groupKey?: string })?.groupKey)?.name ?? ''}`
+        }
+        type={sorting?.type === 'groups' ? 'groups' : 'links'}
+        items={sortItems}
+        onClose={() => setSorting(null)}
+        onSaved={(message) => {
+          toast(message);
+          load();
+        }}
+        onError={(message) => toast(message, 'error')}
+      />
 
       <LinkImportModal
         open={importOpen}
@@ -656,17 +610,7 @@ function LinksContent() {
         onError={(message) => toast(message, 'error')}
       />
 
-      <LinkApplicationsModal
-        open={appsOpen}
-        groups={groups}
-        onClose={() => setAppsOpen(false)}
-        onChanged={(message) => {
-          toast(message);
-          load();
-        }}
-        onError={(message) => toast(message, 'error')}
-      />
-
+      {/* 新建 / 重命名分组 */}
       <Modal
         open={!!groupModal}
         onClose={() => setGroupModal(null)}
@@ -702,7 +646,7 @@ function LinksContent() {
 
       <ConfirmDialog
         open={!!deleteTarget}
-        message={`确定删除友链「${deleteTarget?.name ?? ''}」吗？`}
+        message={`确定删除友链「${deleteTarget?.name ?? ''}」吗？删除之后将无法恢复。`}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={removeLink}
       />
@@ -726,24 +670,32 @@ function LinksContent() {
               onClick={() => removeGroup(false)}
               className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
             >
-              仅删分组
+              仅删除分组
             </button>
             <button
               type="button"
               onClick={() => removeGroup(true)}
               className="inline-flex items-center gap-1.5 rounded bg-red-500 px-4 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-red-600 active:scale-95"
             >
-              <X className="h-4 w-4" />
-              连友链一起删
+              <Trash2 className="h-4 w-4" />
+              删除分组及链接
             </button>
           </div>
         }
       >
         <p className="text-sm text-fg-muted">
-          「{deleteGroup?.name}」组内共有 {deleteGroup?._count?.links ?? 0} 条友链。
-          仅删分组时，组内友链会转为未分组并继续展示。
+          「{deleteGroup?.name}」组内共有 {links.filter((link) => link.groupId === deleteGroup?.id).length} 条友链。
+          仅删除分组时，组内友链会变为未分组并继续展示。
         </p>
       </Modal>
+
+      {/* 隐藏的加载指示，避免批量操作时无反馈 */}
+      {verifying && (
+        <p className="flex items-center gap-2 text-xs text-fg-muted">
+          <Activity className="h-3.5 w-3.5 animate-pulse text-primary" />
+          正在检测链接，请稍候
+        </p>
+      )}
     </div>
   );
 }

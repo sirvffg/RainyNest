@@ -42,7 +42,7 @@ export async function checkLink(
   };
 
   try {
-    const response = await safeFetch(url, { maxBytes: 64 * 1024, timeoutMs: 8000 });
+    const response = await safeFetch(url, { maxBytes: 64 * 1024, timeoutMs: 12000 });
     result.statusCode = response.status;
     result.finalUrl = response.url;
     if (response.status >= 400) {

@@ -20,6 +20,7 @@ import {
   Images,
   LayoutDashboard,
   Link2,
+  Rss,
   ListTree,
   Loader2,
   LogOut,
@@ -82,6 +83,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/console/gallery', title: '相册', icon: Images },
       { href: '/console/links', title: '友链', icon: Link2 },
+      { href: '/console/feeds', title: '订阅', icon: Rss },
       { href: '/console/system/menu', title: '菜单', icon: ListTree },
     ],
   },
@@ -117,6 +119,7 @@ const ROLE_LABELS: Record<string, string> = {
 const POST_LIST_ROUTES = new Set(['/console/posts', '/console/posts/article']);
 
 const CONTENT_TITLES: { prefix: string; title: string; icon: LucideIcon }[] = [
+  { prefix: '/console/links/applications', title: '友链申请', icon: Link2 },
   { prefix: '/console/posts/article', title: '文章', icon: FileText },
   { prefix: '/console/posts/categories', title: '分类', icon: FolderOpen },
   { prefix: '/console/posts/tags', title: '标签', icon: Tags },
@@ -304,6 +307,17 @@ export default function ConsoleShell({
     return arr;
   }, [navItems]);
 
+  // 最长前缀命中才算激活，避免相邻路由（如 /console/links 与 /console/feeds）同时高亮
+  const activeNavHref = useMemo(() => {
+    let best = '';
+    for (const group of navGroups) {
+      for (const item of group.items) {
+        if (isActive(pathname, item.href) && item.href.length > best.length) best = item.href;
+      }
+    }
+    return best;
+  }, [navGroups, pathname]);
+
   // 搜索过滤菜单
   const filteredGroups = useMemo(() => {
     const kw = filter.trim().toLowerCase();
@@ -440,7 +454,7 @@ export default function ConsoleShell({
                     <div className="relative pb-1">
                       <div className="stagger relative space-y-0.5">
                         {group.items.map((item) => {
-                          const active = isActive(pathname, item.href);
+                          const active = activeNavHref === item.href;
                           const Icon = item.icon;
                           const pluginName = navItems.find((p) => p.href === item.href)?.pluginName;
                           return (
@@ -518,7 +532,7 @@ export default function ConsoleShell({
             </span>
           </h1>
           {/* 页面级操作插槽（编辑器通过 Portal 注入） */}
-          <div id="console-header-actions" className="ml-auto flex items-center gap-2" />
+          <div id="console-header-actions" className="ml-auto flex shrink-0 items-center gap-2" />
         </header>
 
         <main
