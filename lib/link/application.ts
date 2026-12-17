@@ -127,6 +127,7 @@ export async function approveLinkApplication(
         url,
         logo: normalizeHttpUrl(options.logo) ?? application.logo,
         description: shorten(options.description, 500) ?? application.description,
+        contact: application.email,
         groupId,
         order: (maxOrder._max.order ?? -1) + 1,
         status: 'PUBLISHED',

@@ -425,6 +425,8 @@ model Link {
   url         String
   logo        String?
   description String?
+  // 联系方式：邮箱 / TG / 微信等，仅后台可见
+  contact     String?
   groupId     String?
   order       Int        @default(0)
   status      String     @default("PUBLISHED")

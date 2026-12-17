@@ -13,6 +13,7 @@ export interface LinkFormItem {
   url: string;
   logo: string | null;
   description: string | null;
+  contact?: string | null;
   groupId: string | null;
   order: number;
   status: string;
@@ -44,6 +45,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
     url: '',
     logo: '',
     description: '',
+    contact: '',
     groupId: '',
     status: 'PUBLISHED',
     backlinkScanUrl: '',
@@ -58,6 +60,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
       url: editing?.url ?? '',
       logo: editing?.logo ?? '',
       description: editing?.description ?? '',
+      contact: editing?.contact ?? '',
       groupId: editing?.groupId ?? defaultGroupId ?? '',
       status: editing?.status ?? 'PUBLISHED',
       backlinkScanUrl: editing?.backlinkScanUrl ?? '',
@@ -105,6 +108,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
           url: form.url.trim(),
           logo: form.logo || null,
           description: form.description || null,
+          contact: form.contact || null,
           groupId: form.groupId || null,
           status: form.status,
           backlinkScanUrl: form.backlinkScanUrl || null,
@@ -159,6 +163,17 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
       <div className="space-y-1.5">
         <label className="text-sm text-fg-muted">站点图标</label>
         <ImageInput value={form.logo} onChange={(v) => setForm((f) => ({ ...f, logo: v }))} placeholder="Logo URL 或上传" />
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="text-sm text-fg-muted">联系方式</label>
+        <input
+          type="text"
+          value={form.contact}
+          onChange={(e) => setForm((f) => ({ ...f, contact: e.target.value }))}
+          placeholder="邮箱 / Telegram / 微信（仅后台可见）"
+          className={inputClass}
+        />
       </div>
 
       <div className="space-y-1.5">

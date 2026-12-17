@@ -147,6 +147,7 @@ const HTML_CONTENT = `<!doctype html>
     <h2>内嵌站点组件</h2>
     <p class="desc">写一个占位标签 由站点服务端渲染真实数据 组件内链接跳转整站</p>
     <rn-posts limit="3" order="latest" />
+    <rn-link-apply />
   </section>
 
   <section class="panel reveal">

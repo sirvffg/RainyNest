@@ -41,10 +41,10 @@ interface GroupRow {
 
 type StatusFilter = 'all' | 'error' | 'backlink';
 
-const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'error', label: '访问异常' },
-  { key: 'backlink', label: '无正常反链' },
+const STATUS_FILTERS: { key: StatusFilter; label: string; short: string }[] = [
+  { key: 'all', label: '全部', short: '全部' },
+  { key: 'error', label: '访问异常', short: '异常' },
+  { key: 'backlink', label: '无正常反链', short: '无反链' },
 ];
 
 /** 未分组卡片的固定 key */
@@ -299,7 +299,7 @@ function LinksContent() {
           <button
             type="button"
             onClick={() => setGroupModal({ mode: 'create', name: '' })}
-            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+            className="shrink-0 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
           >
             新建分组
           </button>
@@ -312,21 +312,21 @@ function LinksContent() {
               }
               setSorting({ type: 'groups' });
             }}
-            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+            className="shrink-0 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
           >
             调整排序
           </button>
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
           >
             <Upload className="h-3.5 w-3.5" />
             批量导入
           </button>
           <Link
             href="/console/links/applications"
-            className="rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+            className="shrink-0 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
           >
             友链申请
           </Link>
@@ -334,32 +334,33 @@ function LinksContent() {
             type="button"
             onClick={() => verify()}
             disabled={verifying}
-            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:opacity-60"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:opacity-60"
           >
             {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
             检测全部
           </button>
           <Link
             href="/console/feeds"
-            className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
           >
             <Rss className="h-3.5 w-3.5" />
             订阅动态
           </Link>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded border border-line p-0.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1 rounded border border-line p-0.5">
             {STATUS_FILTERS.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setFilter(item.key)}
-                className={`rounded px-2 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                className={`shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs transition-all duration-200 active:scale-95 ${
                   filter === item.key ? 'bg-primary/10 font-medium text-primary' : 'text-fg-muted hover:text-fg'
                 }`}
               >
-                {item.label}
+                <span className="hidden sm:inline">{item.label}</span>
+                <span className="sm:hidden">{item.short}</span>
               </button>
             ))}
           </div>

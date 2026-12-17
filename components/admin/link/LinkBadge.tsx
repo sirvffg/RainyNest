@@ -1,7 +1,7 @@
 'use client';
 
 // components/admin/link/LinkBadge.tsx — 友链徽章（仿 Halo 链接卡片：图标 + 名称 + 地址 + 状态行）
-import { Activity, ExternalLink, Globe, Link2, Pencil, Trash2 } from 'lucide-react';
+import { Activity, ExternalLink, Globe, Link2, Mail, Pencil, Trash2 } from 'lucide-react';
 
 export interface LinkBadgeData {
   id: string;
@@ -9,6 +9,7 @@ export interface LinkBadgeData {
   url: string;
   logo: string | null;
   description: string | null;
+  contact?: string | null;
   status: string;
   checkState: string;
   checkStatusCode: number | null;
@@ -117,6 +118,12 @@ export default function LinkBadge({ link, selectMode, selected, onToggle, onEdit
           <span className={`inline-flex items-center gap-1 ${backlink.className}`} title={backlink.title}>
             <Link2 className="h-3 w-3 opacity-80" />
             {backlink.label}
+          </span>
+        )}
+        {link.contact && (
+          <span className="inline-flex min-w-0 items-center gap-1 text-fg-muted" title={`联系方式：${link.contact}`}>
+            <Mail className="h-3 w-3 shrink-0 opacity-80" />
+            <span className="max-w-[9rem] truncate">{link.contact}</span>
           </span>
         )}
         {!selectMode && (

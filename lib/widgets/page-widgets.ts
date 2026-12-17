@@ -1,5 +1,6 @@
 // lib/widgets/page-widgets.ts — HTML 页面内嵌站级组件（<rn-*> 占位符服务端渲染）
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 
 type AttrMap = Record<string, string>;
 
@@ -95,7 +96,23 @@ const WIDGET_CSS = `<style data-rn-widgets>
 .rnw-share button:hover{border-color:#bfdbfe;color:#2563eb;transform:translateY(-1px)}
 .rnw-moment{border:1px solid #e5eaf3;border-radius:14px;background:#fff;padding:14px 16px;font-size:13.5px;line-height:1.7;color:#334155}
 .rnw-moment .rnw-meta{margin-top:8px}
-@media (prefers-reduced-motion:reduce){.rnw-card,.rnw-chip,.rnw-share button{transition:none}}
+.rnw-form{border:1px solid #e5eaf3;border-radius:14px;background:#fff;padding:18px}
+.rnw-form-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-top:12px}
+.rnw-input{width:100%;box-sizing:border-box;border:1px solid #e5eaf3;border-radius:10px;background:#fff;padding:9px 12px;font-size:13.5px;color:#0f172a;outline:none;font-family:inherit;transition:border-color .2s ease,box-shadow .2s ease}
+.rnw-input:focus{border-color:#93c5fd;box-shadow:0 0 0 3px rgba(59,130,246,.15)}
+.rnw-form-wide{grid-column:1/-1}
+.rnw-captcha{display:flex;align-items:center;gap:8px}
+.rnw-captcha-img{width:104px;height:38px;flex:0 0 104px;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid #e5eaf3;border-radius:10px;background:#f8fafc;cursor:pointer;font-size:11px;color:#94a3b8}
+.rnw-captcha-img svg{width:100%;height:100%;display:block}
+.rnw-captcha-img img{width:100%;height:100%;object-fit:cover;display:block}
+.rnw-form-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
+.rnw-btn{border:0;border-radius:10px;background:#3b82f6;color:#fff;font-size:13px;padding:9px 18px;cursor:pointer;transition:transform .2s ease,opacity .2s ease}
+.rnw-btn:active{transform:scale(.96)}
+.rnw-btn[disabled]{opacity:.6;cursor:not-allowed}
+.rnw-msg{font-size:12px;color:#94a3b8}
+.rnw-msg.ok{color:#2563eb}
+.rnw-msg.err{color:#ef4444}
+@media (prefers-reduced-motion:reduce){.rnw-card,.rnw-chip,.rnw-share button,.rnw-btn{transition:none}}
 </style>`;
 
 async function replaceTag(content: string, tag: string, fn: (attrs: AttrMap) => Promise<string>): Promise<string> {
@@ -193,8 +210,50 @@ async function renderLinks(attrs: AttrMap): Promise<string> {
     .join('')}</div>`;
 }
 
-async function renderMoments(attrs: AttrMap): Promise<string> {
-  const limit = num(attrs.limit, 5, 20);
+/** 友链申请表单：设置里关闭申请时整块不渲染 */
+async function renderLinkApply(): Promise<string> {
+  const site = await getSiteSetting();
+  if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) return '';
+
+  return (
+    `<div class="rnw-form">` +
+    `<div class="rnw-title">申请友链</div>` +
+    `<p class="rnw-msg" style="margin:4px 0 0">先添加本站为友链 再在这里提交 审核通过后展示</p>` +
+    `<form data-form novalidate>` +
+    `<div class="rnw-form-grid">` +
+    `<input class="rnw-input" data-field="name" placeholder="站点名称 *" maxlength="100" required />` +
+    `<input class="rnw-input" data-field="url" placeholder="站点地址 如 example.com *" required />` +
+    `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱（可选）" />` +
+    `<div class="rnw-captcha">` +
+    `<input class="rnw-input" data-field="captcha" placeholder="验证码 *" maxlength="20" autocomplete="off" required />` +
+    `<div class="rnw-captcha-img" data-cap title="换一张">加载中</div>` +
+    `</div>` +
+    `<textarea class="rnw-input rnw-form-wide" data-field="description" rows="2" maxlength="500" placeholder="一句话介绍你的站点（可选）"></textarea>` +
+    `</div>` +
+    `<div class="rnw-form-actions">` +
+    `<span class="rnw-msg" data-msg>同一站点只需申请一次</span>` +
+    `<button class="rnw-btn" type="submit" data-submit>提交申请</button>` +
+    `</div>` +
+    `</form>` +
+    `<script>(function(){var root=document.currentScript.parentElement;` +
+    `var form=root.querySelector('[data-form]'),cap=root.querySelector('[data-cap]'),msg=root.querySelector('[data-msg]'),btn=root.querySelector('[data-submit]');` +
+    `function field(k){return root.querySelector('[data-field="'+k+'"]').value.trim()}` +
+    `function loadCap(){cap.textContent='加载中';fetch('/api/links/applications/captcha',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(d&&d.svg){cap.innerHTML='<img src="'+d.svg+'" alt="验证码" style="width:100%;height:100%;object-fit:cover" />'}else{cap.textContent='点击重试'}}).catch(function(){cap.textContent='点击重试'})}` +
+    `cap.addEventListener('click',loadCap);loadCap();` +
+    `form.addEventListener('submit',function(e){e.preventDefault();if(btn.disabled)return;` +
+    `var body={name:field('name'),url:field('url'),email:field('email'),description:field('description'),captcha:field('captcha')};` +
+    `btn.disabled=true;msg.className='rnw-msg';msg.textContent='提交中…';` +
+    `fetch('/api/links/applications',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})` +
+    `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})})` +
+    `.then(function(res){if(!res.ok)throw new Error(res.data&&res.data.error?res.data.error:'提交失败');` +
+    `root.innerHTML='<div class="rnw-msg ok">申请已提交 审核通过后会出现在友链里</div>'})` +
+    `.catch(function(err){msg.className='rnw-msg err';msg.textContent=err.message;btn.disabled=false;loadCap()})});` +
+    `})();<\/script>` +
+    `</div>`
+  );
+}
+
+async function renderMoments(attrs: AttrMap): Promise<string> {  const limit = num(attrs.limit, 5, 20);
   const list = await db.moment.findMany({
     where: { status: 'PUBLISHED' },
     orderBy: { createdAt: 'desc' },
@@ -303,6 +362,13 @@ registerPageWidget({
   description: '友情链接卡片 新窗口打开',
   examples: [{ usage: '<rn-links limit="8" />', note: '友链卡片' }],
   render: renderLinks,
+});
+registerPageWidget({
+  tag: 'rn-link-apply',
+  name: '友链申请表单',
+  description: '友链申请表 设置里开启申请后生效',
+  examples: [{ usage: '<rn-link-apply />', note: '友链申请表 需在友链设置里开启申请' }],
+  render: () => renderLinkApply(),
 });
 registerPageWidget({
   tag: 'rn-moments',
