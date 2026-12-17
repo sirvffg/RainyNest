@@ -1,22 +1,74 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
-import { CloudRain, Lock, User, Mail, AtSign } from 'lucide-react';
+import { CloudRain, Lock, User, Mail, AtSign, Smartphone, ShieldCheck } from 'lucide-react';
 
 const inputCls =
   'w-full pl-10 pr-3 py-2.5 rounded border border-line bg-bg text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
-export default function RegisterForm() {
+export default function RegisterForm({
+  phoneRequired = false,
+  smsEnabled = false,
+}: {
+  phoneRequired?: boolean;
+  smsEnabled?: boolean;
+}) {
   const router = useRouter();
-  const [form, setForm] = useState({ username: '', email: '', displayName: '', password: '', confirm: '' });
+  const [form, setForm] = useState({
+    username: '',
+    email: '',
+    displayName: '',
+    password: '',
+    confirm: '',
+    phone: '',
+    phoneCode: '',
+  });
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  // 验证码倒计时
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const timer = setTimeout(() => setCountdown((n) => n - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [countdown]);
 
   function set(key: keyof typeof form) {
     return (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value });
+  }
+
+  async function sendCode() {
+    setError('');
+    setNotice('');
+    if (!form.phone.trim()) {
+      setError('请先填写手机号');
+      return;
+    }
+    setSending(true);
+    try {
+      const res = await fetch('/api/auth/sms-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: form.phone }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || '验证码发送失败');
+        return;
+      }
+      setCountdown(60);
+      setNotice('验证码已发送 请查收短信');
+    } catch {
+      setError('验证码发送失败 请稍后重试');
+    } finally {
+      setSending(false);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -25,6 +77,10 @@ export default function RegisterForm() {
 
     if (form.password !== form.confirm) {
       setError('两次输入的密码不一致');
+      return;
+    }
+    if (phoneRequired && !form.phoneCode.trim()) {
+      setError('请填写短信验证码');
       return;
     }
 
@@ -38,6 +94,8 @@ export default function RegisterForm() {
           email: form.email,
           displayName: form.displayName || undefined,
           password: form.password,
+          phone: form.phone.trim() || undefined,
+          phoneCode: form.phoneCode.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -108,6 +166,48 @@ export default function RegisterForm() {
                 className={inputCls}
               />
             </div>
+
+            {smsEnabled && (
+              <div className="space-y-3 anim-fade-in">
+                <div className="relative">
+                  <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                  <input
+                    type="tel"
+                    value={form.phone}
+                    onChange={set('phone')}
+                    placeholder={phoneRequired ? '手机号（必填）' : '手机号（选填）'}
+                    required={phoneRequired}
+                    autoComplete="tel"
+                    className={inputCls}
+                  />
+                </div>
+                {form.phone.trim() && (
+                  <div className="flex gap-2 anim-fade-in">
+                    <div className="relative flex-1">
+                      <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                      <input
+                        type="text"
+                        value={form.phoneCode}
+                        onChange={set('phoneCode')}
+                        placeholder="短信验证码"
+                        maxLength={6}
+                        inputMode="numeric"
+                        className={inputCls}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={sendCode}
+                      disabled={sending || countdown > 0}
+                      className="shrink-0 rounded border border-line px-3 py-2 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+                    >
+                      {countdown > 0 ? `${countdown}s` : sending ? '发送中' : '发送验证码'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="relative">
               <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
               <input
@@ -135,6 +235,7 @@ export default function RegisterForm() {
               />
             </div>
 
+            {notice && <p className="text-sm text-primary anim-fade-in">{notice}</p>}
             {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
             <button

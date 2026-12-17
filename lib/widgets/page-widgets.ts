@@ -109,6 +109,11 @@ const WIDGET_CSS = `<style data-rn-widgets>
 .rnw-btn{border:0;border-radius:10px;background:#3b82f6;color:#fff;font-size:13px;padding:9px 18px;cursor:pointer;transition:transform .2s ease,opacity .2s ease}
 .rnw-btn:active{transform:scale(.96)}
 .rnw-btn[disabled]{opacity:.6;cursor:not-allowed}
+.rnw-email{grid-column:1/-1}
+.rnw-email-row{display:flex;align-items:center;gap:8px}
+.rnw-email-row .rnw-input{flex:1;min-width:0}
+.rnw-btn-ghost{flex:0 0 auto;background:#fff;color:#2563eb;border:1px solid #e5eaf3;white-space:nowrap}
+.rnw-btn-ghost:hover{border-color:#bfdbfe}
 .rnw-msg{font-size:12px;color:#94a3b8}
 .rnw-msg.ok{color:#2563eb}
 .rnw-msg.err{color:#ef4444}
@@ -215,6 +220,61 @@ async function renderLinkApply(): Promise<string> {
   const site = await getSiteSetting();
   if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) return '';
 
+  const mode = (value: string) =>
+    value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional';
+  const logoMode = mode(site.linkApplyLogoField);
+  const emailMode = mode(site.linkApplyEmailField);
+  const descriptionMode = mode(site.linkApplyDescriptionField);
+  const feedMode = mode(site.linkApplyFeedField);
+  const mark = (value: string) => (value === 'required' ? ' *' : '');
+  const need = (value: string) => (value === 'required' ? ' required' : '');
+  // 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码
+  const contactVerify =
+    site.linkApplyContactVerify === 'sms'
+      ? 'sms'
+      : site.linkApplyContactVerify === 'email'
+        ? 'email'
+        : 'none';
+  // 短信验证时手机号强制必填
+  const phoneMode = contactVerify === 'sms' ? 'required' : mode(site.linkApplyPhoneField);
+
+  const logoField =
+    logoMode === 'hidden'
+      ? ''
+      : `<input class="rnw-input" data-field="logo" placeholder="站点图标 URL${mark(logoMode)}"${need(logoMode)} />`;
+  const emailField =
+    emailMode === 'hidden' && contactVerify !== 'email'
+      ? ''
+      : contactVerify === 'email'
+        ? `<div class="rnw-email">` +
+          `<div class="rnw-email-row">` +
+          `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱 用于接收验证码 *" required />` +
+          `<button class="rnw-btn rnw-btn-ghost" type="button" data-send="email">获取验证码</button>` +
+          `</div>` +
+          `<input class="rnw-input" data-field="emailCode" placeholder="邮箱验证码 *" maxlength="10" autocomplete="off" style="display:none;margin-top:8px" />` +
+          `</div>`
+        : `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱${mark(emailMode)}"${need(emailMode)} />`;
+  const phoneField =
+    phoneMode === 'hidden' && contactVerify !== 'sms'
+      ? ''
+      : contactVerify === 'sms'
+        ? `<div class="rnw-email">` +
+          `<div class="rnw-email-row">` +
+          `<input class="rnw-input" data-field="phone" type="tel" placeholder="手机号 用于接收验证码 *" required />` +
+          `<button class="rnw-btn rnw-btn-ghost" type="button" data-send="sms">获取验证码</button>` +
+          `</div>` +
+          `<input class="rnw-input" data-field="smsCode" placeholder="短信验证码 *" maxlength="10" autocomplete="off" inputmode="numeric" style="display:none;margin-top:8px" />` +
+          `</div>`
+        : `<input class="rnw-input" data-field="phone" type="tel" placeholder="手机号${mark(phoneMode)}"${need(phoneMode)} />`;
+  const feedField =
+    feedMode === 'hidden'
+      ? ''
+      : `<input class="rnw-input" data-field="feed" placeholder="订阅地址 如 example.com/feed${mark(feedMode)}"${need(feedMode)} />`;
+  const descriptionField =
+    descriptionMode === 'hidden'
+      ? ''
+      : `<textarea class="rnw-input rnw-form-wide" data-field="description" rows="2" maxlength="500" placeholder="一句话介绍你的站点${mark(descriptionMode)}"${need(descriptionMode)}></textarea>`;
+
   return (
     `<div class="rnw-form">` +
     `<div class="rnw-title">申请友链</div>` +
@@ -223,12 +283,15 @@ async function renderLinkApply(): Promise<string> {
     `<div class="rnw-form-grid">` +
     `<input class="rnw-input" data-field="name" placeholder="站点名称 *" maxlength="100" required />` +
     `<input class="rnw-input" data-field="url" placeholder="站点地址 如 example.com *" required />` +
-    `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱（可选）" />` +
+    logoField +
+    emailField +
+    phoneField +
+    feedField +
     `<div class="rnw-captcha">` +
     `<input class="rnw-input" data-field="captcha" placeholder="验证码 *" maxlength="20" autocomplete="off" required />` +
     `<div class="rnw-captcha-img" data-cap title="换一张">加载中</div>` +
     `</div>` +
-    `<textarea class="rnw-input rnw-form-wide" data-field="description" rows="2" maxlength="500" placeholder="一句话介绍你的站点（可选）"></textarea>` +
+    descriptionField +
     `</div>` +
     `<div class="rnw-form-actions">` +
     `<span class="rnw-msg" data-msg>同一站点只需申请一次</span>` +
@@ -237,11 +300,23 @@ async function renderLinkApply(): Promise<string> {
     `</form>` +
     `<script>(function(){var root=document.currentScript.parentElement;` +
     `var form=root.querySelector('[data-form]'),cap=root.querySelector('[data-cap]'),msg=root.querySelector('[data-msg]'),btn=root.querySelector('[data-submit]');` +
-    `function field(k){return root.querySelector('[data-field="'+k+'"]').value.trim()}` +
+    `function field(k){var el=root.querySelector('[data-field="'+k+'"]');return el?el.value.trim():''}` +
     `function loadCap(){cap.textContent='加载中';fetch('/api/links/applications/captcha',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(d&&d.svg){cap.innerHTML='<img src="'+d.svg+'" alt="验证码" style="width:100%;height:100%;object-fit:cover" />'}else{cap.textContent='点击重试'}}).catch(function(){cap.textContent='点击重试'})}` +
     `cap.addEventListener('click',loadCap);loadCap();` +
+    `var send=root.querySelector('[data-send]');` +
+    `if(send){var kind=send.getAttribute('data-send');send.addEventListener('click',function(){if(send.disabled)return;` +
+    `var isSms=kind==='sms',value=field(isSms?'phone':'email');` +
+    `if(!value){msg.className='rnw-msg err';msg.textContent=isSms?'请先填写手机号':'请先填写联系邮箱';return}` +
+    `send.disabled=true;msg.className='rnw-msg';msg.textContent='发送中…';` +
+    `fetch(isSms?'/api/links/applications/sms-code':'/api/links/applications/email-code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(isSms?{phone:value}:{email:value})})` +
+    `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})}).then(function(res){if(!res.ok)throw new Error(res.data&&res.data.error?res.data.error:'验证码发送失败');` +
+    `var code=root.querySelector('[data-field="'+(isSms?'smsCode':'emailCode')+'"]');if(code)code.style.display='block';` +
+    `msg.className='rnw-msg ok';msg.textContent=isSms?'验证码已发送 请查收短信':'验证码已发送 请查收邮箱';` +
+    `var left=60;send.textContent=left+'s';var timer=setInterval(function(){left--;if(left<=0){clearInterval(timer);send.disabled=false;send.textContent='获取验证码'}else{send.textContent=left+'s'}},1000)` +
+    `}).catch(function(err){msg.className='rnw-msg err';msg.textContent=err.message;send.disabled=false})})}` +
     `form.addEventListener('submit',function(e){e.preventDefault();if(btn.disabled)return;` +
-    `var body={name:field('name'),url:field('url'),email:field('email'),description:field('description'),captcha:field('captcha')};` +
+    `var feed=field('feed');` +
+    `var body={name:field('name'),url:field('url'),logo:field('logo')||null,email:field('email')||null,phone:field('phone')||null,description:field('description')||null,feedUrls:feed?[feed]:undefined,captcha:field('captcha'),emailCode:field('emailCode')||undefined,smsCode:field('smsCode')||undefined};` +
     `btn.disabled=true;msg.className='rnw-msg';msg.textContent='提交中…';` +
     `fetch('/api/links/applications',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})` +
     `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})})` +

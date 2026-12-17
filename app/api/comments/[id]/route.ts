@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { mailScenes } from '@/lib/mailer';
+import { notifyUser } from '@/lib/notify';
 import { getCommentConfig } from '@/lib/comment/config';
 import { loadCommentDetail } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
@@ -138,19 +138,23 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
         const detail = await db.comment.findUnique({
           where: { id },
           include: {
-            user: { select: { email: true } },
+            user: { select: { email: true, phone: true } },
             post: { select: { title: true } },
             page: { select: { title: true } },
           },
         });
-        const to = detail?.user?.email || detail?.guestEmail || '';
-        if (to) {
+        const email = detail?.user?.email || detail?.guestEmail || '';
+        const phone = detail?.user?.phone || '';
+        if (email || phone) {
           const targetTitle =
             detail?.post?.title ??
             detail?.page?.title ??
             (detail?.targetKey ? commentTargetLabel(detail.targetKey) : '页面评论');
           const plain = detail ? commentPlainText(detail.content, detail.contentFormat) : '';
-          await mailScenes.commentApproved(to, targetTitle, escapeHtml(plain));
+          await notifyUser(
+            { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
+            { email, phone }
+          );
         }
       } catch { /* 邮件失败不影响审核结果 */ }
     })();

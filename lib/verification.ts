@@ -1,12 +1,14 @@
 // lib/verification.ts — 邮箱/手机验证码签发与校验
 // 规则：6 位数字、5 分钟有效、60 秒发送间隔、校验成功后一次性消费
+// 发送统一走 lib/notify 通用通知层（邮件 / 短信通道由站点设置决定）
 import { randomInt } from 'node:crypto';
 import { db } from './prisma';
 import { getSiteSetting } from './site';
-import { mailScenes } from './mailer';
+import { sendCode } from './notify';
+import { normalizePhone } from './sms';
 
 export type VerificationChannel = 'EMAIL' | 'PHONE';
-export type VerificationPurpose = 'LOGIN' | 'REGISTER' | 'RESET';
+export type VerificationPurpose = 'LOGIN' | 'REGISTER' | 'RESET' | 'BIND';
 
 const CODE_TTL_MS = 5 * 60 * 1000; // 验证码有效期 5 分钟
 const SEND_INTERVAL_MS = 60 * 1000; // 同一目标 60 秒内只能发送一次
@@ -18,7 +20,7 @@ function generateCode(): string {
   return String(randomInt(0, 1_000_000)).padStart(6, '0');
 }
 
-/** 签发验证码并发送（目前仅实现邮箱通道） */
+/** 签发验证码并发送（邮箱 / 手机两条通道） */
 export async function sendVerificationCode(options: {
   target: string;
   channel?: VerificationChannel;
@@ -26,20 +28,23 @@ export async function sendVerificationCode(options: {
 }): Promise<{ ok: true; expiresIn: number }> {
   const channel = options.channel ?? 'EMAIL';
   const purpose = options.purpose ?? 'LOGIN';
-  const target = (options.target || '').trim();
+  const site = await getSiteSetting();
 
-  if (!target) {
-    throw new Error('请填写接收验证码的邮箱');
-  }
+  // 手机号先标准化，数据库里统一存 11 位
+  let target = (options.target || '').trim();
   if (channel === 'PHONE') {
-    // 系统尚未接入短信服务商，给出明确错误而不是静默失败
-    throw new Error('短信通道未配置，暂不支持手机验证码，请使用邮箱验证码');
-  }
-  if (!EMAIL_RE.test(target)) {
-    throw new Error('邮箱格式不正确');
+    const phone = normalizePhone(target);
+    if (!phone) throw new Error('手机号格式不正确');
+    target = phone;
+    if (!site.smsEnabled || site.smsProvider === 'none') {
+      throw new Error('短信通道未开启，请先在后台系统设置的通知里开启短信并选择服务商');
+    }
+  } else {
+    if (!target) throw new Error('请填写接收验证码的邮箱');
+    if (!EMAIL_RE.test(target)) throw new Error('邮箱格式不正确');
   }
 
-  // 发送限频：同一邮箱 + 用途在 60 秒内只允许发送一次
+  // 发送限频：同一目标 + 用途在 60 秒内只允许发送一次
   const last = await db.verificationCode.findFirst({
     where: { target, purpose },
     orderBy: { createdAt: 'desc' },
@@ -68,12 +73,13 @@ export async function sendVerificationCode(options: {
     select: { id: true },
   });
 
-  const site = await getSiteSetting();
-  const result = await mailScenes.emailVerification(target, code, site.title || 'RainyNest');
-  if (!result?.ok) {
+  const result = await sendCode(channel === 'PHONE' ? 'sms' : 'mail', target, code);
+  const sent = channel === 'PHONE' ? result.sms : result.mail;
+  if (!sent?.ok) {
     // 发送失败则删除记录，允许立即重新发送
     await db.verificationCode.delete({ where: { id: created.id } }).catch(() => {});
-    throw new Error(result?.error ? `验证码邮件发送失败：${result.error}` : '验证码邮件发送失败，请检查 SMTP 配置');
+    const label = channel === 'PHONE' ? '验证码短信' : '验证码邮件';
+    throw new Error(sent?.error ? `${label}发送失败：${sent.error}` : `${label}发送失败，请检查通知通道配置`);
   }
 
   return { ok: true, expiresIn: CODE_TTL_MS / 1000 };
@@ -88,7 +94,8 @@ export async function verifyCode(options: {
 }): Promise<boolean> {
   const channel = options.channel ?? 'EMAIL';
   const purpose = options.purpose ?? 'LOGIN';
-  const target = (options.target || '').trim();
+  const rawTarget = (options.target || '').trim();
+  const target = channel === 'PHONE' ? normalizePhone(rawTarget) ?? '' : rawTarget;
   const code = (options.code || '').trim();
 
   if (!target || !code) return false;

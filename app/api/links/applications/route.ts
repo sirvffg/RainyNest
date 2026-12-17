@@ -8,6 +8,8 @@ import { getSiteSetting } from '@/lib/site';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { LINK_CAPTCHA_COOKIE, verifyLinkCaptcha } from '@/lib/link/captcha';
+import { LINK_EMAIL_COOKIE, verifyEmailCode } from '@/lib/link/email-code';
+import { LINK_SMS_COOKIE, verifySmsCode } from '@/lib/link/sms-code';
 import { createLinkApplication } from '@/lib/link/application';
 
 // 后台列表：只给拥有审核权限的管理员
@@ -47,6 +49,9 @@ const submitSchema = z.object({
   logo: z.string().max(2048).optional().nullable(),
   description: z.string().max(500).optional().nullable(),
   email: z.string().email('邮箱格式不正确').max(200).optional().nullable().or(z.literal('')),
+  emailCode: z.string().max(10).optional().nullable(),
+  phone: z.string().max(20).optional().nullable(),
+  smsCode: z.string().max(10).optional().nullable(),
   feedUrls: z.array(z.string().max(2048)).max(5).optional(),
   captcha: z.string().min(1, '请填写验证码').max(20),
 });
@@ -86,12 +91,53 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: captchaError }, { status: 400 });
   }
 
+  // 联系方式验证：邮箱验证码 / 短信验证码，由后台设置决定，未通过不允许提交
+  const contactVerify =
+    site.linkApplyContactVerify === 'sms'
+      ? 'sms'
+      : site.linkApplyContactVerify === 'email'
+        ? 'email'
+        : 'none';
+  let emailVerified = false;
+  let phoneVerified = false;
+
+  if (contactVerify === 'email') {
+    const email = (parsed.data.email ?? '').trim();
+    if (!email) {
+      return NextResponse.json({ error: '请填写联系邮箱并获取验证码' }, { status: 400 });
+    }
+    const emailError = verifyEmailCode(
+      req.cookies.get(LINK_EMAIL_COOKIE)?.value,
+      email,
+      parsed.data.emailCode ?? ''
+    );
+    if (emailError) return NextResponse.json({ error: emailError }, { status: 400 });
+    emailVerified = true;
+  }
+
+  if (contactVerify === 'sms') {
+    const phone = (parsed.data.phone ?? '').trim();
+    if (!phone) {
+      return NextResponse.json({ error: '请填写手机号并获取验证码' }, { status: 400 });
+    }
+    const smsError = verifySmsCode(
+      req.cookies.get(LINK_SMS_COOKIE)?.value,
+      phone,
+      parsed.data.smsCode ?? ''
+    );
+    if (smsError) return NextResponse.json({ error: smsError }, { status: 400 });
+    phoneVerified = true;
+  }
+
   const result = await createLinkApplication({
     name: parsed.data.name,
     url: parsed.data.url,
     logo: parsed.data.logo,
     description: parsed.data.description,
     email: parsed.data.email || null,
+    emailVerified,
+    phone: parsed.data.phone || null,
+    phoneVerified,
     feedUrls: parsed.data.feedUrls,
     source: 'FORM',
     ip,

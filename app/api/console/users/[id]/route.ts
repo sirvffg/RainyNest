@@ -5,6 +5,7 @@ import { auth } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { renameUser } from '@/lib/username';
+import { normalizePhone } from '@/lib/sms';
 import bcrypt from 'bcryptjs';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -15,6 +16,8 @@ const userSelect = {
   username: true,
   displayName: true,
   email: true,
+  phone: true,
+  phoneVerified: true,
   avatar: true,
   status: true,
   createdAt: true,
@@ -35,6 +38,8 @@ const putSchema = z.object({
   displayName: z.string().min(1).max(100).optional(),
   // 注册用户可能没有邮箱 '' / null 视为不修改
   email: z.string().email('邮箱格式不正确').or(z.literal('')).optional().nullable(),
+  // 手机号：空串 / null 表示解绑，填写时校验格式与占用
+  phone: z.string().max(20).optional().nullable(),
   status: z.enum(['ENABLED', 'DISABLED', 'LOCKED']).optional(),
   password: z.string().min(6, '密码至少 6 位').max(100).optional().nullable(),
   roleIds: z.array(z.string()).optional(),
@@ -79,7 +84,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const existing = await db.user.findUnique({
     where: { id },
-    select: { displayName: true, email: true, status: true, username: true },
+    select: { displayName: true, email: true, status: true, username: true, phone: true },
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
 
@@ -95,6 +100,26 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     email: input.email ?? existing.email,
     status: input.status ?? existing.status,
   };
+  // 手机号由管理员录入：留空解绑，填写则视为已验证；未变化时不动验证状态
+  if (input.phone !== undefined) {
+    const raw = (input.phone || '').trim();
+    const phone = raw ? normalizePhone(raw) : null;
+    if (raw && !phone) return NextResponse.json({ error: '手机号格式不正确' }, { status: 400 });
+    if (phone !== (existing.phone ?? null)) {
+      if (phone) {
+        const taken = await db.user.findFirst({
+          where: { phone, NOT: { id } },
+          select: { id: true },
+        });
+        if (taken) return NextResponse.json({ error: '该手机号已被其他账号使用' }, { status: 409 });
+        data.phone = phone;
+        data.phoneVerified = new Date();
+      } else {
+        data.phone = null;
+        data.phoneVerified = null;
+      }
+    }
+  }
   if (input.password) {
     data.passwordHash = await bcrypt.hash(input.password, 10);
   }

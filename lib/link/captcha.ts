@@ -20,5 +20,6 @@ export function issueLinkCaptcha(): { svg: string; token: string } {
 /** 校验访客输入；返回错误文案或 null */
 export function verifyLinkCaptcha(token: string | undefined, input: string | undefined): string | null {
   if (!input) return '请填写验证码';
-  return verifyCaptchaToken(token, LINK_CAPTCHA_TYPE, input, false);
+  // 字母数字混合验证码按忽略大小写校验（token 内答案统一存小写）
+  return verifyCaptchaToken(token, LINK_CAPTCHA_TYPE, input, true);
 }

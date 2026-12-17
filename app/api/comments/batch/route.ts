@@ -6,7 +6,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { mailScenes } from '@/lib/mailer';
+import { notifyUser } from '@/lib/notify';
 import { publishCommentEvent } from '@/lib/comment/events';
 import { commentTargetLabel } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
@@ -59,7 +59,7 @@ export async function POST(req: NextRequest) {
       targetKey: true,
       post: { select: { title: true } },
       page: { select: { title: true } },
-      user: { select: { email: true } },
+      user: { select: { email: true, phone: true } },
     },
   });
   if (comments.length === 0) {
@@ -97,15 +97,19 @@ export async function POST(req: NextRequest) {
     void (async () => {
       for (const c of fresh) {
         try {
-          const to = c.user?.email || c.guestEmail || '';
-          if (!to) continue;
+          const email = c.user?.email || c.guestEmail || '';
+          const phone = c.user?.phone || '';
+          if (!email && !phone) continue;
           const targetTitle =
             c.post?.title ??
             c.page?.title ??
             (c.targetKey ? commentTargetLabel(c.targetKey) : '页面评论');
           const plain = commentPlainText(c.content, c.contentFormat);
-          await mailScenes.commentApproved(to, targetTitle, escapeHtml(plain));
-        } catch { /* 邮件失败不影响审核结果 */ }
+          await notifyUser(
+            { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
+            { email, phone }
+          );
+        } catch { /* 通知失败不影响审核结果 */ }
       }
     })();
   }

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { requirePermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { normalizePhone } from '@/lib/sms';
 
 // 用户白名单字段：绝不返回 passwordHash / token / extra 等敏感字段
 const userSelect = {
@@ -11,6 +12,8 @@ const userSelect = {
   username: true,
   displayName: true,
   email: true,
+  phone: true,
+  phoneVerified: true,
   avatar: true,
   status: true,
   createdAt: true,
@@ -53,6 +56,7 @@ const createSchema = z.object({
   username: z.string().min(2, '用户名至少 2 个字符').max(50),
   displayName: z.string().min(1, '昵称不能为空').max(100),
   email: z.string().email('邮箱格式不正确'),
+  phone: z.string().max(20).optional(),
   password: z.string().min(6, '密码至少 6 位').max(100),
   roleIds: z.array(z.string()).optional(),
 });
@@ -72,6 +76,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
   const { username, displayName, email, password, roleIds } = parsed.data;
+  // 手机号由管理员录入时视为已确认
+  const rawPhone = (parsed.data.phone || '').trim();
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+  if (rawPhone && !phone) {
+    return NextResponse.json({ error: '手机号格式不正确' }, { status: 400 });
+  }
+  if (phone) {
+    const taken = await db.user.findFirst({ where: { phone }, select: { id: true } });
+    if (taken) return NextResponse.json({ error: '该手机号已被其他账号使用' }, { status: 409 });
+  }
 
   const passwordHash = await bcrypt.hash(password, 10);
 
@@ -81,6 +95,8 @@ export async function POST(req: NextRequest) {
         username,
         displayName,
         email,
+        phone,
+        phoneVerified: phone ? new Date() : null,
         passwordHash,
         roles: { create: (roleIds || []).map((roleId) => ({ roleId })) },
       },

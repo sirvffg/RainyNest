@@ -8,7 +8,7 @@ import { hasPermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
-import { mailScenes, sendMail } from '@/lib/mailer';
+import { notifyAdmins, notifyUser } from '@/lib/notify';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { recognizeLinkApplicationFromComment } from '@/lib/link/comment-apply';
 import {
@@ -409,14 +409,16 @@ export async function POST(req: NextRequest) {
   const commenterName =
     comment.user?.displayName || comment.user?.username || guestName || '匿名访客';
 
-  // 邮件通知管理员（fire-and-forget，SMTP 未配置时 sendMail 内部静默跳过）
-  void (status === 'PENDING'
-    ? mailScenes.newCommentPending(targetTitle, commenterName, escapeHtml(plainContent))
-    : sendMail(site.email || '', {
-        subject: `新评论通知 - ${targetTitle}`,
-        html: `<p><strong>${escapeHtml(commenterName)}</strong> 在 <em>${escapeHtml(targetTitle)}</em> 下发表了新评论：</p><blockquote>${escapeHtml(plainContent)}</blockquote>`,
-      })
-  ).catch(() => {});
+  // 通知站长（邮件 + 站长手机短信，走统一通知层，失败不影响评论创建）
+  const postUrl = comment.post?.slug ? `${site.url}/post/${comment.post.slug}` : site.url;
+  void notifyAdmins({
+    scene: 'new-comment',
+    title: targetTitle,
+    author: commenterName,
+    content: escapeHtml(plainContent),
+    pending: status === 'PENDING',
+    url: postUrl,
+  }).catch(() => {});
 
   // 回复通知：通知被回复者（可在表单关闭）
   if (parent && parent.allowNotification && status === 'APPROVED') {
@@ -425,15 +427,27 @@ export async function POST(req: NextRequest) {
     if (!samePerson) {
       void (async () => {
         try {
-          let to = parent.guestEmail || '';
+          let email = parent.guestEmail || '';
+          let phone = '';
           if (parentUserId) {
             const user = await db.user.findUnique({
               where: { id: parentUserId },
-              select: { email: true },
+              select: { email: true, phone: true },
             });
-            to = user?.email || to;
+            email = user?.email || email;
+            phone = user?.phone || '';
           }
-          if (to) await mailScenes.commentReply(to, targetTitle, commenterName, escapeHtml(plainContent));
+          if (!email && !phone) return;
+          await notifyUser(
+            {
+              scene: 'comment-reply',
+              title: targetTitle,
+              replier: commenterName,
+              content: escapeHtml(plainContent),
+              url: postUrl,
+            },
+            { email, phone }
+          );
         } catch { /* 通知失败不影响评论 */ }
       })();
     }

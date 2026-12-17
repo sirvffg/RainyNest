@@ -2,7 +2,12 @@
 import { Link2 } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import LinkCard, { type LinkCardData } from '@/components/link/LinkCard';
-import LinkApplyForm from '@/components/link/LinkApplyForm';
+import LinkApplyForm, {
+  DEFAULT_APPLY_FIELDS,
+  type ApplyContactVerify,
+  type ApplyFieldMode,
+  type LinkApplyFields,
+} from '@/components/link/LinkApplyForm';
 import CommentSection from '@/components/comment/CommentSection';
 import { resolveSystemTemplate, type LinksTemplateProps } from '@/lib/theme/templates';
 import { getSiteSetting } from '@/lib/site';
@@ -25,6 +30,11 @@ export default async function LinksPage() {
   let applicationEnabled = false;
   let commentsEnabled = true;
   let pageTitle = '链接';
+  let applyFields: LinkApplyFields = DEFAULT_APPLY_FIELDS;
+  let contactVerify: ApplyContactVerify = 'none';
+
+  const pickMode = (value: string): ApplyFieldMode =>
+    value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional';
 
   try {
     const [groups, rows, site] = await Promise.all([
@@ -34,6 +44,19 @@ export default async function LinksPage() {
     ]);
     applicationEnabled = site.linkApplicationEnabled && site.linkSelfSubmissionEnabled;
     commentsEnabled = site.linkCommentsEnabled;
+    applyFields = {
+      logo: pickMode(site.linkApplyLogoField),
+      email: pickMode(site.linkApplyEmailField),
+      phone: pickMode(site.linkApplyPhoneField),
+      description: pickMode(site.linkApplyDescriptionField),
+      feed: pickMode(site.linkApplyFeedField),
+    };
+    contactVerify =
+      site.linkApplyContactVerify === 'sms'
+        ? 'sms'
+        : site.linkApplyContactVerify === 'email'
+          ? 'email'
+          : 'none';
     pageTitle = site.linkPageTitle || '链接';
     links = rows;
     const known = new Set(groups.map((group) => group.id));
@@ -126,7 +149,7 @@ export default async function LinksPage() {
           applicationEnabled={applicationEnabled}
           slots={{ list: listNode }}
         />
-        <LinkApplyForm enabled={applicationEnabled} />
+        <LinkApplyForm enabled={applicationEnabled} fields={applyFields} verify={contactVerify} />
         {commentsNode}
       </>
     );
@@ -145,7 +168,7 @@ export default async function LinksPage() {
       </header>
 
       {listNode}
-      <LinkApplyForm enabled={applicationEnabled} />
+      <LinkApplyForm enabled={applicationEnabled} fields={applyFields} verify={contactVerify} />
       {commentsNode}
     </div>
   );

@@ -32,6 +32,8 @@ export async function GET() {
       username: true,
       displayName: true,
       email: true,
+      phone: true,
+      phoneVerified: true,
       bio: true,
       avatar: true,
       status: true,

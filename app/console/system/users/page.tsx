@@ -19,6 +19,8 @@ interface UserItem {
   username: string;
   displayName: string;
   email: string;
+  phone?: string | null;
+  phoneVerified?: string | null;
   status: string;
   // API 返回的是关联表行 { userId, roleId, role }（Prisma 隐式连接表无独立 id）
   roles: { userId: string; roleId: string; role: RoleInfo }[];
@@ -79,6 +81,7 @@ function UsersContent() {
     username: '',
     displayName: '',
     email: '',
+    phone: '',
     password: '',
     enabled: true,
     roleIds: [] as string[],
@@ -113,7 +116,7 @@ function UsersContent() {
 
   function openCreate() {
     setEditing(null);
-    setForm({ username: '', displayName: '', email: '', password: '', enabled: true, roleIds: [] });
+    setForm({ username: '', displayName: '', email: '', phone: '', password: '', enabled: true, roleIds: [] });
     setModalOpen(true);
   }
 
@@ -123,6 +126,7 @@ function UsersContent() {
       username: user.username,
       displayName: user.displayName,
       email: user.email ?? '',
+      phone: user.phone ?? '',
       password: '',
       enabled: user.status === 'ENABLED',
       roleIds: (user.roles ?? []).map((r) => r.roleId),
@@ -156,6 +160,7 @@ function UsersContent() {
             username: form.username.trim(),
             displayName: form.displayName,
             email: form.email,
+            phone: form.phone.trim(),
             status: form.enabled ? 'ENABLED' : 'DISABLED',
             roleIds: form.roleIds,
             ...(form.password ? { password: form.password } : {}),
@@ -169,6 +174,7 @@ function UsersContent() {
             username: form.username,
             displayName: form.displayName || form.username,
             email: form.email,
+            phone: form.phone.trim() || undefined,
             password: form.password,
             roleIds: form.roleIds,
           }),
@@ -359,6 +365,7 @@ function UsersContent() {
                     </th>
                     <th className="px-4 py-2.5 font-medium">用户</th>
                     <th className="px-4 py-2.5 font-medium">邮箱</th>
+                    <th className="px-4 py-2.5 font-medium">手机号</th>
                     <th className="px-4 py-2.5 font-medium">角色</th>
                     <th className="px-4 py-2.5 font-medium">状态</th>
                     <th className="px-4 py-2.5 font-medium">最后登录</th>
@@ -397,6 +404,16 @@ function UsersContent() {
                           </div>
                         </td>
                         <td className="max-w-[220px] truncate px-4 py-3 text-xs text-fg-muted">{user.email || '-'}</td>
+                        <td className="px-4 py-3 text-xs text-fg-muted">
+                          {user.phone ? (
+                            <span className="inline-flex items-center gap-1">
+                              {user.phone}
+                              {user.phoneVerified ? <ShieldCheck className="h-3 w-3 text-emerald-500" /> : null}
+                            </span>
+                          ) : (
+                            '-'
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap gap-1">
                             {(user.roles ?? []).length === 0 ? (
@@ -481,7 +498,10 @@ function UsersContent() {
                         <span className="truncate text-xs text-fg-muted">@{user.username}</span>
                         <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-fg-muted">{user.email || '-'}</p>
+                      <p className="mt-0.5 truncate text-xs text-fg-muted">
+                        {user.email || '-'}
+                        {user.phone ? ` · ${user.phone}` : ''}
+                      </p>
                     </div>
                   </div>
 
@@ -550,6 +570,10 @@ function UsersContent() {
             <div className="grid gap-2 text-sm sm:grid-cols-2">
               <p><span className="text-fg-muted">用户名：</span>{detailUser.username}</p>
               <p><span className="text-fg-muted">邮箱：</span>{detailUser.email || '-'}</p>
+              <p>
+                <span className="text-fg-muted">手机号：</span>
+                {detailUser.phone ? `${detailUser.phone}${detailUser.phoneVerified ? ' 已验证' : ' 未验证'}` : '-'}
+              </p>
               <p><span className="text-fg-muted">状态：</span>{statusBadge(detailUser.status).text}</p>
               <p><span className="text-fg-muted">最后登录：</span>{fmtDateTime(detailUser.lastLoginAt)}</p>
             </div>
@@ -667,6 +691,17 @@ function UsersContent() {
               placeholder="user@example.com"
               className={inputClass}
             />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-sm text-fg-muted">手机号</label>
+            <input
+              type="tel"
+              value={form.phone}
+              onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+              placeholder="选填 用于接收短信通知"
+              className={inputClass}
+            />
+            <p className="text-xs text-fg-muted">管理员填写后视为已验证 留空表示解绑</p>
           </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">{editing ? '重置密码' : '初始密码 *'}</label>

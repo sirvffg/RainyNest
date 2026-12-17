@@ -15,6 +15,7 @@ import {
   Search,
   ShieldCheck,
   Send,
+  Smartphone,
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
@@ -30,7 +31,7 @@ const TABS = [
   { key: 'links', label: '友链', icon: Link2 },
   { key: 'comment', label: '评论', icon: MessagesSquare },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
-  { key: 'smtp', label: 'SMTP', icon: Mail },
+  { key: 'smtp', label: '通知', icon: Mail },
   { key: 'security', label: '登录/运维', icon: ShieldCheck },
   { key: 'appearance', label: '外观', icon: Palette },
 ] as const;
@@ -41,6 +42,34 @@ const PRESET_COLORS = ['#3b82f6', '#0f172a', '#10b981', '#f59e0b', '#ef4444', '#
 
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
+
+// 前台申请表单字段的三态：不显示 / 选填 / 必填
+const APPLY_FIELD_MODES = [
+  { value: 'hidden', label: '不显示' },
+  { value: 'optional', label: '选填' },
+  { value: 'required', label: '必填' },
+];
+
+// 联系方式验证方式：不验证 / 邮箱验证码 / 短信验证码
+const CONTACT_VERIFY_MODES = [
+  { value: 'none', label: '不验证' },
+  { value: 'email', label: '邮箱验证码' },
+  { value: 'sms', label: '短信验证码' },
+];
+
+// 邮件发件箱类型
+const MAIL_PROVIDERS = [
+  { value: 'smtp', label: 'SMTP 服务器' },
+  { value: 'aliyun', label: '阿里云邮件推送' },
+  { value: 'tencent', label: '腾讯云邮件推送' },
+  { value: 'api', label: '通用 API 发信' },
+];
+
+// 短信服务商（开关决定启用与否，这里只选具体服务商）
+const SMS_PROVIDERS = [
+  { value: 'aliyun', label: '阿里云短信' },
+  { value: 'tencent', label: '腾讯云短信' },
+];
 
 export default function SettingsPage() {
   return (
@@ -53,12 +82,21 @@ export default function SettingsPage() {
 function SettingsContent() {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<TabKey>('basic');
+  // 通知页内部分页：邮件 / 短信
+  const [notifyChannel, setNotifyChannel] = useState<'mail' | 'sms'>('mail');
   const [settings, setSettings] = useState<SettingsMap>({});
   // 接口返回的 canEdit：没有「更改设置」权限时整个界面只读
   const canEdit = settings.canEdit === true;
+  // 发件箱子分页：smtp | aliyun | tencent | api
+  const mailChannel = (
+    ['smtp', 'aliyun', 'tencent', 'api'].includes(String(settings.mailProvider))
+      ? String(settings.mailProvider)
+      : 'smtp'
+  ) as 'smtp' | 'aliyun' | 'tencent' | 'api';
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+  const [testingSms, setTestingSms] = useState(false);
   // 顶部保存按钮渲染到控制台 header 右侧
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -249,7 +287,7 @@ function SettingsContent() {
     setSaving(false);
   }
 
-  // SMTP 连接测试：先保存当前表单再验证，避免测到旧配置
+  // 发件通道测试：先保存当前表单再验证，避免测到旧配置
   async function handleTestSmtp() {
     if (testingSmtp) return;
     setTestingSmtp(true);
@@ -257,11 +295,26 @@ function SettingsContent() {
       await handleSave();
       const res = await fetch('/api/console/settings/test-smtp', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      toast(data?.message || (data?.ok ? 'SMTP 连接成功' : 'SMTP 连接失败'), data?.ok ? 'success' : 'error');
+      toast(data?.message || (data?.ok ? '发件通道可用' : '发件通道不可用'), data?.ok ? 'success' : 'error');
     } catch {
-      toast('SMTP 连接测试失败', 'error');
+      toast('发件通道测试失败', 'error');
     }
     setTestingSmtp(false);
+  }
+
+  // 短信通道测试：先保存当前表单再发一条测试短信到站长手机号
+  async function handleTestSms() {
+    if (testingSms) return;
+    setTestingSms(true);
+    try {
+      await handleSave();
+      const res = await fetch('/api/console/settings/test-sms', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      toast(data?.message || (data?.ok ? '短信通道可用' : '短信通道不可用'), data?.ok ? 'success' : 'error');
+    } catch {
+      toast('短信通道测试失败', 'error');
+    }
+    setTestingSms(false);
   }
 
   function text(key: string, label: string, placeholder?: string) {
@@ -326,12 +379,18 @@ function SettingsContent() {
     );
   }
 
-  function selectField(key: string, label: string, hint: string, options: { value: string; label: string }[]) {
+  function selectField(
+    key: string,
+    label: string,
+    hint: string,
+    options: { value: string; label: string }[],
+    fallback = 'auto'
+  ) {
     return (
       <div key={key} className="space-y-1.5">
         <label className="text-sm text-fg-muted">{label}</label>
         <Select
-          value={String(settings[key] ?? 'auto')}
+          value={String(settings[key] ?? fallback)}
           onChange={(next) => set(key, next)}
           options={options}
           ariaLabel={label}
@@ -606,6 +665,26 @@ function SettingsContent() {
                   {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
                   {toggleRow('linkApplicationNotify', '新申请邮件通知', '创建成功后向站长邮箱发送提醒')}
                   {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
+                  <p className="pt-2 text-sm font-medium">申请表单字段</p>
+                  <p className="text-xs text-fg-muted">站点名称与地址固定必填 其余字段可单独控制是否显示与必填</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {selectField('linkApplyLogoField', '站点图标', '申请时填写 Logo 地址', APPLY_FIELD_MODES)}
+                    {selectField('linkApplyEmailField', '联系方式', '申请人的邮箱 审核通过后写入友链联系方式', APPLY_FIELD_MODES)}
+                    {selectField(
+                      'linkApplyPhoneField',
+                      '手机号',
+                      settings.linkApplyContactVerify === 'sms' ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
+                      APPLY_FIELD_MODES
+                    )}
+                    {selectField('linkApplyDescriptionField', '描述', '一句话介绍站点', APPLY_FIELD_MODES)}
+                    {selectField('linkApplyFeedField', '订阅地址', '通过后自动写入该友链的 RSS 地址', APPLY_FIELD_MODES)}
+                    {selectField(
+                      'linkApplyContactVerify',
+                      '联系方式验证',
+                      '选择邮箱验证码时邮箱变为必填 选择短信验证码时手机号变为必填 需先在「通知」里配好对应通道',
+                      CONTACT_VERIFY_MODES
+                    )}
+                  </div>
                 </>
               )}
 
@@ -873,18 +952,127 @@ function SettingsContent() {
 
           {activeTab === 'smtp' && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {text('smtpHost', 'SMTP 服务器', 'smtp.example.com')}
-                {number('smtpPort', 'SMTP 端口')}
+              {/* 通知分页：邮件 / 短信 各自独立配置 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {(
+                  [
+                    { key: 'mail', label: '邮件', icon: Mail },
+                    { key: 'sms', label: '短信', icon: Smartphone },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setNotifyChannel(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      notifyChannel === item.key
+                        ? 'bg-bg text-primary shadow-sm'
+                        : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {text('smtpUser', 'SMTP 用户名')}
-                {secret('smtpPass', 'SMTP 密码 / 授权码')}
-              </div>
-              {text('smtpFrom', '发件人地址', 'noreply@example.com')}
-              <p className="rounded bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
-                配置 SMTP 后 评论通知等邮件才能正常发送 密码建议使用邮箱服务商提供的授权码
-              </p>
+
+              {notifyChannel === 'mail' && (
+            <>
+              {toggleRow('mailEnabled', '邮件通知', '关闭后系统不再发送任何邮件 验证码 评论与友链通知都会跳过')}
+
+              {settings.mailEnabled !== false && (
+                <>
+                  <p className="pt-2 text-sm font-medium">发件箱</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {selectField('mailProvider', '发件箱类型', 'SMTP 服务器或云厂商发信接口 决定系统邮件走哪条通道', MAIL_PROVIDERS, 'smtp')}
+                  </div>
+
+              {mailChannel === 'smtp' && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('smtpHost', 'SMTP 服务器', 'smtp.example.com')}
+                    {number('smtpPort', 'SMTP 端口')}
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('smtpUser', 'SMTP 用户名')}
+                    {secret('smtpPass', 'SMTP 密码 / 授权码')}
+                  </div>
+                  {text('smtpFrom', '发件人地址', '需与 SMTP 用户名一致 如 123456@qq.com')}
+                  <p className="rounded bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    密码填邮箱服务商提供的授权码 不是登录密码
+                  </p>
+                  <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    <p className="text-fg">发件人地址必须与 SMTP 用户名一致</p>
+                    <p className="mt-1">
+                      QQ 邮箱 网易邮箱会校验发件人与登录账号 不一致时报 501 Mail from address must be same as
+                      authorization user
+                    </p>
+                    <ul className="mt-2 space-y-1">
+                      <li>QQ 邮箱 SMTP 服务器 smtp.qq.com 端口 465 或 587 账号与发件人均填 你的QQ号@qq.com</li>
+                      <li>企业邮箱或自建邮局 发件人可用自定义域名 但需与登录账号同域</li>
+                    </ul>
+                    <p className="mt-2">保存后立即生效 连接会按新配置自动重建</p>
+                  </div>
+                </>
+              )}
+
+              {mailChannel === 'aliyun' && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('aliyunAccessKeyId', 'AccessKey ID')}
+                    {secret('aliyunAccessKeySecret', 'AccessKey Secret')}
+                  </div>
+                  {text('aliyunMailAccount', '发信地址', 'DirectMail 控制台的发信地址 如 noreply@mail.example.com')}
+                  <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    <p className="text-fg">阿里云邮件推送 DirectMail</p>
+                    <p className="mt-1">
+                      在邮件推送控制台创建发信地址并完成域名验证 发信地址必须已在控制台存在 否则接口会直接报错
+                    </p>
+                    <p className="mt-2">AccessKey 建议使用只授权 DirectMail 权限的子账号 密钥保存在服务端不会返回前端</p>
+                  </div>
+                </>
+              )}
+
+              {mailChannel === 'tencent' && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('tencentSecretId', 'SecretId')}
+                    {secret('tencentSecretKey', 'SecretKey')}
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('tencentMailFrom', '发件人地址', 'SES 控制台已验证的发件地址')}
+                    {text('tencentRegion', '地域', '默认 ap-guangzhou')}
+                  </div>
+                  <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    <p className="text-fg">腾讯云邮件推送 SES</p>
+                    <p className="mt-1">
+                      先在邮件推送控制台验证发件域名或发件地址 再填写这里 发件人地址需与控制台一致
+                    </p>
+                    <p className="mt-2">短信密钥可在短信分页单独填写 保存后立即生效</p>
+                  </div>
+                </>
+              )}
+
+              {mailChannel === 'api' && (
+                <>
+                  {text('mailApiUrl', '发件接口地址', 'https://api.resend.com/emails')}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {secret('mailApiKey', '接口密钥')}
+                    {text('mailApiFrom', '发件人地址', '服务商已验证的发件人 如 noreply@yourdomain.com')}
+                  </div>
+                  <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    <p className="text-fg">接口按通用 JSON 约定调用</p>
+                    <p className="mt-1">
+                      POST 请求体包含 from to subject html text 密钥放在 Authorization Bearer 请求头 返回 2xx 即视为发送成功
+                    </p>
+                    <ul className="mt-2 space-y-1">
+                      <li>Resend 接口地址 https://api.resend.com/emails 密钥在服务商后台创建 发件人需为已验证域名的邮箱</li>
+                      <li>自建转发服务 只要按上面的 JSON 约定接收并返回 2xx 即可接入</li>
+                    </ul>
+                  </div>
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={handleTestSmtp}
@@ -894,6 +1082,100 @@ function SettingsContent() {
                 {testingSmtp ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                 {testingSmtp ? '测试中…' : '保存并测试连接'}
               </button>
+
+                </>
+              )}
+            </>
+              )}
+
+              {notifyChannel === 'sms' && (
+                <>
+              <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
+                <span>
+                  <span className="block text-sm">短信通知</span>
+                  <span className="mt-0.5 block text-xs text-fg-muted">
+                    关闭后验证码 站长通知与用户通知都不再发短信
+                  </span>
+                </span>
+                <Toggle
+                  checked={Boolean(settings.smsEnabled)}
+                  onChange={(v) => {
+                    set('smsEnabled', v);
+                    // 首次开启时给一个默认服务商，避免下拉框为空
+                    if (v && String(settings.smsProvider ?? 'none') === 'none') set('smsProvider', 'aliyun');
+                  }}
+                  label="短信通知"
+                />
+              </label>
+
+              {Boolean(settings.smsEnabled) && (
+                <>
+                  <p className="pt-2 text-sm font-medium">服务商</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {selectField(
+                      'smsProvider',
+                      '短信服务商',
+                      '用于联系方式短信验证码与站长通知短信',
+                      SMS_PROVIDERS,
+                      'aliyun'
+                    )}
+                    {text('adminPhone', '站长手机号', '接收通知短信 如 13800138000')}
+                  </div>
+                  {settings.smsProvider === 'aliyun' && (
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('aliyunSmsAccessKeyId', '短信 AccessKey ID', '留空回退邮件分页的 AccessKey')}
+                        {secret('aliyunSmsAccessKeySecret', '短信 AccessKey Secret')}
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('aliyunSmsSignName', '短信签名', '控制台审核通过的签名')}
+                        {text('aliyunSmsTemplateCode', '验证码模板 CODE', '模板变量固定为 code')}
+                      </div>
+                      {text('aliyunSmsNotifyTemplate', '通知模板 CODE', '模板变量固定为 name 与 url')}
+                      <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                        短信使用独立的密钥与签名 留空时回退邮件分页的阿里云 AccessKey 验证码模板内容里放一个变量 通知模板放两个变量 顺序 name url
+                      </div>
+                    </>
+                  )}
+                  {settings.smsProvider === 'tencent' && (
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('tencentSmsSecretId', '短信 SecretId', '留空回退邮件分页的 SecretId')}
+                        {secret('tencentSmsSecretKey', '短信 SecretKey')}
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('tencentSmsSdkAppId', '短信应用 SdkAppId', '以 1400 开头')}
+                        {text('tencentSmsSign', '短信签名', '控制台审核通过的签名')}
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('tencentSmsTemplateId', '验证码模板 ID', '模板变量 1 个')}
+                        {text('tencentSmsNotifyTemplate', '通知模板 ID', '模板变量 2 个 顺序 name url')}
+                      </div>
+                      <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                        短信使用独立的密钥 留空时回退邮件分页的 SecretId / SecretKey 模板参数按变量顺序传入 验证码模板只传验证码
+                      </div>
+                    </>
+                  )}
+
+                  <div className="space-y-4">
+                    {toggleRow('smsNotifyEnabled', '站长通知发短信', '新友链申请等站长通知同时发短信到站长手机号')}
+                    {toggleRow('smsUserNotifyEnabled', '用户通知发短信', '评论审核通过 收到回复时给已绑定手机号的用户发短信')}
+                    {toggleRow('registerRequirePhone', '注册需手机验证', '注册时必须填写手机号并完成短信验证码校验')}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleTestSms}
+                    disabled={testingSms}
+                    className="inline-flex items-center gap-2 rounded border border-line bg-bg px-4 py-2 text-sm transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+                  >
+                    {testingSms ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                    {testingSms ? '测试中…' : '保存并测试连接'}
+                  </button>
+                </>
+              )}
+                </>
+              )}
             </>
           )}
 

@@ -2,13 +2,15 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { User, Mail, Link2, FileText, KeyRound, Save, CircleUserRound, MonitorSmartphone, LogOut, AtSign } from 'lucide-react';
+import { Smartphone, ShieldCheck, User, Mail, Link2, FileText, KeyRound, Save, CircleUserRound, MonitorSmartphone, LogOut, AtSign } from 'lucide-react';
 import FullscreenLoading from '@/components/admin/FullscreenLoading';
 
 interface ProfileData {
   username: string;
   displayName: string;
   email: string;
+  phone: string | null;
+  phoneVerified: string | null;
   bio: string | null;
   avatar: string | null;
   createdAt: string;
@@ -47,6 +49,13 @@ export default function ProfileForm() {
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pwdSaving, setPwdSaving] = useState(false);
 
+  // 手机号绑定：短信验证码校验通过后才会写入
+  const [phoneForm, setPhoneForm] = useState({ phone: '', code: '' });
+  const [phoneMsg, setPhoneMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [phoneSending, setPhoneSending] = useState(false);
+  const [phoneSaving, setPhoneSaving] = useState(false);
+  const [phoneCountdown, setPhoneCountdown] = useState(0);
+
   // 用户名修改：需要当前密码确认，旧用户名会被保留
   const [nameForm, setNameForm] = useState({ username: '', password: '' });
   const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -69,6 +78,7 @@ export default function ProfileForm() {
           bio: data.bio || '',
           avatar: data.avatar || '',
         });
+        setPhoneForm({ phone: data.phone || '', code: '' });
         setLoading(false);
       })
       .catch(() => {
@@ -83,6 +93,55 @@ export default function ProfileForm() {
       .then((data) => setSessions(Array.isArray(data?.list) ? data.list : []))
       .catch(() => setSessions([]));
   }, []);
+
+  // 验证码倒计时
+  useEffect(() => {
+    if (phoneCountdown <= 0) return;
+    const timer = setTimeout(() => setPhoneCountdown((n) => n - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [phoneCountdown]);
+
+  async function sendPhoneCode() {
+    if (phoneSending || phoneCountdown > 0) return;
+    setPhoneMsg(null);
+    setPhoneSending(true);
+    try {
+      const res = await fetch('/api/profile/phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phoneForm.phone }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '验证码发送失败');
+      setPhoneCountdown(60);
+      setPhoneMsg({ ok: true, text: '验证码已发送 请查收短信' });
+    } catch (err) {
+      setPhoneMsg({ ok: false, text: err instanceof Error ? err.message : '验证码发送失败' });
+    }
+    setPhoneSending(false);
+  }
+
+  async function savePhone(e: React.FormEvent) {
+    e.preventDefault();
+    if (phoneSaving) return;
+    setPhoneMsg(null);
+    setPhoneSaving(true);
+    try {
+      const res = await fetch('/api/profile/phone', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phoneForm.phone, code: phoneForm.code }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '保存失败');
+      setProfile((p) => (p ? { ...p, phone: data.phone, phoneVerified: new Date().toISOString() } : p));
+      setPhoneForm((f) => ({ ...f, code: '' }));
+      setPhoneMsg({ ok: true, text: '手机号已绑定 之后可以接收短信通知' });
+    } catch (err) {
+      setPhoneMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
+    }
+    setPhoneSaving(false);
+  }
 
   async function revokeSession(session: SessionItem) {
     if (revoking) return;
@@ -282,6 +341,67 @@ export default function ProfileForm() {
         >
           <Save className="w-4 h-4" />
           {infoSaving ? '保存中...' : '保存资料'}
+        </button>
+      </form>
+
+      {/* 手机号绑定 */}
+      <form
+        onSubmit={savePhone}
+        className="rounded-lg border border-line bg-bg p-6 space-y-4 shadow-sm anim-fade-in-up"
+        style={{ animationDelay: '0.12s' }}
+      >
+        <h2 className="font-semibold flex items-center gap-2 text-sm">
+          <Smartphone className="w-4 h-4 text-primary" /> 手机号
+        </h2>
+        <p className="text-xs leading-relaxed text-fg-muted">
+          {profile?.phone
+            ? `当前绑定 ${profile.phone}${profile.phoneVerified ? ' 已验证' : ''} 更换需要重新验证`
+            : '绑定手机号后 评论审核与回复通知可以同时发短信给你'}
+        </p>
+        <div className="relative">
+          <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+          <input
+            type="tel"
+            value={phoneForm.phone}
+            onChange={(e) => setPhoneForm({ ...phoneForm, phone: e.target.value })}
+            placeholder="手机号 如 13800138000"
+            required
+            className={inputCls}
+          />
+        </div>
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+            <input
+              value={phoneForm.code}
+              onChange={(e) => setPhoneForm({ ...phoneForm, code: e.target.value })}
+              placeholder="短信验证码"
+              inputMode="numeric"
+              maxLength={6}
+              className={inputCls}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={sendPhoneCode}
+            disabled={phoneSending || phoneCountdown > 0}
+            className="shrink-0 rounded border border-line px-3 py-2 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+          >
+            {phoneCountdown > 0 ? `${phoneCountdown}s` : phoneSending ? '发送中' : '发送验证码'}
+          </button>
+        </div>
+
+        {phoneMsg && (
+          <p className={`text-sm anim-fade-in ${phoneMsg.ok ? 'text-primary' : 'text-red-500'}`}>{phoneMsg.text}</p>
+        )}
+
+        <button
+          type="submit"
+          disabled={phoneSaving}
+          className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium flex items-center justify-center gap-2 transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <Save className="w-4 h-4" />
+          {phoneSaving ? '保存中...' : '保存手机号'}
         </button>
       </form>
 

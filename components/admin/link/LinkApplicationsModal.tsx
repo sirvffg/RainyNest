@@ -2,7 +2,7 @@
 
 // components/admin/link/LinkApplicationsModal.tsx — 友链申请审核
 import { useCallback, useEffect, useState } from 'react';
-import { Check, ExternalLink, Eye, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
+import { BadgeCheck, Check, ExternalLink, Eye, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
 import Modal from '@/components/admin/Modal';
 import Select from '@/components/admin/Select';
 
@@ -13,6 +13,9 @@ interface Application {
   logo: string | null;
   description: string | null;
   email: string | null;
+  emailVerified: boolean;
+  phone: string | null;
+  phoneVerified: boolean;
   feedUrls: string | null;
   status: string;
   source: string;
@@ -116,6 +119,40 @@ function ApplicationDetailCard({ app }: { app: Application }) {
 
         <dt className="text-fg-muted">邮箱</dt>
         <dd className="break-all">{app.email || '未填写'}</dd>
+
+        {app.email && (
+          <>
+            <dt className="text-fg-muted">邮箱验证</dt>
+            <dd>
+              {app.emailVerified ? (
+                <span className="inline-flex items-center gap-1 text-primary">
+                  <BadgeCheck className="h-3.5 w-3.5" />
+                  已验证
+                </span>
+              ) : (
+                <span className="text-fg-muted">未验证</span>
+              )}
+            </dd>
+          </>
+        )}
+
+        {app.phone && (
+          <>
+            <dt className="text-fg-muted">手机号</dt>
+            <dd className="break-all">{app.phone}</dd>
+            <dt className="text-fg-muted">短信验证</dt>
+            <dd>
+              {app.phoneVerified ? (
+                <span className="inline-flex items-center gap-1 text-primary">
+                  <BadgeCheck className="h-3.5 w-3.5" />
+                  已验证
+                </span>
+              ) : (
+                <span className="text-fg-muted">未验证</span>
+              )}
+            </dd>
+          </>
+        )}
 
         {readFeedUrls(app.feedUrls).length > 0 && (
           <>

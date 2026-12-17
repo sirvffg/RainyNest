@@ -2,7 +2,8 @@
 import 'server-only';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { mailScenes } from '@/lib/mailer';
+import { notifyAdmins } from '@/lib/notify';
+import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
 export const APPLICATION_STATUS = {
@@ -17,7 +18,13 @@ export interface ApplicationInput {
   logo?: string | null;
   description?: string | null;
   email?: string | null;
+  /** 联系手机号（联系方式短信验证使用） */
+  phone?: string | null;
   feedUrls?: string[] | null;
+  /** 联系邮箱是否已通过邮箱验证码验证（服务端校验后写入） */
+  emailVerified?: boolean;
+  /** 联系手机号是否已通过短信验证码验证 */
+  phoneVerified?: boolean;
   source?: 'FORM' | 'ADMIN' | 'COMMENT';
   ip?: string | null;
   userAgent?: string | null;
@@ -50,6 +57,52 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
   const logo = normalizeHttpUrl(input.logo) ?? null;
   if (input.logo && !logo) return { status: 'INVALID', message: 'Logo 地址格式不正确' };
 
+  // 前台表单字段规则（hidden 不接收 / optional 选填 / required 必填）；管理员补录不做限制
+  const visitor = input.source !== 'ADMIN';
+  const mode = (value: string) => (value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional');
+  const logoMode = mode(site.linkApplyLogoField);
+  const emailMode = mode(site.linkApplyEmailField);
+  const descriptionMode = mode(site.linkApplyDescriptionField);
+  const feedMode = mode(site.linkApplyFeedField);
+  // 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码
+  const contactVerify =
+    site.linkApplyContactVerify === 'sms'
+      ? 'sms'
+      : site.linkApplyContactVerify === 'email'
+        ? 'email'
+        : 'none';
+  // 短信验证时手机号强制必填，否则按字段三态
+  const phoneMode = contactVerify === 'sms' ? 'required' : mode(site.linkApplyPhoneField);
+  const email = shorten(input.email, 200);
+  const phoneRaw = shorten(input.phone, 20);
+  const phone = phoneRaw ? normalizePhone(phoneRaw) : null;
+  const description = shorten(input.description, 500);
+  const feedUrls = input.feedUrls?.length ? input.feedUrls.slice(0, 5) : null;
+
+  if (visitor) {
+    if (logoMode === 'required' && !logo) return { status: 'INVALID', message: '请填写站点图标地址' };
+    if ((contactVerify === 'email' || emailMode === 'required') && !email) {
+      return { status: 'INVALID', message: '请填写联系邮箱' };
+    }
+    if (emailMode !== 'hidden' && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { status: 'INVALID', message: '邮箱格式不正确' };
+    }
+    if (contactVerify === 'email' && !input.emailVerified) {
+      return { status: 'INVALID', message: '请先完成邮箱验证' };
+    }
+    if (phoneMode === 'required' && !phoneRaw) {
+      return { status: 'INVALID', message: '请填写手机号' };
+    }
+    if (phoneRaw && !phone) return { status: 'INVALID', message: '手机号格式不正确' };
+    if (contactVerify === 'sms' && !input.phoneVerified) {
+      return { status: 'INVALID', message: '请先完成短信验证' };
+    }
+    if (descriptionMode === 'required' && !description) {
+      return { status: 'INVALID', message: '请填写站点描述' };
+    }
+    if (feedMode === 'required' && !feedUrls) return { status: 'INVALID', message: '请填写订阅地址' };
+  }
+
   const key = canonicalUrlKey(url);
   if (!key) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
 
@@ -71,21 +124,32 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
     data: {
       name,
       url,
-      logo,
-      description: shorten(input.description, 500),
-      email: shorten(input.email, 200),
-      feedUrls: input.feedUrls?.length ? JSON.stringify(input.feedUrls.slice(0, 5)) : null,
+      logo: logoMode === 'hidden' ? null : logo,
+      description: descriptionMode === 'hidden' ? null : description,
+      email: emailMode === 'hidden' ? null : email,
+      emailVerified: Boolean(input.emailVerified),
+      phone: phoneMode === 'hidden' && contactVerify !== 'sms' ? null : phone,
+      phoneVerified: Boolean(input.phoneVerified),
+      feedUrls:
+        feedMode === 'hidden' || !feedUrls
+          ? null
+          : (() => {
+              const list = feedUrls
+                .map((item) => normalizeHttpUrl(item))
+                .filter((item): item is string => Boolean(item));
+              return list.length > 0 ? JSON.stringify(list) : null;
+            })(),
       source: input.source ?? 'FORM',
       ip: shorten(input.ip, 100),
       userAgent: shorten(input.userAgent, 300),
     },
   });
 
-  // 通知失败不影响申请落库
-  if (site.linkApplicationNotify && site.email) {
-    mailScenes
-      .newLinkApplication(name, url)
-      .catch((err) => console.error('[Link] 申请通知发送失败:', err));
+  // 通知站长（邮件 + 短信，统一通知层内部按开关分发，失败不影响申请落库）
+  if (site.linkApplicationNotify) {
+    notifyAdmins({ scene: 'link-application', name, url }).catch((err) =>
+      console.error('[Link] 申请通知发送失败:', err)
+    );
   }
 
   return { status: 'CREATED', id: application.id };
@@ -120,6 +184,17 @@ export async function approveLinkApplication(
     _max: { order: true },
   });
 
+  // 申请里填了订阅地址就带到正式友链上 省去后台再配一次
+  let applicationFeed: string | null = null;
+  if (application.feedUrls) {
+    try {
+      const list = JSON.parse(application.feedUrls);
+      if (Array.isArray(list)) applicationFeed = normalizeHttpUrl(String(list[0] ?? '')) ?? null;
+    } catch {
+      applicationFeed = normalizeHttpUrl(application.feedUrls) ?? null;
+    }
+  }
+
   const link = await db.$transaction(async (tx) => {
     const created = await tx.link.create({
       data: {
@@ -127,7 +202,8 @@ export async function approveLinkApplication(
         url,
         logo: normalizeHttpUrl(options.logo) ?? application.logo,
         description: shorten(options.description, 500) ?? application.description,
-        contact: application.email,
+        contact: application.email || application.phone,
+        rssUrl: applicationFeed,
         groupId,
         order: (maxOrder._max.order ?? -1) + 1,
         status: 'PUBLISHED',

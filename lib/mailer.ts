@@ -1,18 +1,23 @@
-// lib/mailer.ts — 统一邮件发送入口
+// lib/mailer.ts — 统一邮件发送入口（SMTP / HTTP API 两种通道）
 // 插件 notifier 扩展点可以替换/增强这个实现
 import nodemailer from 'nodemailer';
 import { getSiteSetting } from './site';
+import { sendAliyunMail } from './cloud/aliyun';
+import { sendTencentMail } from './cloud/tencent';
 
 let transporter: nodemailer.Transporter | null = null;
+// 配置签名：后台改完 SMTP 参数后自动重建连接，无需重启服务
+let transportSig = '';
 
 // 懒加载 SMTP 连接（第一次发邮件时才初始化）
 async function getTransporter() {
-  if (transporter) return transporter;
-
   const site = await getSiteSetting();
   if (!site?.smtpHost) {
     throw new Error('SMTP 未配置，请在后台系统设置里填写 SMTP 信息');
   }
+
+  const sig = [site.smtpHost, site.smtpPort ?? 587, site.smtpUser ?? '', site.smtpPass ?? ''].join('|');
+  if (transporter && transportSig === sig) return transporter;
 
   transporter = nodemailer.createTransport({
     host: site.smtpHost,
@@ -22,14 +27,113 @@ async function getTransporter() {
       ? { user: site.smtpUser, pass: site.smtpPass ?? undefined }
       : undefined,
   });
+  transportSig = sig;
 
   return transporter;
+}
+
+// HTTP API 发件：通用 JSON 接口（兼容 Resend 等），POST { from, to, subject, html, text }
+async function sendViaApi(
+  site: Awaited<ReturnType<typeof getSiteSetting>>,
+  to: string | string[],
+  opts: { subject: string; html?: string; text?: string; replyTo?: string }
+): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
+  const url = site.mailApiUrl?.trim();
+  if (!url) return { ok: false, error: 'API 发件接口地址未配置' };
+  const from = site.mailApiFrom?.trim() || site.smtpFrom?.trim() || site.smtpUser?.trim() || '';
+  if (!from) return { ok: false, error: 'API 发件人地址未配置' };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(site.mailApiKey ? { Authorization: `Bearer ${site.mailApiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        from,
+        to: Array.isArray(to) ? to : [to],
+        subject: opts.subject,
+        html: opts.html,
+        text: opts.text ?? (opts.html ? undefined : opts.subject),
+        reply_to: opts.replyTo,
+      }),
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      console.error(`[Mailer] ✗ API ${res.status}: ${raw.slice(0, 300)}`);
+      return { ok: false, error: `接口返回 ${res.status} ${raw.slice(0, 200)}` };
+    }
+    let messageId: string | undefined;
+    try {
+      messageId = (JSON.parse(raw) as { id?: string }).id;
+    } catch {
+      messageId = undefined;
+    }
+    return { ok: true, messageId };
+  } catch (err) {
+    console.error('[Mailer] ✗ API 请求失败:', err);
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+// 云厂商发件：阿里云邮件推送 / 腾讯云邮件推送
+async function sendViaCloud(
+  site: Awaited<ReturnType<typeof getSiteSetting>>,
+  to: string | string[],
+  opts: { subject: string; html?: string; text?: string }
+): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
+  try {
+    if (site.mailProvider === 'aliyun') {
+      if (!site.aliyunAccessKeyId || !site.aliyunAccessKeySecret || !site.aliyunMailAccount) {
+        return { ok: false, error: '阿里云邮件推送未配置（AccessKey 与发信地址）' };
+      }
+      await sendAliyunMail(
+        {
+          accessKeyId: site.aliyunAccessKeyId,
+          accessKeySecret: site.aliyunAccessKeySecret,
+          accountName: site.aliyunMailAccount,
+        },
+        Array.isArray(to) ? to.join(',') : to,
+        opts
+      );
+      return { ok: true };
+    }
+
+    if (site.mailProvider === 'tencent') {
+      if (!site.tencentSecretId || !site.tencentSecretKey || !site.tencentMailFrom) {
+        return { ok: false, error: '腾讯云邮件推送未配置（SecretId / SecretKey / 发件人）' };
+      }
+      await sendTencentMail(
+        {
+          secretId: site.tencentSecretId,
+          secretKey: site.tencentSecretKey,
+          from: site.tencentMailFrom,
+          region: site.tencentRegion,
+        },
+        to,
+        opts
+      );
+      return { ok: true };
+    }
+
+    return { ok: false, error: '未知的发件通道' };
+  } catch (err) {
+    console.error('[Mailer] ✗ 云厂商发件失败:', err);
+    return { ok: false, error: (err as Error).message };
+  }
 }
 
 export async function sendMail(
   to: string | string[],
   opts: { subject: string; html?: string; text?: string; replyTo?: string; scene?: string }
 ) {
+  // 总开关关闭时直接跳过，避免无效连接与服务商调用
+  const setting = await getSiteSetting();
+  if (setting.mailEnabled === false) {
+    return { ok: false, error: '邮件通知已关闭' };
+  }
+
   // 插件 notifier 扩展点优先（邮件/Webhook/短信等自定义通道）
   try {
     const { getPluginNotifier } = await import('./plugin/engine');
@@ -38,11 +142,33 @@ export async function sendMail(
       const r = await notifier.send({ to, ...opts });
       if (r.ok) return { ok: true, messageId: r.messageId };
     }
-  } catch { /* 插件系统未就绪 → 回退 SMTP */ }
+  } catch { /* 插件系统未就绪 → 回退内置通道 */ }
+
+  const site = await getSiteSetting();
+  const target = Array.isArray(to) ? to.join(', ') : to;
+
+  // HTTP API 通道
+  if (site.mailProvider === 'api') {
+    const result = await sendViaApi(site, to, opts);
+    if (result.ok) {
+      console.log(`[Mailer] ✓ API sent to ${target}${result.messageId ? ` (${result.messageId})` : ''}`);
+      return { ok: true, messageId: result.messageId };
+    }
+    return { ok: false, error: result.error };
+  }
+
+  // 云厂商通道
+  if (site.mailProvider === 'aliyun' || site.mailProvider === 'tencent') {
+    const result = await sendViaCloud(site, to, opts);
+    if (result.ok) {
+      console.log(`[Mailer] ✓ ${site.mailProvider} sent to ${target}`);
+      return { ok: true };
+    }
+    return { ok: false, error: result.error };
+  }
 
   try {
     const t = await getTransporter();
-    const site = await getSiteSetting();
 
     const info = await t.sendMail({
       from: site?.smtpFrom || site?.email || 'rainynest@localhost',
@@ -53,7 +179,7 @@ export async function sendMail(
       replyTo: opts.replyTo,
     });
 
-    console.log(`[Mailer] ✓ Sent to ${Array.isArray(to) ? to.join(', ') : to} (${info.messageId})`);
+    console.log(`[Mailer] ✓ Sent to ${target} (${info.messageId})`);
     return { ok: true, messageId: info.messageId };
   } catch (err) {
     console.error('[Mailer] ✗ Failed:', err);
@@ -61,49 +187,35 @@ export async function sendMail(
   }
 }
 
-// 常用业务场景封装
-export const mailScenes = {
-  commentApproved: (to: string, postTitle: string, commentContent: string) =>
-    sendMail(to, {
-      subject: `你的评论已通过审核 - ${postTitle}`,
-      html: `<p>你在文章 <strong>${postTitle}</strong> 下的评论已通过审核。</p><blockquote>${commentContent}</blockquote>`,
-    }),
+// 业务场景通知统一走 lib/notify（邮件 + 短信双通道），这里只保留底层发件能力
 
-  newCommentPending: async (postTitle: string, commenterEmail: string, content: string) => {
-    const site = await getSiteSetting();
-    if (!site?.email) return null;
-    return sendMail(site.email, {
-      subject: `新评论待审核 - ${postTitle}`,
-      html: `<p><strong>${commenterEmail}</strong> 在 <em>${postTitle}</em> 下发表了评论：</p><blockquote>${content}</blockquote><p><a href="${site.url}/console/comments">去审核</a></p>`,
+// 发件通道连通性测试（后台"保存并测试"按钮调用）
+export async function testMailChannel(): Promise<{ ok: boolean; message: string }> {
+  const site = await getSiteSetting();
+
+  // SMTP 只验证连接；其余通道给发件人自己发一封探测邮件
+  if (site.mailProvider !== 'smtp') {
+    if (site.mailProvider === 'api' && !site.mailApiUrl?.trim()) {
+      return { ok: false, message: 'API 发件接口地址未填写' };
+    }
+    const self =
+      (site.mailProvider === 'aliyun' ? site.aliyunMailAccount : undefined) ||
+      (site.mailProvider === 'tencent' ? site.tencentMailFrom : undefined) ||
+      site.mailApiFrom ||
+      site.smtpFrom ||
+      site.smtpUser ||
+      '';
+    if (!self) return { ok: false, message: '发件人地址未填写' };
+
+    const result = await sendMail(self, {
+      subject: '【RainyNest】发件通道测试',
+      text: '这是一封发件通道连通性测试邮件 收到说明通道可用',
     });
-  },
+    return result.ok
+      ? { ok: true, message: '发件成功 请查收发件邮箱' }
+      : { ok: false, message: result.error ?? '发件失败' };
+  }
 
-  // 回复通知：发给被回复者（可在评论表单关闭接收）
-  commentReply: (to: string, postTitle: string, replierName: string, content: string) =>
-    sendMail(to, {
-      subject: `你的评论收到了新回复 - ${postTitle}`,
-      html: `<p><strong>${replierName}</strong> 回复了你在 <em>${postTitle}</em> 下的评论：</p><blockquote>${content}</blockquote>`,
-    }),
-
-  // 新友链申请：通知站长去后台审核
-  newLinkApplication: async (name: string, url: string) => {
-    const site = await getSiteSetting();
-    if (!site?.email) return null;
-    return sendMail(site.email, {
-      subject: `新的友链申请 - ${name}`,
-      html: `<p><strong>${name}</strong> 申请添加友链：</p><p><a href="${url}">${url}</a></p><p><a href="${site.url}/console/links?tab=applications">去审核</a></p>`,
-    });
-  },
-
-  emailVerification: (to: string, code: string, siteName: string) =>
-    sendMail(to, {
-      subject: `【${siteName}】邮箱验证码`,
-      html: `<p>你的验证码是：<strong style="font-size: 24px; letter-spacing: 4px;">${code}</strong></p><p>5 分钟内有效，请勿泄露给他人。</p>`,
-    }),
-};
-
-// SMTP 连接测试（后台"测试连接"按钮调用）
-export async function testSmtpConnection(): Promise<{ ok: boolean; message: string }> {
   try {
     const t = await getTransporter();
     await t.verify();
