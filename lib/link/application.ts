@@ -2,7 +2,7 @@
 import 'server-only';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { notifyAdmins } from '@/lib/notify';
+import { notifyAdmins, notifyContact } from '@/lib/notify';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
@@ -25,6 +25,8 @@ export interface ApplicationInput {
   emailVerified?: boolean;
   /** 联系手机号是否已通过短信验证码验证 */
   phoneVerified?: boolean;
+  /** 申请人已登录（身份可信，免联系方式验证码） */
+  identityVerified?: boolean;
   source?: 'FORM' | 'ADMIN' | 'COMMENT';
   ip?: string | null;
   userAgent?: string | null;
@@ -71,8 +73,9 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       : site.linkApplyContactVerify === 'email'
         ? 'email'
         : 'none';
-  // 短信验证时手机号强制必填，否则按字段三态
-  const phoneMode = contactVerify === 'sms' ? 'required' : mode(site.linkApplyPhoneField);
+  // 短信验证时手机号强制必填（已登录用户免验证，不再强制）
+  const phoneMode =
+    contactVerify === 'sms' && !input.identityVerified ? 'required' : mode(site.linkApplyPhoneField);
   const email = shorten(input.email, 200);
   const phoneRaw = shorten(input.phone, 20);
   const phone = phoneRaw ? normalizePhone(phoneRaw) : null;
@@ -87,14 +90,14 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
     if (emailMode !== 'hidden' && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return { status: 'INVALID', message: '邮箱格式不正确' };
     }
-    if (contactVerify === 'email' && !input.emailVerified) {
+    if (contactVerify === 'email' && !input.emailVerified && !input.identityVerified) {
       return { status: 'INVALID', message: '请先完成邮箱验证' };
     }
     if (phoneMode === 'required' && !phoneRaw) {
       return { status: 'INVALID', message: '请填写手机号' };
     }
     if (phoneRaw && !phone) return { status: 'INVALID', message: '手机号格式不正确' };
-    if (contactVerify === 'sms' && !input.phoneVerified) {
+    if (contactVerify === 'sms' && !input.phoneVerified && !input.identityVerified) {
       return { status: 'INVALID', message: '请先完成短信验证' };
     }
     if (descriptionMode === 'required' && !description) {
@@ -127,9 +130,9 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       logo: logoMode === 'hidden' ? null : logo,
       description: descriptionMode === 'hidden' ? null : description,
       email: emailMode === 'hidden' ? null : email,
-      emailVerified: Boolean(input.emailVerified),
+      emailVerified: Boolean(input.emailVerified || input.identityVerified),
       phone: phoneMode === 'hidden' && contactVerify !== 'sms' ? null : phone,
-      phoneVerified: Boolean(input.phoneVerified),
+      phoneVerified: Boolean(input.phoneVerified || input.identityVerified),
       feedUrls:
         feedMode === 'hidden' || !feedUrls
           ? null
@@ -216,6 +219,15 @@ export async function approveLinkApplication(
     return created;
   });
 
+  // 审核通过通知申请人（开关关闭或未留联系方式时跳过，失败不影响审核结果）
+  const site = await getSiteSetting();
+  if (site.linkNotifyApplicantOnApprove && (application.email || application.phone)) {
+    notifyContact(
+      { scene: 'link-application-approved', name, url },
+      { email: application.email, phone: application.phone }
+    ).catch((err) => console.error('[Link] 通过通知发送失败:', err));
+  }
+
   return { ok: true, linkId: link.id };
 }
 
@@ -235,6 +247,21 @@ export async function rejectLinkApplication(
       reviewNote: shorten(note, 300),
     },
   });
+
+  // 审核拒绝通知申请人（附带拒绝理由，失败不影响审核结果）
+  const site = await getSiteSetting();
+  if (site.linkNotifyApplicantOnReject && (application.email || application.phone)) {
+    notifyContact(
+      {
+        scene: 'link-application-rejected',
+        name: application.name,
+        url: application.url,
+        note: shorten(note, 300) ?? undefined,
+      },
+      { email: application.email, phone: application.phone }
+    ).catch((err) => console.error('[Link] 拒绝通知发送失败:', err));
+  }
+
   return { ok: true };
 }
 

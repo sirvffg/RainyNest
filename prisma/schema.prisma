@@ -576,7 +576,11 @@ model SiteSetting {
   linkApplicationEnabled  Boolean @default(true)
   linkApplicationCapacity Int     @default(100)
   linkSelfSubmissionEnabled Boolean @default(true) // 允许访客自助提交申请
-  linkApplicationNotify   Boolean @default(true)   // 新申请邮件通知站长
+  linkApplyRequireLogin   Boolean @default(false)  // 申请友链需要先登录
+  linkApplyCaptchaEnabled Boolean @default(true)   // 友链申请是否启用人机验证（受全站总开关约束）
+  linkApplicationNotify   Boolean @default(true)   // 新申请通知站长
+  linkNotifyApplicantOnApprove Boolean @default(true) // 审核通过通知申请人
+  linkNotifyApplicantOnReject  Boolean @default(true) // 审核拒绝通知申请人
   linkVerifyEnabled       Boolean @default(true)   // 定时可达性检测
   linkVerifyIntervalHours Int     @default(24)
   linkVerifyMaxPerRun     Int     @default(50)
@@ -586,6 +590,17 @@ model SiteSetting {
   linkRssMaxPerRun        Int     @default(20)
   linkRssPublic           Boolean @default(false)  // 匿名可读订阅条目
   linkCommentApplyEnabled Boolean @default(false)  // 从新评论中识别友链申请
+  // 安全验证：全站通用人机验证（友链申请等表单使用）
+  captchaEnabled          Boolean @default(true)
+  captchaType             String  @default("ALPHANUMERIC") // ALPHANUMERIC | ARITHMETIC | TURNSTILE
+  captchaLength           Int     @default(4)
+  captchaArithmeticRange  Int     @default(10)
+  captchaCaseSensitive    Boolean @default(false) // 字符验证码是否区分大小写
+  commentCaptchaEnabled   Boolean @default(true)  // 评论人机验证场景开关（受全站总开关约束）
+  turnstileSiteKey        String?
+  turnstileSecretKey      String?
+
+  // 友链页是否显示评论区
   linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区
   // 前台申请表单字段：hidden 不显示 | optional 选填 | required 必填
   linkApplyLogoField        String @default("optional")
@@ -707,3 +722,29 @@ model SchedulerTaskState {
   @@index([source])
 }
 
+
+// ═══════════════ 邮件记录与模板 ═══════════════
+
+model MailLog {
+  id        String   @id @default(cuid())
+  scene     String?
+  to        String
+  subject   String
+  provider  String?
+  status    String // SENT | FAILED
+  error     String?
+  messageId String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([scene])
+}
+
+model MailTemplate {
+  id        String   @id @default(cuid())
+  scene     String   @unique
+  subject   String
+  html      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

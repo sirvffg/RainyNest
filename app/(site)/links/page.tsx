@@ -11,6 +11,7 @@ import LinkApplyForm, {
 import CommentSection from '@/components/comment/CommentSection';
 import { resolveSystemTemplate, type LinksTemplateProps } from '@/lib/theme/templates';
 import { getSiteSetting } from '@/lib/site';
+import { auth } from '@/lib/auth';
 import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
 import { loadCommentPage } from '@/lib/comment/query';
 import type { CommentPage } from '@/lib/comment/types';
@@ -32,6 +33,8 @@ export default async function LinksPage() {
   let pageTitle = '链接';
   let applyFields: LinkApplyFields = DEFAULT_APPLY_FIELDS;
   let contactVerify: ApplyContactVerify = 'none';
+  let requireLogin = false;
+  let viewer: { email: string; phone: string } | null = null;
 
   const pickMode = (value: string): ApplyFieldMode =>
     value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional';
@@ -58,6 +61,16 @@ export default async function LinksPage() {
           ? 'email'
           : 'none';
     pageTitle = site.linkPageTitle || '链接';
+    requireLogin = site.linkApplyRequireLogin;
+    // 登录用户申请时直接带出账号邮箱 / 手机号，免联系方式验证码
+    const session = await auth();
+    if (session?.user?.id) {
+      const user = await db.user.findUnique({
+        where: { id: session.user.id },
+        select: { email: true, phone: true },
+      });
+      viewer = { email: user?.email ?? '', phone: user?.phone ?? '' };
+    }
     links = rows;
     const known = new Set(groups.map((group) => group.id));
     sections = groups
@@ -149,7 +162,13 @@ export default async function LinksPage() {
           applicationEnabled={applicationEnabled}
           slots={{ list: listNode }}
         />
-        <LinkApplyForm enabled={applicationEnabled} fields={applyFields} verify={contactVerify} />
+        <LinkApplyForm
+          enabled={applicationEnabled}
+          fields={applyFields}
+          verify={contactVerify}
+          requireLogin={requireLogin}
+          viewer={viewer}
+        />
         {commentsNode}
       </>
     );
@@ -168,7 +187,13 @@ export default async function LinksPage() {
       </header>
 
       {listNode}
-      <LinkApplyForm enabled={applicationEnabled} fields={applyFields} verify={contactVerify} />
+      <LinkApplyForm
+        enabled={applicationEnabled}
+        fields={applyFields}
+        verify={contactVerify}
+        requireLogin={requireLogin}
+        viewer={viewer}
+      />
       {commentsNode}
     </div>
   );

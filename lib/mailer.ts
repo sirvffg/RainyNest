@@ -124,7 +124,7 @@ async function sendViaCloud(
   }
 }
 
-export async function sendMail(
+async function sendMailCore(
   to: string | string[],
   opts: { subject: string; html?: string; text?: string; replyTo?: string; scene?: string }
 ) {
@@ -188,6 +188,32 @@ export async function sendMail(
 }
 
 // 业务场景通知统一走 lib/notify（邮件 + 短信双通道），这里只保留底层发件能力
+
+// 对外入口：统一发送并落一条邮件记录（成功/失败都记）
+export async function sendMail(
+  to: string | string[],
+  opts: { subject: string; html?: string; text?: string; replyTo?: string; scene?: string }
+) {
+  const result = await sendMailCore(to, opts);
+  // 邮件总开关关闭属于预期跳过，不写入记录
+  if (!result.ok && result.error === '邮件通知已关闭') return result;
+  try {
+    const site = await getSiteSetting();
+    const { recordMailLog } = await import('./notify/log');
+    void recordMailLog({
+      scene: opts.scene ?? null,
+      to: Array.isArray(to) ? to.join(', ') : to,
+      subject: opts.subject,
+      provider: site.mailProvider,
+      status: result.ok ? 'SENT' : 'FAILED',
+      error: result.ok ? null : result.error,
+      messageId: result.ok ? result.messageId : null,
+    });
+  } catch {
+    // 记录失败不影响发信结果
+  }
+  return result;
+}
 
 // 发件通道连通性测试（后台"保存并测试"按钮调用）
 export async function testMailChannel(): Promise<{ ok: boolean; message: string }> {

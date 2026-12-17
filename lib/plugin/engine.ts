@@ -10,6 +10,12 @@ import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
 import { createPluginEmojiApi } from './emoji-api';
 import { createPluginIpApi } from './ip-api';
+import {
+  registerPluginCaptchaScene,
+  clearPluginCaptchaScenes,
+  clearAllPluginCaptchaScenes,
+} from '../captcha/scene-store';
+import { issueCaptcha, verifyCaptcha } from '../captcha';
 import { importPluginPermissions, importRoleTemplates } from './role-templates';
 import { getCoreVersion, satisfiesCoreVersion } from './semver';
 import type {
@@ -197,6 +203,13 @@ export async function bootPlugins(): Promise<void> {
             scheduler: createPluginScheduler(dir),
             emojis: createPluginEmojiApi(),
             ip: createPluginIpApi(),
+            // 人机验证：登记场景 + 直接调用签发/校验（与站点设置共用同一套配置）
+            captcha: {
+              registerScene: (meta: { id: string; label: string; description?: string }) =>
+                registerPluginCaptchaScene({ ...meta, pluginSlug: dir }),
+              issue: (scene: string) => issueCaptcha(scene),
+              verify: (options: Parameters<typeof verifyCaptcha>[0]) => verifyCaptcha(options),
+            },
           } as unknown as PluginContext;
 
           const handlers: ExtensionHandlers =
@@ -266,6 +279,7 @@ export async function bootPlugins(): Promise<void> {
 // 开发模式热重载：重置扩展注册表（回到 idle，下次访问扩展点时重新扫描）
 export function resetPluginCache() {
   g.__rnPlugins = null;
+  clearAllPluginCaptchaScenes();
 }
 
 // 单插件热重载：清除该插件 require 缓存 + 清理其事件监听 + 重置注册表
@@ -277,6 +291,7 @@ export function reloadPlugin(slug: string) {
   }
   removePluginEventListeners(slug);
   unregisterTasksBySource(`plugin:${slug}`);
+  clearPluginCaptchaScenes(slug);
   resetPluginCache();
 }
 

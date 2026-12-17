@@ -288,7 +288,7 @@ async function renderLinkApply(): Promise<string> {
     phoneField +
     feedField +
     `<div class="rnw-captcha">` +
-    `<input class="rnw-input" data-field="captcha" placeholder="验证码 *" maxlength="20" autocomplete="off" required />` +
+    `<input class="rnw-input" data-field="captcha" placeholder="验证码" maxlength="20" autocomplete="off" />` +
     `<div class="rnw-captcha-img" data-cap title="换一张">加载中</div>` +
     `</div>` +
     descriptionField +
@@ -301,7 +301,7 @@ async function renderLinkApply(): Promise<string> {
     `<script>(function(){var root=document.currentScript.parentElement;` +
     `var form=root.querySelector('[data-form]'),cap=root.querySelector('[data-cap]'),msg=root.querySelector('[data-msg]'),btn=root.querySelector('[data-submit]');` +
     `function field(k){var el=root.querySelector('[data-field="'+k+'"]');return el?el.value.trim():''}` +
-    `function loadCap(){cap.textContent='加载中';fetch('/api/links/applications/captcha',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(d&&d.svg){cap.innerHTML='<img src="'+d.svg+'" alt="验证码" style="width:100%;height:100%;object-fit:cover" />'}else{cap.textContent='点击重试'}}).catch(function(){cap.textContent='点击重试'})}` +
+    `function loadCap(){cap.textContent='加载中';fetch('/api/captcha?scene=link-apply',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(!d||d.enabled===false){cap.parentElement&&(cap.parentElement.style.display='none');return}if(d.type==='TURNSTILE'){cap.textContent='人机验证加载中';var s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';s.onload=function(){if(window.turnstile)window.turnstile.render(cap,{sitekey:d.siteKey,callback:function(t){root.setAttribute('data-turnstile',t)}})};document.head.appendChild(s);return}if(d.svg){cap.innerHTML='<img src="'+d.svg+'" alt="验证码" style="width:100%;height:100%;object-fit:cover" />'}else{cap.textContent='点击重试'}}).catch(function(){cap.textContent='点击重试'})}` +
     `cap.addEventListener('click',loadCap);loadCap();` +
     `var send=root.querySelector('[data-send]');` +
     `if(send){var kind=send.getAttribute('data-send');send.addEventListener('click',function(){if(send.disabled)return;` +
@@ -316,7 +316,7 @@ async function renderLinkApply(): Promise<string> {
     `}).catch(function(err){msg.className='rnw-msg err';msg.textContent=err.message;send.disabled=false})})}` +
     `form.addEventListener('submit',function(e){e.preventDefault();if(btn.disabled)return;` +
     `var feed=field('feed');` +
-    `var body={name:field('name'),url:field('url'),logo:field('logo')||null,email:field('email')||null,phone:field('phone')||null,description:field('description')||null,feedUrls:feed?[feed]:undefined,captcha:field('captcha'),emailCode:field('emailCode')||undefined,smsCode:field('smsCode')||undefined};` +
+    `var body={name:field('name'),url:field('url'),logo:field('logo')||null,email:field('email')||null,phone:field('phone')||null,description:field('description')||null,feedUrls:feed?[feed]:undefined,captcha:field('captcha')||undefined,turnstileToken:root.getAttribute('data-turnstile')||undefined,emailCode:field('emailCode')||undefined,smsCode:field('smsCode')||undefined};` +
     `btn.disabled=true;msg.className='rnw-msg';msg.textContent='提交中…';` +
     `fetch('/api/links/applications',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})` +
     `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})})` +

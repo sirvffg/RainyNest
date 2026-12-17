@@ -1,8 +1,9 @@
 'use client';
 
-// components/link/LinkApplyForm.tsx — 前台友链申请表单（图形验证码 + 联系方式邮箱/短信验证 + 服务端限流）
-import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, Mail, RefreshCw, Send, ShieldCheck, Smartphone } from 'lucide-react';
+// components/link/LinkApplyForm.tsx — 前台友链申请表单（通用人机验证 + 联系方式邮箱/短信验证 + 服务端限流）
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Loader2, Mail, Send, ShieldCheck, Smartphone } from 'lucide-react';
+import CaptchaField, { type CaptchaPayload } from '@/components/shared/CaptchaField';
 
 /** 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码 */
 export type ApplyContactVerify = 'none' | 'email' | 'sms';
@@ -14,6 +15,10 @@ interface Props {
   fields: LinkApplyFields;
   /** 联系方式验证方式 */
   verify: ApplyContactVerify;
+  /** 是否要求先登录才能申请 */
+  requireLogin?: boolean;
+  /** 已登录用户信息：登录后免联系方式验证码，邮箱与手机号自动带出 */
+  viewer?: { email: string; phone: string } | null;
 }
 
 export type ApplyFieldMode = 'hidden' | 'optional' | 'required';
@@ -40,27 +45,31 @@ const inputClass =
 const labelText = (text: string, mode: ApplyFieldMode) =>
   mode === 'required' ? `${text} *` : text;
 
-export default function LinkApplyForm({ enabled, fields, verify }: Props) {
+export default function LinkApplyForm({ enabled, fields, verify, requireLogin = false, viewer = null }: Props) {
+  // 登录用户身份已在服务端确认，不再需要邮箱 / 短信验证码
+  const effectiveVerify: ApplyContactVerify = viewer ? 'none' : verify;
   const [form, setForm] = useState({
     name: '',
     url: '',
     logo: '',
     description: '',
-    email: '',
-    phone: '',
+    email: viewer?.email ?? '',
+    phone: viewer?.phone ?? '',
     feed: '',
-    captcha: '',
     emailCode: '',
     smsCode: '',
   });
-  const [captcha, setCaptcha] = useState<string | null>(null);
-  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
+  // 通用人机验证：由后台「安全验证」配置决定形态，组件回调给出验证码或 Turnstile token
+  const [captchaPayload, setCaptchaPayload] = useState<CaptchaPayload>({});
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [codeSent, setCodeSent] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [done, setDone] = useState(false);
+  // 开启联系方式验证时，点提交先弹框完成验证再发送
+  const [verifyOpen, setVerifyOpen] = useState(false);
 
   // 发送验证码后的 60 秒冷却
   useEffect(() => {
@@ -72,7 +81,7 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
   // 按验证方式调用对应接口：邮箱验证码 / 短信验证码
   async function sendContactCode() {
     if (sendingCode || cooldown > 0) return;
-    const isSms = verify === 'sms';
+    const isSms = effectiveVerify === 'sms';
     const value = isSms ? form.phone.trim() : form.email.trim();
     if (!value) {
       setMessage({ type: 'error', text: isSms ? '请先填写手机号' : '请先填写联系邮箱' });
@@ -100,26 +109,42 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
     setSendingCode(false);
   }
 
-  const refreshCaptcha = useCallback(async () => {
-    setLoadingCaptcha(true);
-    try {
-      const res = await fetch('/api/links/applications/captcha', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '验证码加载失败');
-      setCaptcha(data.svg);
-    } catch (err) {
-      setCaptcha(null);
-      setMessage({ type: 'error', text: (err as Error).message });
-    }
-    setLoadingCaptcha(false);
-  }, []);
-
-  useEffect(() => {
-    if (enabled) refreshCaptcha();
-  }, [enabled, refreshCaptcha]);
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
+    const invalid = validateBasics();
+    if (invalid) {
+      setMessage({ type: 'error', text: invalid });
+      return;
+    }
+    // 开启了联系方式验证：先弹框完成验证，确认后再发送申请
+    if (effectiveVerify !== 'none' && !currentCode()) {
+      setMessage(null);
+      setVerifyOpen(true);
+      if (!codeSent && cooldown <= 0) void sendContactCode();
+      return;
+    }
+    await submitApplication();
+  }
+
+  // 联系方式是短信还是邮箱：取出当前填写的验证码
+  function currentCode(): string {
+    return effectiveVerify === 'sms' ? form.smsCode.trim() : form.emailCode.trim();
+  }
+
+  // 前端基础校验，避免未填必填项就弹验证框
+  function validateBasics(): string | null {
+    if (!form.name.trim()) return '请填写站点名称';
+    if (!form.url.trim()) return '请填写站点地址';
+    if (captchaPayload.enabled && !captchaPayload.code && !captchaPayload.turnstileToken) {
+      return '请先完成人机验证';
+    }
+    if (effectiveVerify === 'email' && !form.email.trim()) return '请填写联系邮箱';
+    if (effectiveVerify === 'sms' && !form.phone.trim()) return '请填写手机号';
+    return null;
+  }
+
+  async function submitApplication() {
     if (submitting) return;
     setMessage(null);
     setSubmitting(true);
@@ -131,27 +156,28 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
           name: form.name,
           url: form.url,
           logo: fields.logo === 'hidden' ? null : form.logo,
-          email: fields.email === 'hidden' && verify !== 'email' ? null : form.email,
-          phone: fields.phone === 'hidden' && verify !== 'sms' ? null : form.phone,
+          email: fields.email === 'hidden' && effectiveVerify !== 'email' ? null : form.email,
+          phone: fields.phone === 'hidden' && effectiveVerify !== 'sms' ? null : form.phone,
           description: fields.description === 'hidden' ? null : form.description,
           feedUrls: fields.feed !== 'hidden' && form.feed.trim() ? [form.feed.trim()] : undefined,
-          captcha: form.captcha,
-          emailCode: verify === 'email' ? form.emailCode.trim() : undefined,
-          smsCode: verify === 'sms' ? form.smsCode.trim() : undefined,
+          captcha: captchaPayload.code,
+          turnstileToken: captchaPayload.turnstileToken,
+          emailCode: effectiveVerify === 'email' ? form.emailCode.trim() : undefined,
+          smsCode: effectiveVerify === 'sms' ? form.smsCode.trim() : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '提交失败');
       setDone(true);
+      setVerifyOpen(false);
       setForm({
         name: '',
         url: '',
         logo: '',
         description: '',
-        email: '',
-        phone: '',
+        email: viewer?.email ?? '',
+        phone: viewer?.phone ?? '',
         feed: '',
-        captcha: '',
         emailCode: '',
         smsCode: '',
       });
@@ -159,12 +185,31 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
       setCooldown(0);
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message });
-      refreshCaptcha();
+      // 验证码可能已被服务端消费，刷新一张
+      setCaptchaResetKey((k) => k + 1);
     }
     setSubmitting(false);
   }
 
   if (!enabled) return null;
+
+  // 开启「需要登录申请」且未登录：只显示登录入口
+  if (requireLogin && !viewer) {
+    return (
+      <section className="anim-fade-in-up mt-10 rounded-lg border border-line bg-bg p-6 text-center">
+        <ShieldCheck className="mx-auto h-8 w-8 text-primary" strokeWidth={1.5} />
+        <p className="mt-3 text-sm">申请友链需要先登录</p>
+        <p className="mt-1 text-xs text-fg-muted">登录后无需填写邮箱或短信验证码 直接用账号信息申请</p>
+        <a
+          href="/signin?redirect=/links"
+          className="liquid-btn liquid-btn-sm mt-4 inline-flex items-center gap-2"
+        >
+          <Send className="h-4 w-4" />
+          去登录
+        </a>
+      </section>
+    );
+  }
 
   if (done) {
     return (
@@ -175,25 +220,8 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
     );
   }
 
-  const showEmail = fields.email !== 'hidden' || verify === 'email';
-  const showPhone = fields.phone !== 'hidden' || verify === 'sms';
-  const codeInput = (
-    <div className="anim-fade-in-up flex items-center gap-2">
-      <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-      <input
-        value={verify === 'sms' ? form.smsCode : form.emailCode}
-        onChange={(e) =>
-          setForm((f) =>
-            verify === 'sms' ? { ...f, smsCode: e.target.value } : { ...f, emailCode: e.target.value }
-          )
-        }
-        placeholder={verify === 'sms' ? '短信验证码 *' : '邮箱验证码 *'}
-        className={inputClass}
-        maxLength={10}
-        inputMode="numeric"
-      />
-    </div>
-  );
+  const showEmail = fields.email !== 'hidden' || effectiveVerify === 'email';
+  const showPhone = fields.phone !== 'hidden' || effectiveVerify === 'sms';
 
   return (
     <section className="anim-fade-in-up mt-10 rounded-lg border border-line bg-bg p-5 sm:p-6">
@@ -202,6 +230,9 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
         申请友链
       </h2>
       <p className="mt-1 text-sm text-fg-muted">先添加本站为友链，再在这里提交 审核通过后展示</p>
+      {viewer && (
+        <p className="mt-1 text-xs text-fg-muted">已登录 联系方式已从账号带入 无需验证码</p>
+      )}
 
       <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
         <input
@@ -228,68 +259,32 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
         )}
         {showEmail && (
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                value={form.email}
-                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                placeholder={labelText(
-                  verify === 'email' ? '联系邮箱 用于接收验证码' : '联系邮箱',
-                  verify === 'email' ? 'required' : fields.email
-                )}
-                type="email"
-                className={inputClass}
-                maxLength={200}
-              />
-              {verify === 'email' && (
-                <button
-                  type="button"
-                  onClick={sendContactCode}
-                  disabled={sendingCode || cooldown > 0}
-                  className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded border border-line bg-bg px-3 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {sendingCode ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Mail className="h-3.5 w-3.5" />
-                  )}
-                  {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
-                </button>
+            <input
+              value={form.email}
+              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+              placeholder={labelText(
+                effectiveVerify === 'email' ? '联系邮箱 提交时需验证' : '联系邮箱',
+                effectiveVerify === 'email' ? 'required' : fields.email
               )}
-            </div>
-            {verify === 'email' && codeSent && codeInput}
+              type="email"
+              className={inputClass}
+              maxLength={200}
+            />
           </div>
         )}
         {showPhone && (
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                value={form.phone}
-                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-                placeholder={labelText(
-                  verify === 'sms' ? '手机号 用于接收验证码' : '手机号',
-                  verify === 'sms' ? 'required' : fields.phone
-                )}
-                type="tel"
-                className={inputClass}
-                maxLength={20}
-              />
-              {verify === 'sms' && (
-                <button
-                  type="button"
-                  onClick={sendContactCode}
-                  disabled={sendingCode || cooldown > 0}
-                  className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded border border-line bg-bg px-3 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {sendingCode ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Smartphone className="h-3.5 w-3.5" />
-                  )}
-                  {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
-                </button>
+            <input
+              value={form.phone}
+              onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+              placeholder={labelText(
+                effectiveVerify === 'sms' ? '手机号 提交时需验证' : '手机号',
+                effectiveVerify === 'sms' ? 'required' : fields.phone
               )}
-            </div>
-            {verify === 'sms' && codeSent && codeInput}
+              type="tel"
+              className={inputClass}
+              maxLength={20}
+            />
           </div>
         )}
         {fields.feed !== 'hidden' && (
@@ -301,27 +296,14 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
             maxLength={2048}
           />
         )}
-        <div className="flex items-center gap-2">
-          <input
-            value={form.captcha}
-            onChange={(e) => setForm((f) => ({ ...f, captcha: e.target.value }))}
-            placeholder="验证码 *"
-            className={inputClass}
-            maxLength={20}
+        <div className="sm:col-span-2">
+          <CaptchaField
+            resetKey={captchaResetKey}
+            onChange={(payload) => {
+              setCaptchaPayload(payload);
+              if (payload.enabled === false) setMessage(null);
+            }}
           />
-          <button
-            type="button"
-            onClick={refreshCaptcha}
-            title="换一张"
-            className="relative flex h-[38px] w-[104px] shrink-0 items-center justify-center overflow-hidden rounded border border-line bg-bg-secondary transition-all duration-200 hover:border-primary/40 active:scale-95"
-          >
-            {captcha && !loadingCaptcha ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={captcha} alt="验证码" className="h-full w-full object-cover" />
-            ) : (
-              <RefreshCw className={`h-4 w-4 text-fg-muted ${loadingCaptcha ? 'animate-spin' : ''}`} />
-            )}
-          </button>
         </div>
         {fields.description !== 'hidden' && (
           <textarea
@@ -351,6 +333,106 @@ export default function LinkApplyForm({ enabled, fields, verify }: Props) {
           </button>
         </div>
       </form>
+
+      {/* 联系方式验证弹窗：开启验证时点提交先弹框，验证通过后再真正提交 */}
+      {verifyOpen && (
+        <div
+          className="anim-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!submitting) setVerifyOpen(false);
+          }}
+        >
+          <div
+            className="anim-fade-in-up w-full max-w-sm rounded-lg border border-line bg-bg p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="flex items-center gap-2 text-base font-semibold">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              验证{effectiveVerify === 'sms' ? '手机号' : '邮箱'}
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-fg-muted">
+              提交前需完成联系方式验证 验证码 5 分钟内有效 通过后自动提交申请
+            </p>
+
+            <div className="mt-3 space-y-2">
+              <input
+                value={effectiveVerify === 'sms' ? form.phone : form.email}
+                onChange={(e) =>
+                  setForm((f) =>
+                    effectiveVerify === 'sms' ? { ...f, phone: e.target.value } : { ...f, email: e.target.value }
+                  )
+                }
+                type={effectiveVerify === 'sms' ? 'tel' : 'email'}
+                placeholder={effectiveVerify === 'sms' ? '手机号' : '联系邮箱'}
+                className={inputClass}
+                maxLength={effectiveVerify === 'sms' ? 20 : 200}
+              />
+              <div className="flex gap-2">
+                <input
+                  value={effectiveVerify === 'sms' ? form.smsCode : form.emailCode}
+                  onChange={(e) =>
+                    setForm((f) =>
+                      effectiveVerify === 'sms'
+                        ? { ...f, smsCode: e.target.value }
+                        : { ...f, emailCode: e.target.value }
+                    )
+                  }
+                  placeholder="6 位验证码"
+                  className={inputClass}
+                  maxLength={10}
+                  inputMode="numeric"
+                />
+                <button
+                  type="button"
+                  onClick={sendContactCode}
+                  disabled={sendingCode || cooldown > 0}
+                  className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded border border-line bg-bg px-3 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {sendingCode ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : effectiveVerify === 'sms' ? (
+                    <Smartphone className="h-3.5 w-3.5" />
+                  ) : (
+                    <Mail className="h-3.5 w-3.5" />
+                  )}
+                  {cooldown > 0 ? `${cooldown}s` : codeSent ? '重新发送' : '发送验证码'}
+                </button>
+              </div>
+              {message && (
+                <p className={`text-xs ${message.type === 'ok' ? 'text-primary' : 'text-red-500'}`}>
+                  {message.text}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setVerifyOpen(false)}
+                disabled={submitting}
+                className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:border-fg-muted/50 active:scale-95 disabled:opacity-60"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentCode()) {
+                    setMessage({ type: 'error', text: '请填写验证码' });
+                    return;
+                  }
+                  void submitApplication();
+                }}
+                disabled={submitting}
+                className="liquid-btn liquid-btn-sm inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                验证并提交
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -8,6 +8,7 @@ import type { SiteSetting } from '@prisma/client';
 import { getSiteSetting } from '../site';
 import { sendMail } from '../mailer';
 import { normalizePhone, sendSms } from '../sms';
+import { getMailTemplateDef, getMailTemplateOverride, fillTemplate } from './templates';
 
 export type NotifyScene =
   | 'code'
@@ -15,6 +16,8 @@ export type NotifyScene =
   | 'comment-reply'
   | 'new-comment'
   | 'link-application'
+  | 'link-application-approved'
+  | 'link-application-rejected'
   | 'test';
 
 export type NotifyMessage =
@@ -30,6 +33,8 @@ export type NotifyMessage =
       url?: string;
     }
   | { scene: 'link-application'; name: string; url: string }
+  | { scene: 'link-application-approved'; name: string; url: string }
+  | { scene: 'link-application-rejected'; name: string; url: string; note?: string }
   | { scene: 'test' };
 
 export interface NotifyResult {
@@ -42,44 +47,59 @@ export interface NotifyTargets {
   phone?: string | null;
 }
 
-/** 邮件正文渲染：每个场景一条 */
-function renderMail(
-  message: NotifyMessage,
-  site: SiteSetting
-): { subject: string; html?: string; text?: string } {
+/** 组装模板变量：所有场景共用 siteName / siteUrl，其余按场景补充 */
+function buildMailVars(message: NotifyMessage, site: SiteSetting): Record<string, string> {
   const siteName = site.title || 'RainyNest';
+  const base = { siteName, siteUrl: site.url || '' };
   switch (message.scene) {
     case 'code':
-      return {
-        subject: `【${siteName}】验证码`,
-        html: `<p>你的验证码是：<strong style="font-size: 24px; letter-spacing: 4px;">${message.code}</strong></p><p>5 分钟内有效，请勿泄露给他人。</p>`,
-      };
+      return { ...base, code: message.code };
     case 'comment-approved':
-      return {
-        subject: `你的评论已通过审核 - ${message.title}`,
-        html: `<p>你在文章 <strong>${message.title}</strong> 下的评论已通过审核。</p><blockquote>${message.content}</blockquote>`,
-      };
+      return { ...base, title: message.title, content: message.content, url: message.url || site.url };
     case 'comment-reply':
       return {
-        subject: `你的评论收到了新回复 - ${message.title}`,
-        html: `<p><strong>${message.replier}</strong> 回复了你在 <em>${message.title}</em> 下的评论：</p><blockquote>${message.content}</blockquote>`,
+        ...base,
+        title: message.title,
+        replier: message.replier,
+        content: message.content,
+        url: message.url || site.url,
       };
     case 'new-comment':
       return {
-        subject: `${message.pending ? '新评论待审核' : '新评论通知'} - ${message.title}`,
-        html: `<p><strong>${message.author}</strong> 在 <em>${message.title}</em> 下发表了评论：</p><blockquote>${message.content}</blockquote>`,
+        ...base,
+        title: message.title,
+        author: message.author,
+        content: message.content,
+        pendingText: message.pending ? '新评论待审核' : '新评论通知',
+        url: message.url || site.url,
       };
     case 'link-application':
       return {
-        subject: `新的友链申请 - ${message.name}`,
-        html: `<p><strong>${message.name}</strong> 申请添加友链：</p><p><a href="${message.url}">${message.url}</a></p><p><a href="${site.url}/console/links?tab=applications">去审核</a></p>`,
+        ...base,
+        name: message.name,
+        url: message.url,
+        reviewUrl: `${site.url}/console/links?tab=applications`,
       };
+    case 'link-application-approved':
+      return { ...base, name: message.name, url: message.url, linksUrl: `${site.url}/links` };
+    case 'link-application-rejected':
+      return { ...base, name: message.name, url: message.url, note: message.note || '' };
     case 'test':
-      return {
-        subject: `【${siteName}】通知通道测试`,
-        text: '这是一封通知通道连通性测试 收到说明通道可用',
-      };
+      return base;
   }
+}
+
+/** 邮件正文渲染：默认模板 + 后台模板覆盖，变量用 {{name}} 替换 */
+async function renderMail(
+  message: NotifyMessage,
+  site: SiteSetting
+): Promise<{ subject: string; html?: string; text?: string }> {
+  const def = getMailTemplateDef(message.scene);
+  const vars = buildMailVars(message, site);
+  const override = await getMailTemplateOverride(message.scene);
+  const subject = fillTemplate(override?.subject || def?.subject || '', vars);
+  const html = fillTemplate(override?.html || def?.html || '', vars);
+  return { subject, html: html || undefined, text: html ? undefined : subject };
 }
 
 /** 短信渲染：注册的验证码模板只有一个变量 code，通知模板固定两个变量 name、url */
@@ -112,6 +132,16 @@ function renderSms(
         template: 'notice',
         vars: { name: clip(message.name), url: clip(message.url, 40) },
       };
+    case 'link-application-approved':
+      return {
+        template: 'notice',
+        vars: { name: clip(message.name), url: clip(`${site.url}/links`, 40) },
+      };
+    case 'link-application-rejected':
+      return {
+        template: 'notice',
+        vars: { name: clip(message.name), url: clip(site.url, 40) },
+      };
   }
 }
 
@@ -128,7 +158,7 @@ async function dispatch(message: NotifyMessage, targets: NotifyTargets): Promise
 
   const email = (targets.email || '').trim();
   if (email && site.mailEnabled !== false) {
-    const rendered = renderMail(message, site);
+    const rendered = await renderMail(message, site);
     const sent = await sendMail(email, { ...rendered, scene: message.scene });
     result.mail = { ok: sent.ok, error: sent.ok ? undefined : sent.error };
   }
@@ -160,8 +190,15 @@ export async function notifyUser(
   });
 }
 
-/** 给站长发通知：站点邮箱 + 站长手机号（短信需开启「站长通知发短信」） */
-export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult> {
+/** 给非注册联系人发通知（友链申请人等）：邮箱与手机都按站点通道能力发送，不受用户短信开关影响 */
+export async function notifyContact(
+  message: NotifyMessage,
+  targets: NotifyTargets
+): Promise<NotifyResult> {
+  return dispatch(message, targets);
+}
+
+/** 给站长发通知：站点邮箱 + 站长手机号（短信需开启「站长通知发短信」） */export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult> {
   const site = await getSiteSetting();
   return dispatch(message, {
     email: site.email,

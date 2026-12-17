@@ -98,10 +98,10 @@ export function createCaptcha(
   };
 }
 
-/** 把答案写入签名 token（Cookie 值） */
+/** 把答案写入签名 token（Cookie 值）；保留原始大小写，校验时按配置决定是否忽略 */
 export function signCaptchaToken(type: CommentCaptchaType, answer: string): string {
   const payload = Buffer.from(
-    JSON.stringify({ t: type, a: answer.toLowerCase(), exp: Date.now() + CAPTCHA_TTL_MS })
+    JSON.stringify({ t: type, a: answer, exp: Date.now() + CAPTCHA_TTL_MS })
   ).toString('base64url');
   return `${payload}.${sign(payload)}`;
 }
@@ -126,7 +126,8 @@ export function verifyCaptchaToken(
   }
   if (!data.exp || data.exp < Date.now()) return '验证码已过期 请刷新后重试';
   if (data.t !== type) return '验证码已失效 请刷新后重试';
-  const expected = String(data.a ?? '');
+  const raw = String(data.a ?? '');
+  const expected = ignoreCase ? raw.toLowerCase() : raw;
   const actual = ignoreCase ? input.trim().toLowerCase() : input.trim();
   if (!actual || actual !== expected) return '验证码不正确';
   return null;

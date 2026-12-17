@@ -16,6 +16,8 @@ import {
   ShieldCheck,
   Send,
   Smartphone,
+  Rss,
+  ScanFace,
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
@@ -32,6 +34,7 @@ const TABS = [
   { key: 'comment', label: '评论', icon: MessagesSquare },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: '通知', icon: Mail },
+  { key: 'captcha', label: '安全验证', icon: ScanFace },
   { key: 'security', label: '登录/运维', icon: ShieldCheck },
   { key: 'appearance', label: '外观', icon: Palette },
 ] as const;
@@ -65,6 +68,13 @@ const MAIL_PROVIDERS = [
   { value: 'api', label: '通用 API 发信' },
 ];
 
+// 人机验证方式（全站通用）
+const CAPTCHA_MODES = [
+  { value: 'ALPHANUMERIC', label: '字符图形验证码' },
+  { value: 'ARITHMETIC', label: '算术验证码' },
+  { value: 'TURNSTILE', label: 'Cloudflare Turnstile' },
+];
+
 // 短信服务商（开关决定启用与否，这里只选具体服务商）
 const SMS_PROVIDERS = [
   { value: 'aliyun', label: '阿里云短信' },
@@ -84,6 +94,26 @@ function SettingsContent() {
   const [activeTab, setActiveTab] = useState<TabKey>('basic');
   // 通知页内部分页：邮件 / 短信
   const [notifyChannel, setNotifyChannel] = useState<'mail' | 'sms'>('mail');
+  // 友链页内部分页：基本 / 申请 / 检测 / 订阅
+  const [linkTab, setLinkTab] = useState<'basic' | 'apply' | 'verify' | 'rss'>('basic');
+  // 已登记人机验证场景（含插件登记的）
+  const [captchaScenes, setCaptchaScenes] = useState<
+    Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
+  >([]);
+
+  useEffect(() => {
+    if (activeTab !== 'captcha') return;
+    let alive = true;
+    fetch('/api/console/settings/captcha-scenes', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (alive) setCaptchaScenes(Array.isArray(d.scenes) ? d.scenes : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeTab]);
   const [settings, setSettings] = useState<SettingsMap>({});
   // 接口返回的 canEdit：没有「更改设置」权限时整个界面只读
   const canEdit = settings.canEdit === true;
@@ -481,37 +511,6 @@ function SettingsContent() {
     );
   }
 
-  function captchaToggle(key: string, label: string, hint?: string) {
-    return (
-      <label key={key} className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
-        <span>
-          <span className="block text-sm">{label}</span>
-          {hint && <span className="mt-0.5 block text-xs text-fg-muted">{hint}</span>}
-        </span>
-        <Toggle checked={Boolean(captchaConfig[key])} onChange={(v) => setCaptcha({ [key]: v })} label={label} />
-      </label>
-    );
-  }
-
-  function captchaField(key: string, label: string, type: 'text' | 'number' | 'password' = 'text', hint?: string) {
-    return (
-      <div key={key} className="space-y-1.5">
-        <label className="text-sm text-fg-muted">{label}</label>
-        <input
-          type={type}
-          value={captchaConfig[key] == null ? '' : String(captchaConfig[key])}
-          onChange={(e) =>
-            setCaptcha({ [key]: e.target.value === '' ? '' : type === 'number' ? Number(e.target.value) : e.target.value })
-          }
-          placeholder={type === 'password' && captchaConfig.hasTurnstileSecret ? '已设置 留空不修改' : undefined}
-          autoComplete={type === 'password' ? 'new-password' : undefined}
-          className={inputClass}
-        />
-        {hint && <p className="text-xs text-fg-muted">{hint}</p>}
-      </div>
-    );
-  }
-
   if (loading) {
     return (
       <div className="space-y-4">
@@ -653,91 +652,135 @@ function SettingsContent() {
 
           {activeTab === 'links' && (
             <>
-              <p className="text-sm font-medium">基本</p>
-              {text('linkPageTitle', '友链页标题', '前台 /links 页面的标题')}
-              {toggleRow('linkCommentsEnabled', '显示友链评论区', '关闭后前台友链页隐藏留言区 提交接口同时拒绝')}
-
-              <p className="pt-2 text-sm font-medium">友链申请</p>
-              {toggleRow('linkApplicationEnabled', '允许访客申请友链', '关闭后前台隐藏申请入口 提交接口同时拒绝')}
-              {settings.linkApplicationEnabled === true && (
-                <>
-                  {toggleRow('linkSelfSubmissionEnabled', '允许访客自助提交', '关闭后仅管理员可添加友链 访客申请接口一并拒绝')}
-                  {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
-                  {toggleRow('linkApplicationNotify', '新申请邮件通知', '创建成功后向站长邮箱发送提醒')}
-                  {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
-                  <p className="pt-2 text-sm font-medium">申请表单字段</p>
-                  <p className="text-xs text-fg-muted">站点名称与地址固定必填 其余字段可单独控制是否显示与必填</p>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {selectField('linkApplyLogoField', '站点图标', '申请时填写 Logo 地址', APPLY_FIELD_MODES)}
-                    {selectField('linkApplyEmailField', '联系方式', '申请人的邮箱 审核通过后写入友链联系方式', APPLY_FIELD_MODES)}
-                    {selectField(
-                      'linkApplyPhoneField',
-                      '手机号',
-                      settings.linkApplyContactVerify === 'sms' ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
-                      APPLY_FIELD_MODES
-                    )}
-                    {selectField('linkApplyDescriptionField', '描述', '一句话介绍站点', APPLY_FIELD_MODES)}
-                    {selectField('linkApplyFeedField', '订阅地址', '通过后自动写入该友链的 RSS 地址', APPLY_FIELD_MODES)}
-                    {selectField(
-                      'linkApplyContactVerify',
-                      '联系方式验证',
-                      '选择邮箱验证码时邮箱变为必填 选择短信验证码时手机号变为必填 需先在「通知」里配好对应通道',
-                      CONTACT_VERIFY_MODES
-                    )}
-                  </div>
-                </>
-              )}
-
-              <p className="pt-2 text-sm font-medium">链接检测</p>
-              {toggleRow('linkVerifyEnabled', '启用定时检测', '关闭后只能在友链管理里手动检测')}
-              {settings.linkVerifyEnabled === true && (
-                <>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {numberField('linkVerifyIntervalHours', '检测间隔（小时）', '同一条链接两次检测的最小间隔', 1, 720)}
-                    {numberField('linkVerifyMaxPerRun', '每轮最多检测数', '单次任务处理的链接上限', 1, 500)}
-                  </div>
-                  {toggleRow('linkVerifyCheckBacklink', '同时检测反链', '抓取对方友链页 判断是否链接回本站')}
-                </>
-              )}
-
-              <p className="pt-2 text-sm font-medium">RSS 订阅</p>
-              {toggleRow('linkRssEnabled', '自动抓取订阅', '链接未填订阅地址时 自动从站点发现 RSS')}
-              {settings.linkRssEnabled === true && (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {numberField('linkRssIntervalHours', '抓取间隔（小时）', '同一条链接两次抓取的最小间隔', 1, 720)}
-                  {numberField('linkRssMaxPerRun', '每轮最多抓取数', '单次任务处理的链接上限', 1, 500)}
-                </div>
-              )}
-              {toggleRow('linkRssPublic', '公开订阅动态', '开启后匿名访问者可读取已抓取的 RSS 条目')}
-
-              <div className="space-y-2 rounded-lg border border-line bg-bg-secondary/40 p-3">
-                <p className="text-sm font-medium">相关入口</p>
-                <p className="text-xs text-fg-muted">
-                  友链分组、排序、批量导入、可达性与反链检测、申请审核、订阅动态都在「友链管理」里操作
-                </p>
-                <div className="flex flex-wrap gap-2 pt-0.5">
-                  <a
-                    href="/console/links"
-                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+              {/* 友链分页：基本 / 申请 / 检测 / 订阅 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {(
+                  [
+                    { key: 'basic', label: '基本', icon: Globe },
+                    { key: 'apply', label: '申请', icon: Send },
+                    { key: 'verify', label: '检测', icon: ShieldCheck },
+                    { key: 'rss', label: '订阅', icon: Rss },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setLinkTab(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      linkTab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
                   >
-                    友链管理
-                  </a>
-                  <a
-                    href="/console/feeds"
-                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-                  >
-                    订阅动态
-                  </a>
-                  <a
-                    href="/links"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-                  >
-                    查看前台友链页
-                  </a>
-                </div>
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
               </div>
+
+              {linkTab === 'basic' && (
+                <>
+                  {text('linkPageTitle', '友链页标题', '前台 /links 页面的标题')}
+                  {toggleRow('linkCommentsEnabled', '显示友链评论区', '关闭后前台友链页隐藏留言区 提交接口同时拒绝')}
+
+                  <div className="space-y-2 rounded-lg border border-line bg-bg-secondary/40 p-3">
+                    <p className="text-sm font-medium">相关入口</p>
+                    <p className="text-xs text-fg-muted">
+                      友链分组、排序、批量导入、申请审核、订阅动态都在「友链管理」里操作
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      <a
+                        href="/console/links"
+                        className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                      >
+                        友链管理
+                      </a>
+                      <a
+                        href="/console/feeds"
+                        className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                      >
+                        订阅动态
+                      </a>
+                      <a
+                        href="/links"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                      >
+                        查看前台友链页
+                      </a>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {linkTab === 'apply' && (
+                <>
+                  {toggleRow('linkApplicationEnabled', '允许访客申请友链', '关闭后前台隐藏申请入口 提交接口同时拒绝')}
+                  {settings.linkApplicationEnabled === true && (
+                    <>
+                      <p className="pt-2 text-sm font-medium">提交</p>
+                      {toggleRow('linkSelfSubmissionEnabled', '允许访客自助提交', '关闭后仅管理员可添加友链 访客申请接口一并拒绝')}
+                      {toggleRow('linkApplyRequireLogin', '申请需要登录', '开启后未登录访客只看到登录入口 登录用户免填写邮箱与短信验证码')}
+                      {toggleRow('linkApplyCaptchaEnabled', '友链申请人机验证', '受「安全验证」总开关约束 总开关关闭时此开关不生效')}
+                      {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
+                      {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
+
+                      <p className="pt-2 text-sm font-medium">通知</p>
+                      {toggleRow('linkApplicationNotify', '申请时通知站长', '提交成功后向站长邮箱与手机发送提醒 需在通知里开启对应通道')}
+                      {toggleRow('linkNotifyApplicantOnApprove', '通过时通知申请人', '审核通过后给申请人的邮箱与手机发送通知')}
+                      {toggleRow('linkNotifyApplicantOnReject', '拒绝时通知申请人', '审核拒绝后给申请人发送通知 可附带拒绝理由')}
+
+                      <p className="pt-2 text-sm font-medium">申请表单字段</p>
+                      <p className="text-xs text-fg-muted">站点名称与地址固定必填 其余字段可单独控制是否显示与必填</p>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {selectField('linkApplyLogoField', '站点图标', '申请时填写 Logo 地址', APPLY_FIELD_MODES)}
+                        {selectField('linkApplyEmailField', '联系方式', '申请人的邮箱 审核通过后写入友链联系方式', APPLY_FIELD_MODES)}
+                        {selectField(
+                          'linkApplyPhoneField',
+                          '手机号',
+                          settings.linkApplyContactVerify === 'sms' ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
+                          APPLY_FIELD_MODES
+                        )}
+                        {selectField('linkApplyDescriptionField', '描述', '一句话介绍站点', APPLY_FIELD_MODES)}
+                        {selectField('linkApplyFeedField', '订阅地址', '通过后自动写入该友链的 RSS 地址', APPLY_FIELD_MODES)}
+                        {selectField(
+                          'linkApplyContactVerify',
+                          '联系方式验证',
+                          '选择邮箱验证码时邮箱变为必填 选择短信验证码时手机号变为必填 需先在「通知」里配好对应通道',
+                          CONTACT_VERIFY_MODES
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {linkTab === 'verify' && (
+                <>
+                  {toggleRow('linkVerifyEnabled', '启用定时检测', '关闭后只能在友链管理里手动检测')}
+                  {settings.linkVerifyEnabled === true && (
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {numberField('linkVerifyIntervalHours', '检测间隔（小时）', '同一条链接两次检测的最小间隔', 1, 720)}
+                        {numberField('linkVerifyMaxPerRun', '每轮最多检测数', '单次任务处理的链接上限', 1, 500)}
+                      </div>
+                      {toggleRow('linkVerifyCheckBacklink', '同时检测反链', '抓取对方友链页 判断是否链接回本站')}
+                    </>
+                  )}
+                </>
+              )}
+
+              {linkTab === 'rss' && (
+                <>
+                  {toggleRow('linkRssEnabled', '自动抓取订阅', '链接未填订阅地址时 自动从站点发现 RSS')}
+                  {settings.linkRssEnabled === true && (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {numberField('linkRssIntervalHours', '抓取间隔（小时）', '同一条链接两次抓取的最小间隔', 1, 720)}
+                      {numberField('linkRssMaxPerRun', '每轮最多抓取数', '单次任务处理的链接上限', 1, 500)}
+                    </div>
+                  )}
+                  {toggleRow('linkRssPublic', '公开订阅动态', '开启后匿名访问者可读取已抓取的 RSS 条目')}
+                </>
+              )}
             </>
           )}
 
@@ -771,8 +814,8 @@ function SettingsContent() {
               )}
 
               <p className="pt-2 text-sm font-medium">验证码</p>
-              {captchaToggle('enable', '启用验证码')}
-              {Boolean(captchaConfig.enable) && (
+              {toggleRow('commentCaptchaEnabled', '评论启用人机验证', '受「安全验证」总开关约束 关闭后评论提交不再校验')}
+              {settings.captchaEnabled !== false && settings.commentCaptchaEnabled !== false && (
                 <>
                   <div className="space-y-1.5">
                     <label className="text-sm text-fg-muted">需要验证码的用户</label>
@@ -808,36 +851,11 @@ function SettingsContent() {
                       <p className="text-xs text-fg-muted">拥有任一所选角色的用户提交时需要验证码</p>
                     </div>
                   )}
-                  <div className="space-y-1.5">
-                    <label className="text-sm text-fg-muted">验证码类型</label>
-                    <Select
-                      value={String(captchaConfig.type ?? 'ALPHANUMERIC')}
-                      onChange={(v) => setCaptcha({ type: v })}
-                      options={[
-                        { value: 'ALPHANUMERIC', label: '字母数字组合' },
-                        { value: 'ARITHMETIC', label: '算术验证码' },
-                        { value: 'TURNSTILE', label: 'Cloudflare Turnstile' },
-                      ]}
-                      ariaLabel="验证码类型"
-                      className="w-full"
-                    />
-                  </div>
-
-                  {captchaConfig.type === 'TURNSTILE' ? (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      {captchaField('turnstileSiteKey', 'Turnstile Site Key')}
-                      {captchaField('turnstileSecret', 'Turnstile Secret Key', 'password')}
-                    </div>
-                  ) : captchaConfig.type === 'ARITHMETIC' ? (
-                    captchaField('arithmeticRange', '计算范围', 'number', '加减法运算数的最大值')
-                  ) : (
-                    <>
-                      {captchaField('length', '验证码长度', 'number', '建议 4-6 位')}
-                      {captchaToggle('ignoreCase', '忽略大小写', '校验评论验证码时 A 与 a 视为相同')}
-                    </>
-                  )}
                 </>
               )}
+              <p className="text-xs text-fg-muted">
+                验证码方式 长度 大小写与密钥统一在「安全验证」里配置 评论区只保留受众规则
+              </p>
 
               <p className="pt-2 text-sm font-medium">头像</p>
               <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
@@ -1176,6 +1194,87 @@ function SettingsContent() {
               )}
                 </>
               )}
+            </>
+          )}
+
+          {activeTab === 'captcha' && (
+            <>
+              {toggleRow('captchaEnabled', '启用人机验证', '开启后友链申请等公开表单需要先完成验证 关闭则全部跳过')}
+              {settings.captchaEnabled !== false && (
+                <>
+                  <p className="pt-2 text-sm font-medium">验证方式</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {selectField(
+                      'captchaType',
+                      '验证方式',
+                      '图形字符 / 算术 / Cloudflare Turnstile 全站统一使用',
+                      CAPTCHA_MODES,
+                      'ALPHANUMERIC'
+                    )}
+                    {settings.captchaType === 'ARITHMETIC'
+                      ? numberField('captchaArithmeticRange', '计算范围', '加减法运算数的最大值', 5, 99)
+                      : numberField('captchaLength', '字符长度', '图形验证码字符数 建议 4 到 6 位', 3, 8)}
+                  </div>
+
+                  {settings.captchaType !== 'ARITHMETIC' && settings.captchaType !== 'TURNSTILE' && (
+                    <>{toggleRow('captchaCaseSensitive', '字符区分大小写', '开启后输入的验证码必须与图片大小写完全一致')}</>
+                  )}
+
+                  {settings.captchaType === 'TURNSTILE' && (
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('turnstileSiteKey', 'Turnstile Site Key', 'Cloudflare 控制台创建站点后获取')}
+                        {secret('turnstileSecretKey', 'Turnstile Secret Key')}
+                      </div>
+                      <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                        Turnstile 需要同时填写 Site Key 与 Secret Key 留空会导致验证无法通过 可先在 Cloudflare 控制台创建站点获取
+                      </div>
+                    </>
+                  )}
+
+                  <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    验证码由统一接口 /api/captcha 签发 友链申请 评论区等所有表单共用这一套设置 各场景的开关在对应设置页里
+                  </div>
+                </>
+              )}
+
+              <div className="space-y-2 rounded-lg border border-line bg-bg-secondary/40 p-3">
+                <p className="text-sm font-medium">已注册的服务</p>
+                <p className="text-xs text-fg-muted">
+                  下列场景已接入通用人机验证 使用前必须登记 未登记场景无法签发与校验 插件通过 ctx.captcha.registerScene 登记自己的场景
+                </p>
+                <div className="space-y-1.5">
+                  {captchaScenes.length === 0 ? (
+                    <p className="text-xs text-fg-muted">暂无</p>
+                  ) : (
+                    captchaScenes.map((scene) => (
+                      <div
+                        key={scene.id}
+                        className="anim-fade-in flex items-center justify-between gap-2 rounded border border-line bg-bg px-3 py-2 transition-all duration-200 hover:border-primary/40"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-sm">{scene.label}</span>
+                          <span className="block text-xs text-fg-muted">
+                            {scene.description || scene.id}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          <span className="rounded bg-bg-secondary px-1.5 py-0.5 text-[11px] text-fg-muted">
+                            {scene.source === 'plugin' ? '插件' : '内置'}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[11px] ${
+                              scene.enabled ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
+                            }`}
+                          >
+                            {scene.enabled ? '已启用' : '未启用'}
+                          </span>
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </>
           )}
 

@@ -7,10 +7,11 @@ import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
-import { LINK_CAPTCHA_COOKIE, verifyLinkCaptcha } from '@/lib/link/captcha';
+import { CAPTCHA_COOKIE, verifyCaptcha } from '@/lib/captcha';
 import { LINK_EMAIL_COOKIE, verifyEmailCode } from '@/lib/link/email-code';
 import { LINK_SMS_COOKIE, verifySmsCode } from '@/lib/link/sms-code';
 import { createLinkApplication } from '@/lib/link/application';
+import { auth } from '@/lib/auth';
 
 // 后台列表：只给拥有审核权限的管理员
 export async function GET(req: NextRequest) {
@@ -53,7 +54,9 @@ const submitSchema = z.object({
   phone: z.string().max(20).optional().nullable(),
   smsCode: z.string().max(10).optional().nullable(),
   feedUrls: z.array(z.string().max(2048)).max(5).optional(),
-  captcha: z.string().min(1, '请填写验证码').max(20),
+  // 通用人机验证：图形验证码填 captcha，Turnstile 填 turnstileToken
+  captcha: z.string().max(20).optional().nullable(),
+  turnstileToken: z.string().max(4096).optional().nullable(),
 });
 
 // 访客提交申请：匿名开放，因为友链申请本身就是未登录访客发起的；
@@ -72,6 +75,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '提交过于频繁，请稍后再试' }, { status: 429 });
   }
 
+  // 登录态：开启「需要登录申请」时未登录直接拒绝；登录用户身份可信，免联系方式验证码
+  const session = await auth();
+  const viewerId = session?.user?.id ?? null;
+  if (site.linkApplyRequireLogin && !viewerId) {
+    return NextResponse.json({ error: '请先登录后再提交友链申请' }, { status: 401 });
+  }
+  const viewer = viewerId
+    ? await db.user.findUnique({ where: { id: viewerId }, select: { email: true, phone: true } })
+    : null;
+  const identityVerified = Boolean(viewerId);
+
   let body: unknown;
   try {
     body = await req.json();
@@ -83,15 +97,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
-  const captchaError = verifyLinkCaptcha(
-    req.cookies.get(LINK_CAPTCHA_COOKIE)?.value,
-    parsed.data.captcha
-  );
+  const captchaError = await verifyCaptcha({
+    scene: 'link-apply',
+    token: req.cookies.get(CAPTCHA_COOKIE)?.value,
+    input: parsed.data.captcha ?? '',
+    turnstileToken: parsed.data.turnstileToken ?? '',
+    ip,
+  });
   if (captchaError) {
     return NextResponse.json({ error: captchaError }, { status: 400 });
   }
 
+  // 登录用户的邮箱 / 手机号可直接从账号带出
+  const contactEmail = (parsed.data.email || viewer?.email || '').trim();
+  const contactPhone = (parsed.data.phone || viewer?.phone || '').trim();
+
   // 联系方式验证：邮箱验证码 / 短信验证码，由后台设置决定，未通过不允许提交
+  // 已登录用户的身份由服务端确认，免验证码
   const contactVerify =
     site.linkApplyContactVerify === 'sms'
       ? 'sms'
@@ -101,8 +123,8 @@ export async function POST(req: NextRequest) {
   let emailVerified = false;
   let phoneVerified = false;
 
-  if (contactVerify === 'email') {
-    const email = (parsed.data.email ?? '').trim();
+  if (!identityVerified && contactVerify === 'email') {
+    const email = contactEmail;
     if (!email) {
       return NextResponse.json({ error: '请填写联系邮箱并获取验证码' }, { status: 400 });
     }
@@ -115,8 +137,8 @@ export async function POST(req: NextRequest) {
     emailVerified = true;
   }
 
-  if (contactVerify === 'sms') {
-    const phone = (parsed.data.phone ?? '').trim();
+  if (!identityVerified && contactVerify === 'sms') {
+    const phone = contactPhone;
     if (!phone) {
       return NextResponse.json({ error: '请填写手机号并获取验证码' }, { status: 400 });
     }
@@ -134,10 +156,11 @@ export async function POST(req: NextRequest) {
     url: parsed.data.url,
     logo: parsed.data.logo,
     description: parsed.data.description,
-    email: parsed.data.email || null,
+    email: contactEmail || null,
     emailVerified,
-    phone: parsed.data.phone || null,
+    phone: contactPhone || null,
     phoneVerified,
+    identityVerified,
     feedUrls: parsed.data.feedUrls,
     source: 'FORM',
     ip,

@@ -20,6 +20,8 @@ import {
   Images,
   LayoutDashboard,
   Link2,
+  Mail,
+  MoreHorizontal,
   Rss,
   ListTree,
   Loader2,
@@ -48,9 +50,11 @@ export interface ConsoleUser {
 }
 
 interface NavItem {
-  href: string;
+  // 折叠型条目（如「更多」）没有自己的路由，只有 children
+  href?: string;
   title: string;
   icon: LucideIcon;
+  children?: NavItem[];
 }
 
 export interface PluginNavItem {
@@ -85,6 +89,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/console/links', title: '友链', icon: Link2 },
       { href: '/console/feeds', title: '订阅', icon: Rss },
       { href: '/console/system/menu', title: '菜单', icon: ListTree },
+      { href: '/console/system/themes', title: '主题', icon: Palette },
+      { href: '/console/system/plugins', title: '插件', icon: Puzzle },
     ],
   },
   {
@@ -93,9 +99,15 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/console/system/settings', title: '设置', icon: Settings },
       { href: '/console/system/users', title: '用户', icon: Users },
       { href: '/console/system/roles', title: '角色', icon: ShieldCheck },
-      { href: '/console/system/themes', title: '主题', icon: Palette },
-      { href: '/console/system/plugins', title: '插件', icon: Puzzle },
-      { href: '/console/system/scheduler', title: '定时任务', icon: AlarmClock },
+      {
+        // 嵌套折叠项：低频入口收进「更多」，不新增分组
+        title: '更多',
+        icon: MoreHorizontal,
+        children: [
+          { href: '/console/system/scheduler', title: '定时任务', icon: AlarmClock },
+          { href: '/console/tools/mail-logs', title: '邮件记录', icon: Mail },
+        ],
+      },
     ],
   },
   {
@@ -132,6 +144,16 @@ function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
+// 展开所有带路由的条目（含嵌套子项），用于激活判定与标题解析
+function flattenItems(items: NavItem[]): (NavItem & { href: string })[] {
+  const out: (NavItem & { href: string })[] = [];
+  for (const item of items) {
+    if (item.href) out.push(item as NavItem & { href: string });
+    if (item.children) out.push(...flattenItems(item.children));
+  }
+  return out;
+}
+
 function resolveTitle(pathname: string, pluginNav: PluginNavItem[]): { title: string; icon: LucideIcon } {
   for (const item of CONTENT_TITLES) {
     if (isActive(pathname, item.prefix)) return { title: item.title, icon: item.icon };
@@ -140,7 +162,7 @@ function resolveTitle(pathname: string, pluginNav: PluginNavItem[]): { title: st
   let icon: LucideIcon = LayoutDashboard;
   let bestLen = 0;
   for (const group of NAV_GROUPS) {
-    for (const item of group.items) {
+    for (const item of flattenItems(group.items)) {
       if (isActive(pathname, item.href) && item.href.length > bestLen) {
         title = item.title;
         icon = item.icon;
@@ -188,6 +210,8 @@ export default function ConsoleShell({
   const [filter, setFilter] = useState('');
   // 分组折叠状态（展开/收起动画为纯 CSS max-height 过渡）
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // 嵌套折叠项（如「更多」）的展开状态，key 为 `分组/条目标题`
+  const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({});
   const searchRef = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const [indicatorTop, setIndicatorTop] = useState<number | null>(null);
@@ -203,6 +227,11 @@ export default function ConsoleShell({
   function toggleGroup(label: string) {
     if (!collapsed[label]) flashInstantIndicator();
     setCollapsed((prev) => ({ ...prev, [label]: !prev[label] }));
+  }
+
+  function toggleSub(key: string) {
+    if (!openSubs[key]) flashInstantIndicator();
+    setOpenSubs((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
   // 全侧栏共用一个激活指示层：按真实 DOM 坐标定位，跨分组切换也能连续滑动
@@ -256,9 +285,25 @@ export default function ConsoleShell({
     setDrawerOpen(false);
     setFilter('');
     const activeGroup = NAV_GROUPS.find((g) =>
-      g.items.some((i) => isActive(pathname, i.href)),
+      flattenItems(g.items).some((i) => isActive(pathname, i.href)),
     );
     if (activeGroup) setCollapsed((prev) => ({ ...prev, [activeGroup.label]: false }));
+    // 当前页面落在嵌套子项里时，自动展开对应折叠项
+    setOpenSubs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const group of NAV_GROUPS) {
+        for (const item of group.items) {
+          if (!item.children?.some((c) => c.href && isActive(pathname, c.href))) continue;
+          const key = `${group.label}/${item.title}`;
+          if (!next[key]) {
+            next[key] = true;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [pathname]);
 
   // 插件启停后局部刷新侧栏菜单（监听全局事件，不整页刷新）
@@ -311,19 +356,30 @@ export default function ConsoleShell({
   const activeNavHref = useMemo(() => {
     let best = '';
     for (const group of navGroups) {
-      for (const item of group.items) {
+      for (const item of flattenItems(group.items)) {
         if (isActive(pathname, item.href) && item.href.length > best.length) best = item.href;
       }
     }
     return best;
   }, [navGroups, pathname]);
 
-  // 搜索过滤菜单
+  // 搜索过滤菜单（嵌套项的标题命中时保留父项并只留命中的子项）
   const filteredGroups = useMemo(() => {
     const kw = filter.trim().toLowerCase();
     if (!kw) return navGroups;
     return navGroups
-      .map((g) => ({ ...g, items: g.items.filter((i) => i.title.toLowerCase().includes(kw)) }))
+      .map((g) => ({
+        ...g,
+        items: g.items
+          .map((item): NavItem | null => {
+            const selfHit = item.title.toLowerCase().includes(kw);
+            if (!item.children) return selfHit ? item : null;
+            const kids = item.children.filter((c) => c.title.toLowerCase().includes(kw));
+            if (kids.length > 0) return { ...item, children: kids };
+            return selfHit ? item : null;
+          })
+          .filter((item): item is NavItem => item !== null),
+      }))
       .filter((g) => g.items.length > 0);
   }, [navGroups, filter]);
 
@@ -425,7 +481,7 @@ export default function ConsoleShell({
               />
               {filteredGroups.map((group) => {
               const open = group.label ? !collapsed[group.label] : true;
-              const hasActive = group.items.some((i) => isActive(pathname, i.href));
+              const hasActive = flattenItems(group.items).some((i) => isActive(pathname, i.href));
               return (
                 <div key={group.label || '__pinned'}>
                   {group.label ? (
@@ -454,8 +510,67 @@ export default function ConsoleShell({
                     <div className="relative pb-1">
                       <div className="stagger relative space-y-0.5">
                         {group.items.map((item) => {
-                          const active = activeNavHref === item.href;
                           const Icon = item.icon;
+
+                          // 嵌套折叠项（「更多」）：按钮 + 缩进子项，不新增侧栏分组
+                          if (item.children) {
+                            const subKey = `${group.label}/${item.title}`;
+                            const subOpen = openSubs[subKey] ?? false;
+                            return (
+                              <div key={`sub:${item.title}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSub(subKey)}
+                                  aria-expanded={subOpen}
+                                  className="group/item relative flex h-9 w-full items-center gap-3 rounded-[14px] border border-transparent px-3 text-left text-[13px] font-medium text-fg-muted transition-[color,background-color,border-color,box-shadow,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] hover:-translate-y-px hover:border-white/55 hover:bg-white/35 hover:text-primary hover:shadow-[0_3px_10px_rgba(59,95,150,0.07)] active:translate-y-0 active:scale-[0.975] active:duration-100"
+                                >
+                                  <Icon className="h-[18px] w-[18px] shrink-0 text-current transition-[transform,color] duration-400 ease-[cubic-bezier(.2,1.3,.35,1)] group-hover/item:scale-[1.12] group-hover/item:-translate-y-0.5 group-hover/item:-rotate-3" />
+                                  <span className="truncate">{item.title}</span>
+                                  <ChevronDown
+                                    className={`ml-auto h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-300 ease-smooth ${
+                                      subOpen ? '' : '-rotate-90'
+                                    }`}
+                                  />
+                                </button>
+                                <div
+                                  onTransitionEnd={updateActiveIndicator}
+                                  className="overflow-hidden transition-[max-height,opacity] duration-300 ease-smooth"
+                                  style={{ maxHeight: subOpen ? 120 : 0, opacity: subOpen ? 1 : 0 }}
+                                >
+                                  <div className="ml-[21px] mt-0.5 space-y-0.5 border-l border-line pb-1 pl-2">
+                                    {item.children.map((child) => {
+                                      if (!child.href) return null;
+                                      const ChildIcon = child.icon;
+                                      const childActive = activeNavHref === child.href;
+                                      return (
+                                        <Link
+                                          key={child.href}
+                                          href={child.href}
+                                          onClick={() => setDrawerOpen(false)}
+                                          data-nav-active={childActive ? 'true' : 'false'}
+                                          className={`group/item relative flex h-9 items-center gap-2.5 rounded-[14px] border border-transparent px-3 text-[12.5px] font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] hover:-translate-y-px hover:border-white/55 hover:bg-white/35 hover:text-primary hover:shadow-[0_3px_10px_rgba(59,95,150,0.07)] active:translate-y-0 active:scale-[0.975] active:duration-100 ${
+                                            childActive ? 'text-primary drop-shadow-[0_1px_5px_color-mix(in_srgb,var(--color-primary)_16%,transparent)]' : 'text-fg-muted'
+                                          }`}
+                                        >
+                                          <ChildIcon
+                                            className={`h-4 w-4 shrink-0 transition-transform duration-400 ease-[cubic-bezier(.2,1.3,.35,1)] ${
+                                              childActive
+                                                ? 'scale-[1.08]'
+                                                : 'group-hover/item:scale-[1.12] group-hover/item:-translate-y-0.5'
+                                            }`}
+                                          />
+                                          <span className="truncate">{child.title}</span>
+                                        </Link>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (!item.href) return null;
+                          const active = activeNavHref === item.href;
                           const pluginName = navItems.find((p) => p.href === item.href)?.pluginName;
                           return (
                             <Link
