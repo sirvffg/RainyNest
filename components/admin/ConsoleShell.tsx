@@ -58,11 +58,16 @@ interface NavItem {
 }
 
 export interface PluginNavItem {
-  href: string;
+  // 页面入口才有 href；插件自建的嵌套折叠项没有自己的地址
+  href?: string;
   title: string;
   pluginName: string;
   // 归入的侧栏分组：内置分组名或自定义新分组名；缺省进「插件」组
   group?: string;
+  // 归入的嵌套折叠项标题（如「更多」）；不存在时按此标题新建
+  parent?: string;
+  // 插件自建的嵌套折叠项子项
+  children?: PluginNavItem[];
 }
 
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
@@ -170,13 +175,18 @@ function resolveTitle(pathname: string, pluginNav: PluginNavItem[]): { title: st
       }
     }
   }
-  for (const item of pluginNav) {
-    if (isActive(pathname, item.href) && item.href.length > bestLen) {
-      title = item.title;
-      icon = Puzzle;
-      bestLen = item.href.length;
+  // 插件菜单可能是嵌套折叠项，递归取最长前缀命中
+  const walkPluginNav = (items: PluginNavItem[]) => {
+    for (const item of items) {
+      if (item.href && isActive(pathname, item.href) && item.href.length > bestLen) {
+        title = item.title;
+        icon = Puzzle;
+        bestLen = item.href.length;
+      }
+      if (item.children) walkPluginNav(item.children);
     }
-  }
+  };
+  walkPluginNav(pluginNav);
   return { title, icon };
 }
 
@@ -288,19 +298,73 @@ export default function ConsoleShell({
     };
   }, [updateActiveIndicator, navItems, filter]);
 
-  // 路由变化时收起抽屉、清空过滤、展开当前分组
+  // 合并插件菜单：分组命中内置分组则归入，parent 塞进嵌套折叠项，children 自建嵌套项
+  const navGroups = useMemo(() => {
+    type Group = { label: string; items: NavItem[] };
+    // 复制条目与 children 数组，避免追加时污染模块级 NAV_GROUPS
+    const arr: Group[] = NAV_GROUPS.map((g) => ({
+      label: g.label,
+      items: g.items.map((i) => (i.children ? { ...i, children: [...i.children] } : i)),
+    }));
+    const fallback: Group = { label: '插件', items: [] };
+
+    const ensureGroup = (label?: string): Group => {
+      if (!label || label === fallback.label) return fallback;
+      const hit = arr.find((g) => g.label === label);
+      if (hit) return hit;
+      const created: Group = { label, items: [] };
+      arr.push(created);
+      return created;
+    };
+
+    const toLeaf = (p: PluginNavItem): NavItem | null =>
+      p.href ? { href: p.href, title: p.title, icon: Puzzle } : null;
+
+    for (const p of navItems) {
+      const group = ensureGroup(p.group);
+
+      // 插件自建的嵌套折叠项：同名已存在就并入其子项
+      if (p.children?.length) {
+        const kids = p.children.map(toLeaf).filter((i): i is NavItem => i !== null);
+        if (kids.length === 0) continue;
+        const existed = group.items.find((i) => i.children && i.title === p.title);
+        if (existed?.children) existed.children.push(...kids);
+        else group.items.push({ title: p.title, icon: Puzzle, children: kids });
+        continue;
+      }
+
+      const leaf = toLeaf(p);
+      if (!leaf) continue;
+
+      // 塞进嵌套折叠项：优先本分组，其次整个侧栏的同名项，都没有就按 parent 标题新建
+      if (p.parent) {
+        const host =
+          group.items.find((i) => i.children && i.title === p.parent) ??
+          arr.flatMap((g) => g.items).find((i) => i.children && i.title === p.parent);
+        if (host?.children) host.children.push(leaf);
+        else group.items.push({ title: p.parent, icon: Puzzle, children: [leaf] });
+        continue;
+      }
+
+      group.items.push(leaf);
+    }
+
+    if (fallback.items.length > 0) arr.push(fallback);
+    return arr;
+  }, [navItems]);
+
+  // 路由变化时收起抽屉、清空过滤、展开当前分组与所在嵌套项
   useEffect(() => {
     setDrawerOpen(false);
     setFilter('');
-    const activeGroup = NAV_GROUPS.find((g) =>
+    const activeGroup = navGroups.find((g) =>
       flattenItems(g.items).some((i) => isActive(pathname, i.href)),
     );
-    if (activeGroup) setCollapsed((prev) => ({ ...prev, [activeGroup.label]: false }));
-    // 当前页面落在嵌套子项里时，自动展开对应折叠项
+    if (activeGroup?.label) setCollapsed((prev) => ({ ...prev, [activeGroup.label]: false }));
     setOpenSubs((prev) => {
       let changed = false;
       const next = { ...prev };
-      for (const group of NAV_GROUPS) {
+      for (const group of navGroups) {
         for (const item of group.items) {
           if (!item.children?.some((c) => c.href && isActive(pathname, c.href))) continue;
           const key = `${group.label}/${item.title}`;
@@ -312,7 +376,7 @@ export default function ConsoleShell({
       }
       return changed ? next : prev;
     });
-  }, [pathname]);
+  }, [pathname, navGroups]);
 
   // 插件启停后局部刷新侧栏菜单（监听全局事件，不整页刷新）
   useEffect(() => {
@@ -341,24 +405,6 @@ export default function ConsoleShell({
 
   const pageTitle = resolveTitle(pathname, navItems);
   const roleText = user.roles.map((r) => ROLE_LABELS[r] ?? r).join(' / ') || '成员';
-
-  // 合并插件菜单：group 命中内置分组则归入，否则新建同名分组，无 group 的进「插件」组
-  const navGroups = useMemo(() => {
-    const arr: { label: string; items: NavItem[] }[] = NAV_GROUPS.map((g) => ({
-      ...g,
-      items: [...g.items],
-    }));
-    const fallback: NavItem[] = [];
-    for (const p of navItems) {
-      const entry: NavItem = { href: p.href, title: p.title, icon: Puzzle };
-      const idx = p.group ? arr.findIndex((g) => g.label === p.group) : -1;
-      if (idx >= 0) arr[idx].items.push(entry);
-      else if (p.group) arr.push({ label: p.group, items: [entry] });
-      else fallback.push(entry);
-    }
-    if (fallback.length > 0) arr.push({ label: '插件', items: fallback });
-    return arr;
-  }, [navItems]);
 
   // 最长前缀命中才算激活，避免相邻路由（如 /console/links 与 /console/feeds）同时高亮
   const activeNavHref = useMemo(() => {

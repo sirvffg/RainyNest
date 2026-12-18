@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Puzzle, ShieldAlert } from 'lucide-react';
+import type { AdminRouteDef } from '@rainynest/plugin-types';
 import { bootPlugins, getLoadedPlugins } from '@/lib/plugin/engine';
 import { getDeclaredPermissionNames } from '@/lib/plugin/manifest';
 import { auth } from '@/lib/auth';
@@ -22,7 +23,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   await bootPlugins();
   const plugin = getLoadedPlugins().find((p) => p.slug === slug);
   const routePath = (path ?? []).join('/');
-  const route = plugin?.handlers.customAdminRoutes?.find((r) => r.path === routePath);
+  const route = plugin?.handlers.customAdminRoutes?.find((r) => 'path' in r && r.path === routePath);
   return { title: route?.title ?? (plugin?.meta.name ?? '插件') };
 }
 
@@ -31,7 +32,10 @@ export default async function PluginAdminPage({ params }: Params) {
   await bootPlugins();
 
   const plugin = getLoadedPlugins().find((p) => p.slug === slug);
-  const routes = plugin?.handlers.customAdminRoutes ?? [];
+  // 侧栏嵌套折叠项（AdminNestedNavDef）没有页面，只取带 path 的菜单路由
+  const routes = (plugin?.handlers.customAdminRoutes ?? []).filter(
+    (r): r is AdminRouteDef => 'path' in r,
+  );
   const routePath = (path ?? []).join('/');
   const route = routes.find((r) => r.path === routePath) ?? (routePath ? undefined : routes[0]);
   if (!plugin || !route) notFound();

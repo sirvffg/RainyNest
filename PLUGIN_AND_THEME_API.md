@@ -266,7 +266,7 @@ interface PluginJsonStore {
 | `postListItemOperation` / `pageListItemOperation` / `commentListItemOperation` / `replyListItemOperation` / `pluginListItemOperation` / `themeListItemOperation` / `attachmentListItemOperation` / `backupListItemOperation` | `ListItemOperationDef[]` | 后台各列表的每行操作按钮 |
 | `postListItemField` / `pageListItemField` / `pluginListItemField` | `ListItemFieldDef[]` | 后台列表追加列 |
 | `pluginDetailTab` / `themeListTab` / `attachmentSelectorTab` / `pluginInstallTab` / `backupTab` / `userDetailTab` | `TabDef[]` | 后台详情页 Tab |
-| `customAdminRoutes` | `AdminRouteDef[]` | 后台自定义页面（自动挂到 `/console/plugin-ext/<slug>/...`） |
+| `customAdminRoutes` | `(AdminRouteDef \| AdminNestedNavDef)[]` | 后台自定义页面（自动挂到 `/console/plugin-ext/<slug>/...`）；可用 `parent` 塞进侧栏嵌套折叠项，或用 `AdminNestedNavDef` 自建嵌套项 |
 | `customFrontendRoutes` | `FrontendRouteDef[]` | 前台自定义页面 |
 | `customApi` | `CustomApiRouteDef[]` | 自定义 API 路由（直接接入 Next.js Request handler） |
 
@@ -304,12 +304,27 @@ interface SearchResult {
 interface AdminRouteDef {
   path: string;                                    // 路由片段，如 "my-feature"
   title: string;                                   // 菜单显示名
-  icon?: string;                                   // Lucide 图标名
+  icon?: string;                                   // Lucide 图标名（侧栏固定 Puzzle）
   group?: string;                                  // 归入的侧栏分组（默认 "插件"）
+  parent?: string;                                 // 塞进某个嵌套折叠项（如 "更多"），不存在则新建
   hideSidebar?: boolean;                           // 是否隐藏侧栏
   component: () => Promise<{ default: ComponentType }>;  // 异步加载组件
 }
+
+// 自建侧栏嵌套折叠项（二级按钮），自身不挂页面
+interface AdminNestedNavDef {
+  title: string;
+  group?: string;
+  children: AdminRouteDef[];                       // 只支持一层子菜单
+}
 ```
+
+侧栏嵌套规则：
+
+- `parent: '更多'` 把入口塞进「系统」分组里已有的嵌套项，展开后作为缩进子项。
+- 同名嵌套项不存在时，宿主在目标分组按 `parent` 标题新建一个。
+- `AdminNestedNavDef` 用于一次自建嵌套项并塞多个入口；同名项会合并子项。
+- 嵌套项只是入口，按钮触发的写操作仍须在服务端接口校验权限。
 
 #### FrontendRouteDef — 前台页面
 
