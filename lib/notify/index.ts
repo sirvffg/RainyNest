@@ -8,7 +8,7 @@ import type { SiteSetting } from '@prisma/client';
 import { getSiteSetting } from '../site';
 import { sendMail } from '../mailer';
 import { normalizePhone, sendSms } from '../sms';
-import { getMailTemplateDef, getMailTemplateOverride, fillTemplate } from './templates';
+import { getMailTemplateDef, getMailTemplateOverride, fillTemplate, wrapMailHtml } from './templates';
 
 export type NotifyScene =
   | 'code'
@@ -89,7 +89,7 @@ function buildMailVars(message: NotifyMessage, site: SiteSetting): Record<string
   }
 }
 
-/** 按场景渲染邮件：默认模板 + 后台模板覆盖，变量用 {{name}} 替换 */
+/** 按场景渲染邮件：默认模板 + 后台模板覆盖，变量用 {{name}} 替换，正文套统一外壳 */
 async function renderMailByScene(
   scene: string,
   vars: Record<string, string>
@@ -97,7 +97,8 @@ async function renderMailByScene(
   const def = getMailTemplateDef(scene);
   const override = await getMailTemplateOverride(scene);
   const subject = fillTemplate(override?.subject || def?.subject || '', vars);
-  const html = fillTemplate(override?.html || def?.html || '', vars);
+  const filled = fillTemplate(override?.html || def?.html || '', vars).trim();
+  const html = filled ? await wrapMailHtml(filled, vars) : '';
   return { subject, html: html || undefined, text: html ? undefined : subject };
 }
 

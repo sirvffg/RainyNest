@@ -215,6 +215,9 @@ export default function ConsoleShell({
   const searchRef = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const [indicatorTop, setIndicatorTop] = useState<number | null>(null);
+  // 指示层水平位置与宽度：跟随激活项真实边界（缩进子项比顶级项窄）
+  const [indicatorLeft, setIndicatorLeft] = useState(0);
+  const [indicatorWidth, setIndicatorWidth] = useState(0);
   // 收起分组时指示层不做位移动画（直接跳位）
   const [indicatorInstant, setIndicatorInstant] = useState(false);
 
@@ -246,14 +249,19 @@ export default function ConsoleShell({
       return;
     }
 
-    // 用布局位置（offsetTop 叠加）而非 rect：避免入场动画的 transform 干扰定位
+    // 用布局位置（offset 叠加）而非 rect：避免入场动画的 transform 干扰定位
+    // top/left 同时累加，让指示层精确嵌套在激活项按钮范围内（含缩进子项）
     let top = 0;
+    let left = 0;
     let el: HTMLElement | null = activeLink;
     while (el && el !== nav) {
       top += el.offsetTop;
+      left += el.offsetLeft;
       el = el.offsetParent as HTMLElement | null;
     }
     setIndicatorTop(top);
+    setIndicatorLeft(left);
+    setIndicatorWidth(activeLink.offsetWidth);
   }, []);
 
   useLayoutEffect(() => {
@@ -472,12 +480,16 @@ export default function ConsoleShell({
             <>
               <div
                 aria-hidden="true"
-                className={`nav-indicator pointer-events-none absolute left-3 right-3 z-0 h-9 overflow-hidden rounded-[14px] border border-white/90 backdrop-blur-xl ring-1 ring-white/30 after:absolute after:inset-x-3 after:top-0 after:h-px after:rounded-full after:bg-white/95 after:content-[''] ${
+                className={`nav-indicator pointer-events-none absolute z-0 h-9 overflow-hidden rounded-[14px] border border-white/90 backdrop-blur-xl after:absolute after:inset-x-3 after:top-0 after:h-px after:rounded-full after:bg-white/95 after:content-[''] ${
                   indicatorInstant
                     ? ''
-                    : 'transition-[transform,opacity] duration-500 ease-[cubic-bezier(.2,1.25,.35,1)]'
+                    : 'transition-[transform,left,width,opacity] duration-500 ease-[cubic-bezier(.2,1.25,.35,1)]'
                 } ${indicatorTop !== null ? 'opacity-100' : 'opacity-0'}`}
-                style={{ transform: `translateY(${indicatorTop ?? 0}px)` }}
+                style={{
+                  transform: `translateY(${indicatorTop ?? 0}px)`,
+                  left: indicatorLeft,
+                  width: indicatorWidth,
+                }}
               />
               {filteredGroups.map((group) => {
               const open = group.label ? !collapsed[group.label] : true;

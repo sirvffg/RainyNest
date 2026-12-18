@@ -80,23 +80,46 @@ const PREVIEW_VARS: Record<string, string> = {
   linksUrl: 'https://rainynest.example/links',
 };
 
-/** 预览变量替换：未知变量保留原样，方便发现拼写错误 */
-function fillPreview(template: string): string {
+// 统一邮件外壳可用变量（与后端 MAIL_LAYOUT_VARS 一致）
+const LAYOUT_VARS = [
+  { name: 'content', label: '邮件正文插入点' },
+  { name: 'siteName', label: '站点名称' },
+  { name: 'siteUrl', label: '站点地址' },
+];
+
+/** 通用变量替换：未知变量原样保留 */
+function fillVars(template: string, vars: Record<string, string>): string {
   return String(template || '').replace(
     /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
-    (_m, key: string) => PREVIEW_VARS[key] ?? `{{${key}}}`
+    (_m, key: string) => vars[key] ?? `{{${key}}}`
   );
 }
 
-/** 把片段 HTML 包成独立文档：邮件客户端白底窄栏，样式与后台主题隔离 */
-function buildPreviewDoc(html: string): string {
+/** 预览变量替换：优先用接口下发的真实站点信息，未知变量保留原样 */
+function fillPreview(template: string, extra?: Record<string, string>): string {
+  return fillVars(template, { ...PREVIEW_VARS, ...(extra ?? {}) });
+}
+
+/** 把内容块包成与真实发信一致的外壳（外壳由后台配置），样式与后台主题隔离 */
+function buildPreviewDoc(
+  html: string,
+  layoutHtml: string,
+  vars?: Record<string, string>
+): string {
+  const body = html || '<p style="color:#8b949e">正文为空</p>';
+  const layout = String(layoutHtml || '').trim();
+  let inner = body;
+  if (layout) {
+    const hasSlot = /\{\{\s*content\s*\}\}/.test(layout);
+    const filled = fillVars(layout, { ...PREVIEW_VARS, ...(vars ?? {}), content: body });
+    inner = hasSlot ? filled : `${filled}\n${body}`;
+  }
   return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
-body{margin:0;padding:18px 20px;font:14px/1.75 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2328;background:#fff;word-break:break-word}
+body{margin:0;background:#f4f7fb}
 img{max-width:100%;height:auto}
 a{color:#3b5f96}
-blockquote{margin:10px 0;padding:8px 12px;border-left:3px solid #d8e0ec;background:#f6f8fb;color:#4a5568}
 p{margin:0 0 10px}
-</style></head><body>${html || '<p style="color:#8b949e">正文为空</p>'}</body></html>`;
+</style></head><body>${inner}</body></html>`;
 }
 
 export default function NotifyLogsPage() {
@@ -113,6 +136,14 @@ export default function NotifyLogsPage() {
   const pageSize = 20;
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  // 统一邮件外壳（模板正文外面那层）
+  const [layoutHtml, setLayoutHtml] = useState('');
+  const [layoutCustom, setLayoutCustom] = useState(false);
+  const [layoutEditing, setLayoutEditing] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<'edit' | 'preview'>('edit');
+  const [layoutDraft, setLayoutDraft] = useState('');
+  // 预览示例变量：站点名与地址由接口按真实设置下发
+  const [previewVars, setPreviewVars] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState({ subject: '', html: '' });
   // 展开后的视图：编辑表单 / 渲染预览
@@ -146,6 +177,9 @@ export default function NotifyLogsPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '加载失败');
       setTemplates(data.templates ?? []);
+      setLayoutHtml(data.layout?.html ?? '');
+      setLayoutCustom(Boolean(data.layout?.custom));
+      setPreviewVars(data.sample ?? {});
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message });
     }
@@ -179,7 +213,34 @@ export default function NotifyLogsPage() {
     setSaving(false);
   }
 
+  // 保存统一邮件外壳（reset 时还原默认）
+  async function saveLayout(reset = false) {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await fetch('/api/console/mail-templates', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reset ? { layout: true, reset: true } : { layout: true, html: layoutDraft }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '保存失败');
+      setMessage({ type: 'ok', text: reset ? '已还原默认外壳' : '外壳已保存 所有邮件立即生效' });
+      setLayoutEditing(false);
+      await loadTemplates();
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message });
+    }
+    setSaving(false);
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  // 外壳预览用的示例正文：取验证码模板内容，没有则用通用示例
+  const layoutSampleContent = (() => {
+    const sample = templates.find((t) => t.scene === 'code') || templates[0];
+    return sample ? fillPreview(sample.html, previewVars) : '<p>邮件正文示例</p>';
+  })();
 
   return (
     <div className="space-y-5">
@@ -412,6 +473,124 @@ export default function NotifyLogsPage() {
             </p>
           </div>
 
+          {/* 统一邮件外壳：所有模板正文外面那一层，可整体编辑与预览 */}
+          <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-200 hover:border-primary/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium">邮件外壳</span>
+                <span className="rounded bg-bg-secondary px-1.5 py-0.5 text-[11px] text-fg-muted">
+                  {layoutCustom ? '已自定义' : '默认模板'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (layoutEditing) {
+                    setLayoutEditing(false);
+                    return;
+                  }
+                  setLayoutEditing(true);
+                  setLayoutMode('edit');
+                  setLayoutDraft(layoutHtml);
+                  setMessage(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {layoutEditing ? '收起' : '编辑'}
+              </button>
+            </div>
+
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+              <span>变量：</span>
+              {LAYOUT_VARS.map((v) => (
+                <span key={v.name} className="inline-flex items-center gap-1">
+                  <code className="rounded bg-bg-secondary px-1 py-0.5 text-[11px]">
+                    {`{{${v.name}}}`}
+                  </code>
+                  <span className="text-[11px] opacity-80">{v.label}</span>
+                </span>
+              ))}
+            </p>
+
+            {layoutEditing && (
+              <div className="anim-fade-in-up mt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                    {(
+                      [
+                        { key: 'edit', label: '编辑', icon: PencilLine },
+                        { key: 'preview', label: '预览', icon: Eye },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setLayoutMode(item.key)}
+                        className={`flex items-center gap-1.5 rounded px-3 py-1 text-xs transition-all duration-200 active:scale-[0.98] ${
+                          layoutMode === item.key
+                            ? 'bg-bg text-primary shadow-sm'
+                            : 'text-fg-muted hover:text-fg'
+                        }`}
+                      >
+                        <item.icon className="h-3.5 w-3.5" />
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-fg-muted">
+                    外壳会套在所有邮件正文外面 保存后立即生效
+                  </span>
+                </div>
+
+                {layoutMode === 'edit' ? (
+                  <textarea
+                    value={layoutDraft}
+                    onChange={(e) => setLayoutDraft(e.target.value)}
+                    rows={12}
+                    className={`${inputClass} font-mono text-xs`}
+                  />
+                ) : (
+                  <div className="anim-fade-in overflow-hidden rounded-lg border border-line">
+                    <iframe
+                      title="邮件外壳预览"
+                      sandbox=""
+                      srcDoc={buildPreviewDoc(layoutSampleContent, layoutDraft, previewVars)}
+                      className="h-[440px] w-full border-0 bg-white"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => saveLayout()}
+                    className="inline-flex items-center gap-1.5 rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-50"
+                  >
+                    {saving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    保存外壳
+                  </button>
+                  {layoutCustom && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => saveLayout(true)}
+                      className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-red-300 hover:text-red-500 active:scale-95 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      还原默认
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {loading && templates.length === 0 ? (
             <div className="flex justify-center py-10 text-fg-muted">
               <Loader2 className="h-5 w-5 animate-spin" />
@@ -541,13 +720,17 @@ export default function NotifyLogsPage() {
                         <div className="border-b border-line bg-bg-secondary px-3 py-2">
                           <p className="text-[11px] text-fg-muted">邮件主题</p>
                           <p className="mt-0.5 break-words text-sm font-medium">
-                            {fillPreview(draft.subject) || '（未填写主题）'}
+                            {fillPreview(draft.subject, previewVars) || '（未填写主题）'}
                           </p>
                         </div>
                         <iframe
                           title={`${tpl.label} 预览`}
                           sandbox=""
-                          srcDoc={buildPreviewDoc(fillPreview(draft.html))}
+                          srcDoc={buildPreviewDoc(
+                            fillPreview(draft.html, previewVars),
+                            layoutEditing ? layoutDraft : layoutHtml,
+                            previewVars
+                          )}
                           className="h-[380px] w-full border-0 bg-white"
                         />
                       </div>
