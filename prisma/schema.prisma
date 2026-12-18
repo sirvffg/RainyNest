@@ -723,13 +723,15 @@ model SchedulerTaskState {
 }
 
 
-// ═══════════════ 邮件记录与模板 ═══════════════
+// ═══════════════ 通知记录与模板 ═══════════════
 
-model MailLog {
+// 邮件与短信共用的发送记录表：channel 区分渠道
+model NotifyLog {
   id        String   @id @default(cuid())
+  channel   String // MAIL | SMS
   scene     String?
-  to        String
-  subject   String
+  target    String // 收件邮箱或手机号
+  subject   String? // 邮件主题；短信为模板类型标签
   provider  String?
   status    String // SENT | FAILED
   error     String?
@@ -737,6 +739,7 @@ model MailLog {
   createdAt DateTime @default(now())
 
   @@index([createdAt])
+  @@index([channel])
   @@index([scene])
 }
 

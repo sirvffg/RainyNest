@@ -105,7 +105,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         icon: MoreHorizontal,
         children: [
           { href: '/console/system/scheduler', title: '定时任务', icon: AlarmClock },
-          { href: '/console/tools/mail-logs', title: '邮件记录', icon: Mail },
+          { href: '/console/tools/notify-logs', title: '通知记录', icon: Mail },
         ],
       },
     ],

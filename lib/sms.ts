@@ -137,8 +137,36 @@ export async function sendNoticeSms(phone: string, name: string, url: string): P
  * 统一短信入口：业务侧只调这个函数，不直接碰服务商
  * 1. 插件 notifier 扩展点优先（channel: 'sms'），插件可接入自定义短信服务商
  * 2. 回退内置阿里云 / 腾讯云通道
+ * 发送结果统一落一条通知记录（后台「通知记录」可查）
  */
 export async function sendSms(options: {
+  phone: string;
+  template: SmsTemplateKind;
+  vars: Record<string, string>;
+  scene?: string;
+}): Promise<SmsResult> {
+  const result = await sendSmsCore(options);
+  // 短信总开关关闭属于预期跳过，不写入记录
+  if (!result.ok && result.error === '短信通知已关闭') return result;
+  try {
+    const site = await getSiteSetting();
+    const { recordNotifyLog } = await import('./notify/log');
+    void recordNotifyLog({
+      channel: 'SMS',
+      scene: options.scene ?? null,
+      target: normalizePhone(options.phone) || options.phone,
+      subject: options.template === 'verify' ? '验证码模板' : '通知模板',
+      provider: site.smsProvider,
+      status: result.ok ? 'SENT' : 'FAILED',
+      error: result.ok ? null : result.error,
+    });
+  } catch {
+    // 记录失败不影响发送结果
+  }
+  return result;
+}
+
+async function sendSmsCore(options: {
   phone: string;
   template: SmsTemplateKind;
   vars: Record<string, string>;

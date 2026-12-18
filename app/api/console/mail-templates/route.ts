@@ -3,7 +3,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/api-auth';
 import {
-  MAIL_TEMPLATE_DEFS,
+  ensureNotifyTemplatesReady,
+  getMailTemplateDef,
   listMailTemplates,
   resetMailTemplate,
   saveMailTemplate,
@@ -36,7 +37,9 @@ export async function PUT(req: Request) {
   }
 
   const { scene, subject, html, reset } = parsed.data;
-  const def = MAIL_TEMPLATE_DEFS.find((t) => t.scene === scene);
+  // 内置场景与插件登记的场景都可编辑
+  await ensureNotifyTemplatesReady();
+  const def = getMailTemplateDef(scene);
   if (!def) return NextResponse.json({ error: '未知的模板场景' }, { status: 404 });
 
   if (reset) {

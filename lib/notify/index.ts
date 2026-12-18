@@ -89,17 +89,24 @@ function buildMailVars(message: NotifyMessage, site: SiteSetting): Record<string
   }
 }
 
-/** 邮件正文渲染：默认模板 + 后台模板覆盖，变量用 {{name}} 替换 */
+/** 按场景渲染邮件：默认模板 + 后台模板覆盖，变量用 {{name}} 替换 */
+async function renderMailByScene(
+  scene: string,
+  vars: Record<string, string>
+): Promise<{ subject: string; html?: string; text?: string }> {
+  const def = getMailTemplateDef(scene);
+  const override = await getMailTemplateOverride(scene);
+  const subject = fillTemplate(override?.subject || def?.subject || '', vars);
+  const html = fillTemplate(override?.html || def?.html || '', vars);
+  return { subject, html: html || undefined, text: html ? undefined : subject };
+}
+
+/** 内置场景的邮件渲染：变量由 NotifyMessage 决定 */
 async function renderMail(
   message: NotifyMessage,
   site: SiteSetting
 ): Promise<{ subject: string; html?: string; text?: string }> {
-  const def = getMailTemplateDef(message.scene);
-  const vars = buildMailVars(message, site);
-  const override = await getMailTemplateOverride(message.scene);
-  const subject = fillTemplate(override?.subject || def?.subject || '', vars);
-  const html = fillTemplate(override?.html || def?.html || '', vars);
-  return { subject, html: html || undefined, text: html ? undefined : subject };
+  return renderMailByScene(message.scene, buildMailVars(message, site));
 }
 
 /** 短信渲染：注册的验证码模板只有一个变量 code，通知模板固定两个变量 name、url */
@@ -216,4 +223,53 @@ export async function sendCode(
   return channel === 'sms'
     ? dispatch(message, { phone: target })
     : dispatch(message, { email: target });
+}
+
+// ═══════════════ 插件自定义通知 ═══════════════
+
+export interface PluginNoticeOptions {
+  /** 插件登记过的场景 ID */
+  scene: string;
+  /** 模板变量；siteName / siteUrl 会自动注入 */
+  vars?: Record<string, string>;
+  email?: string | null;
+  phone?: string | null;
+}
+
+/**
+ * 插件通过统一接口发通知：使用插件登记（或被后台编辑过）的模板渲染并发送
+ * 邮件走 sendMail（自动落通知记录）；短信受服务商模板限制，固定用通知模板
+ */
+export async function sendPluginNotice(options: PluginNoticeOptions): Promise<NotifyResult> {
+  const def = getMailTemplateDef(options.scene);
+  if (!def) throw new Error(`通知场景未登记：${options.scene}`);
+
+  const site = await getSiteSetting();
+  const vars: Record<string, string> = {
+    siteName: site.title || 'RainyNest',
+    siteUrl: site.url || '',
+    ...(options.vars ?? {}),
+  };
+  const result: NotifyResult = {};
+
+  const email = (options.email || '').trim();
+  if (email && site.mailEnabled !== false) {
+    const rendered = await renderMailByScene(options.scene, vars);
+    const sent = await sendMail(email, { ...rendered, scene: options.scene });
+    result.mail = { ok: sent.ok, error: sent.ok ? undefined : sent.error };
+  }
+
+  const phone = normalizePhone(options.phone);
+  if (phone && site.smsEnabled && site.smsProvider !== 'none') {
+    const sent = await sendSms({
+      phone,
+      template: 'notice',
+      // 服务商通知模板只有 name、url 两个变量
+      vars: { name: clip(vars.name || def.label), url: clip(vars.url || site.url, 40) },
+      scene: options.scene,
+    });
+    result.sms = { ok: sent.ok, error: sent.ok ? undefined : sent.error };
+  }
+
+  return result;
 }

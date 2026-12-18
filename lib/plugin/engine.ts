@@ -15,6 +15,11 @@ import {
   clearPluginCaptchaScenes,
   clearAllPluginCaptchaScenes,
 } from '../captcha/scene-store';
+import {
+  registerPluginMailTemplate,
+  clearPluginMailTemplates,
+  clearAllPluginMailTemplates,
+} from '../notify/plugin-templates';
 import { issueCaptcha, verifyCaptcha } from '../captcha';
 import { importPluginPermissions, importRoleTemplates } from './role-templates';
 import { getCoreVersion, satisfiesCoreVersion } from './semver';
@@ -210,6 +215,22 @@ export async function bootPlugins(): Promise<void> {
               issue: (scene: string) => issueCaptcha(scene),
               verify: (options: Parameters<typeof verifyCaptcha>[0]) => verifyCaptcha(options),
             },
+            // 通知：登记自定义邮件模板（后台通知记录里可编辑）+ 走统一接口发送
+            notify: {
+              registerTemplate: (meta: {
+                scene: string;
+                label: string;
+                subject: string;
+                html: string;
+                vars?: Record<string, string>;
+              }) => registerPluginMailTemplate({ vars: {}, ...meta, pluginSlug: dir }),
+              send: async (options: {
+                scene: string;
+                vars?: Record<string, string>;
+                email?: string | null;
+                phone?: string | null;
+              }) => (await import('../notify')).sendPluginNotice(options),
+            },
           } as unknown as PluginContext;
 
           const handlers: ExtensionHandlers =
@@ -256,6 +277,27 @@ export async function bootPlugins(): Promise<void> {
             scheduler: createPluginScheduler(p.slug),
             emojis: createPluginEmojiApi(),
             ip: createPluginIpApi(),
+            captcha: {
+              registerScene: (meta: { id: string; label: string; description?: string }) =>
+                registerPluginCaptchaScene({ ...meta, pluginSlug: p.slug }),
+              issue: (scene: string) => issueCaptcha(scene),
+              verify: (options: Parameters<typeof verifyCaptcha>[0]) => verifyCaptcha(options),
+            },
+            notify: {
+              registerTemplate: (meta: {
+                scene: string;
+                label: string;
+                subject: string;
+                html: string;
+                vars?: Record<string, string>;
+              }) => registerPluginMailTemplate({ vars: {}, ...meta, pluginSlug: p.slug }),
+              send: async (options: {
+                scene: string;
+                vars?: Record<string, string>;
+                email?: string | null;
+                phone?: string | null;
+              }) => (await import('../notify')).sendPluginNotice(options),
+            },
           } as unknown as PluginContext;
           await p.handlers.onMount(mountCtx);
         } catch (err) {
@@ -280,6 +322,7 @@ export async function bootPlugins(): Promise<void> {
 export function resetPluginCache() {
   g.__rnPlugins = null;
   clearAllPluginCaptchaScenes();
+  clearAllPluginMailTemplates();
 }
 
 // 单插件热重载：清除该插件 require 缓存 + 清理其事件监听 + 重置注册表
@@ -292,6 +335,7 @@ export function reloadPlugin(slug: string) {
   removePluginEventListeners(slug);
   unregisterTasksBySource(`plugin:${slug}`);
   clearPluginCaptchaScenes(slug);
+  clearPluginMailTemplates(slug);
   resetPluginCache();
 }
 

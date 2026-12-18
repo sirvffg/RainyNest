@@ -1,25 +1,29 @@
 'use client';
 
-// app/console/tools/mail-logs/page.tsx — 邮件记录与模板管理
+// app/console/tools/notify-logs/page.tsx — 通知记录（邮件 / 短信）与邮件模板管理
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Eye,
   Loader2,
   Mail,
   Pencil,
+  PencilLine,
   RotateCcw,
   Save,
   Send,
+  Smartphone,
   XCircle,
 } from 'lucide-react';
 
-interface MailLogItem {
+interface NotifyLogItem {
   id: string;
+  channel: string;
   scene: string | null;
-  to: string;
-  subject: string;
+  target: string;
+  subject: string | null;
   provider: string | null;
   status: string;
   error: string | null;
@@ -32,6 +36,10 @@ interface TemplateItem {
   subject: string;
   html: string;
   vars: string[];
+  /** 变量名 → 中文说明 */
+  varLabels?: Record<string, string>;
+  /** 注册方插件目录标识；内置模板为 null */
+  plugin?: string | null;
   custom: boolean;
 }
 
@@ -46,22 +54,69 @@ const SCENE_LABELS: Record<string, string> = {
   test: '通道测试',
 };
 
+const CHANNEL_FILTERS = [
+  { key: '', label: '全部' },
+  { key: 'MAIL', label: '邮件' },
+  { key: 'SMS', label: '短信' },
+] as const;
+
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
-export default function MailLogsPage() {
+// 预览用示例变量：与 lib/notify 中 buildMailVars 的变量名保持一致
+const PREVIEW_VARS: Record<string, string> = {
+  siteName: 'RainyNest',
+  siteUrl: 'https://rainynest.example',
+  code: '835201',
+  title: '如何搭建一个属于自己的博客',
+  content: '这篇文章写得很清楚 我学到了不少 感谢分享',
+  author: '林间小雨',
+  replier: '站长',
+  pendingText: '新评论待审核',
+  name: '雨天小站',
+  note: '站点内容与原站点不一致 请调整后重新提交',
+  url: 'https://rainynest.example/posts/hello',
+  reviewUrl: 'https://rainynest.example/console/links?tab=applications',
+  linksUrl: 'https://rainynest.example/links',
+};
+
+/** 预览变量替换：未知变量保留原样，方便发现拼写错误 */
+function fillPreview(template: string): string {
+  return String(template || '').replace(
+    /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
+    (_m, key: string) => PREVIEW_VARS[key] ?? `{{${key}}}`
+  );
+}
+
+/** 把片段 HTML 包成独立文档：邮件客户端白底窄栏，样式与后台主题隔离 */
+function buildPreviewDoc(html: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
+body{margin:0;padding:18px 20px;font:14px/1.75 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2328;background:#fff;word-break:break-word}
+img{max-width:100%;height:auto}
+a{color:#3b5f96}
+blockquote{margin:10px 0;padding:8px 12px;border-left:3px solid #d8e0ec;background:#f6f8fb;color:#4a5568}
+p{margin:0 0 10px}
+</style></head><body>${html || '<p style="color:#8b949e">正文为空</p>'}</body></html>`;
+}
+
+export default function NotifyLogsPage() {
   const [tab, setTab] = useState<'logs' | 'templates'>('logs');
   const [loading, setLoading] = useState(true);
-  const [items, setItems] = useState<MailLogItem[]>([]);
+  const [items, setItems] = useState<NotifyLogItem[]>([]);
   const [stats, setStats] = useState({ total: 0, sent: 0, failed: 0, today: 0 });
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<'ALL' | 'SENT' | 'FAILED'>('ALL');
+  const [channel, setChannel] = useState<'' | 'MAIL' | 'SMS'>('');
+  // 场景中文名（含插件登记的场景，由接口下发）
+  const [sceneLabels, setSceneLabels] = useState<Record<string, string>>({});
   const pageSize = 20;
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState({ subject: '', html: '' });
+  // 展开后的视图：编辑表单 / 渲染预览
+  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
@@ -70,17 +125,19 @@ export default function MailLogsPage() {
     try {
       const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (status !== 'ALL') query.set('status', status);
-      const res = await fetch(`/api/console/mail-logs?${query.toString()}`, { cache: 'no-store' });
+      if (channel) query.set('channel', channel);
+      const res = await fetch(`/api/console/notify-logs?${query.toString()}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '加载失败');
       setItems(data.items ?? []);
       setTotal(data.total ?? 0);
       setStats(data.stats ?? { total: 0, sent: 0, failed: 0, today: 0 });
+      setSceneLabels(data.sceneLabels ?? {});
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message });
     }
     setLoading(false);
-  }, [page, status]);
+  }, [page, status, channel]);
 
   const loadTemplates = useCallback(async () => {
     setLoading(true);
@@ -128,8 +185,10 @@ export default function MailLogsPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">邮件记录</h1>
-          <p className="mt-1 text-sm text-fg-muted">查看系统发出的邮件 并自定义每个场景的邮件模板</p>
+          <h1 className="text-xl font-semibold">通知记录</h1>
+          <p className="mt-1 text-sm text-fg-muted">
+            查看系统发出的邮件与短信 并自定义每个场景的邮件模板
+          </p>
         </div>
         <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
           {(
@@ -186,9 +245,27 @@ export default function MailLogsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {CHANNEL_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => {
+                  setChannel(f.key);
+                  setPage(1);
+                }}
+                className={`rounded border px-3 py-1.5 text-xs transition-all duration-200 active:scale-95 ${
+                  channel === f.key
+                    ? 'border-primary/50 text-primary'
+                    : 'border-line text-fg-muted hover:border-primary/40 hover:text-primary'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+            <span className="h-4 w-px bg-line" />
             {(
               [
-                { key: 'ALL', label: '全部' },
+                { key: 'ALL', label: '全部状态' },
                 { key: 'SENT', label: '成功' },
                 { key: 'FAILED', label: '失败' },
               ] as const
@@ -214,13 +291,14 @@ export default function MailLogsPage() {
 
           <div className="overflow-hidden rounded-lg border border-line bg-bg">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-sm">
+              <table className="w-full min-w-[780px] text-sm">
                 <thead className="bg-bg-secondary text-left text-xs text-fg-muted">
                   <tr>
                     <th className="px-3 py-2 font-medium">时间</th>
+                    <th className="px-3 py-2 font-medium">渠道</th>
                     <th className="px-3 py-2 font-medium">场景</th>
                     <th className="px-3 py-2 font-medium">收件人</th>
-                    <th className="px-3 py-2 font-medium">主题</th>
+                    <th className="px-3 py-2 font-medium">内容</th>
                     <th className="px-3 py-2 font-medium">通道</th>
                     <th className="px-3 py-2 font-medium">状态</th>
                   </tr>
@@ -228,13 +306,13 @@ export default function MailLogsPage() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-10 text-center text-fg-muted">
+                      <td colSpan={7} className="px-3 py-10 text-center text-fg-muted">
                         <Loader2 className="mx-auto h-5 w-5 animate-spin" />
                       </td>
                     </tr>
                   ) : items.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-10 text-center text-fg-muted">
+                      <td colSpan={7} className="px-3 py-10 text-center text-fg-muted">
                         暂无记录
                       </td>
                     </tr>
@@ -247,12 +325,31 @@ export default function MailLogsPage() {
                         <td className="whitespace-nowrap px-3 py-2 text-xs text-fg-muted">
                           {new Date(item.createdAt).toLocaleString('zh-CN')}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {SCENE_LABELS[item.scene || ''] || item.scene || '-'}
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {item.channel === 'SMS' ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-fg-muted">
+                              <Smartphone className="h-3.5 w-3.5" />
+                              短信
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs text-fg-muted">
+                              <Mail className="h-3.5 w-3.5" />
+                              邮件
+                            </span>
+                          )}
                         </td>
-                        <td className="max-w-[180px] truncate px-3 py-2 text-xs">{item.to}</td>
-                        <td className="max-w-[240px] truncate px-3 py-2" title={item.error || item.subject}>
-                          {item.subject}
+                        <td className="whitespace-nowrap px-3 py-2 text-xs">
+                          {sceneLabels[item.scene || ''] ||
+                            SCENE_LABELS[item.scene || ''] ||
+                            item.scene ||
+                            '-'}
+                        </td>
+                        <td className="max-w-[180px] truncate px-3 py-2 text-xs">{item.target}</td>
+                        <td
+                          className="max-w-[240px] truncate px-3 py-2"
+                          title={item.error || item.subject || ''}
+                        >
+                          {item.subject || '-'}
                         </td>
                         <td className="px-3 py-2 text-xs text-fg-muted">{item.provider || '-'}</td>
                         <td className="px-3 py-2">
@@ -303,6 +400,18 @@ export default function MailLogsPage() {
 
       {tab === 'templates' && (
         <div className="space-y-3">
+          <div className="anim-fade-in-up flex items-start gap-2 rounded-lg border border-line bg-bg-secondary/60 p-3 text-xs text-fg-muted">
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0" />
+            <p>
+              短信模板需在服务商控制台创建并通过审核 这里只展示变量与发送记录 验证码模板变量为
+              <code className="mx-1 rounded bg-bg px-1 py-0.5">code</code>
+              通知模板变量为
+              <code className="mx-1 rounded bg-bg px-1 py-0.5">name</code>
+              <code className="mx-1 rounded bg-bg px-1 py-0.5">url</code>
+              模板 ID 在系统设置的短信配置里填写
+            </p>
+          </div>
+
           {loading && templates.length === 0 ? (
             <div className="flex justify-center py-10 text-fg-muted">
               <Loader2 className="h-5 w-5 animate-spin" />
@@ -319,53 +428,131 @@ export default function MailLogsPage() {
                     <span className="rounded bg-bg-secondary px-1.5 py-0.5 text-[11px] text-fg-muted">
                       {tpl.custom ? '已自定义' : '默认模板'}
                     </span>
+                    {tpl.plugin && (
+                      <span className="rounded border border-primary/30 px-1.5 py-0.5 text-[11px] text-primary">
+                        插件模板
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editing === tpl.scene) {
-                        setEditing(null);
-                        return;
-                      }
-                      setEditing(tpl.scene);
-                      setDraft({ subject: tpl.subject, html: tpl.html });
-                      setMessage(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {editing === tpl.scene ? '收起' : '编辑'}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editing === tpl.scene && mode === 'preview') {
+                          setEditing(null);
+                          return;
+                        }
+                        setEditing(tpl.scene);
+                        setDraft({ subject: tpl.subject, html: tpl.html });
+                        setMode('preview');
+                        setMessage(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      {editing === tpl.scene && mode === 'preview' ? '收起' : '预览'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editing === tpl.scene && mode === 'edit') {
+                          setEditing(null);
+                          return;
+                        }
+                        setEditing(tpl.scene);
+                        setDraft({ subject: tpl.subject, html: tpl.html });
+                        setMode('edit');
+                        setMessage(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {editing === tpl.scene && mode === 'edit' ? '收起' : '编辑'}
+                    </button>
+                  </div>
                 </div>
 
-                <p className="mt-1 text-xs text-fg-muted">
-                  变量：
+                <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+                  <span>变量：</span>
                   {tpl.vars.map((v) => (
-                    <code key={v} className="mr-1 rounded bg-bg-secondary px-1 py-0.5 text-[11px]">
-                      {`{{${v}}}`}
-                    </code>
+                    <span key={v} className="inline-flex items-center gap-1">
+                      <code className="rounded bg-bg-secondary px-1 py-0.5 text-[11px]">
+                        {`{{${v}}}`}
+                      </code>
+                      <span className="text-[11px] opacity-80">
+                        {tpl.varLabels?.[v] || '未说明'}
+                      </span>
+                    </span>
                   ))}
                 </p>
 
                 {editing === tpl.scene && (
                   <div className="anim-fade-in-up mt-3 space-y-2">
-                    <div className="space-y-1">
-                      <label className="text-xs text-fg-muted">邮件主题</label>
-                      <input
-                        value={draft.subject}
-                        onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))}
-                        className={inputClass}
-                      />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                        {(
+                          [
+                            { key: 'edit', label: '编辑', icon: PencilLine },
+                            { key: 'preview', label: '预览', icon: Eye },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => setMode(item.key)}
+                            className={`flex items-center gap-1.5 rounded px-3 py-1 text-xs transition-all duration-200 active:scale-[0.98] ${
+                              mode === item.key
+                                ? 'bg-bg text-primary shadow-sm'
+                                : 'text-fg-muted hover:text-fg'
+                            }`}
+                          >
+                            <item.icon className="h-3.5 w-3.5" />
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[11px] text-fg-muted">
+                        预览使用示例数据 未覆盖的变量原样显示
+                      </span>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-xs text-fg-muted">邮件正文（HTML）</label>
-                      <textarea
-                        value={draft.html}
-                        onChange={(e) => setDraft((d) => ({ ...d, html: e.target.value }))}
-                        rows={6}
-                        className={`${inputClass} font-mono text-xs`}
-                      />
-                    </div>
+
+                    {mode === 'edit' ? (
+                      <div className="space-y-2">
+                        <div className="space-y-1">
+                          <label className="text-xs text-fg-muted">邮件主题</label>
+                          <input
+                            value={draft.subject}
+                            onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))}
+                            className={inputClass}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs text-fg-muted">邮件正文（HTML）</label>
+                          <textarea
+                            value={draft.html}
+                            onChange={(e) => setDraft((d) => ({ ...d, html: e.target.value }))}
+                            rows={8}
+                            className={`${inputClass} font-mono text-xs`}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="anim-fade-in overflow-hidden rounded-lg border border-line">
+                        <div className="border-b border-line bg-bg-secondary px-3 py-2">
+                          <p className="text-[11px] text-fg-muted">邮件主题</p>
+                          <p className="mt-0.5 break-words text-sm font-medium">
+                            {fillPreview(draft.subject) || '（未填写主题）'}
+                          </p>
+                        </div>
+                        <iframe
+                          title={`${tpl.label} 预览`}
+                          sandbox=""
+                          srcDoc={buildPreviewDoc(fillPreview(draft.html))}
+                          className="h-[380px] w-full border-0 bg-white"
+                        />
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
@@ -373,7 +560,11 @@ export default function MailLogsPage() {
                         onClick={() => saveTemplate(tpl.scene)}
                         className="inline-flex items-center gap-1.5 rounded border border-line bg-bg px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-50"
                       >
-                        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                        {saving ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Save className="h-3.5 w-3.5" />
+                        )}
                         保存模板
                       </button>
                       {tpl.custom && (

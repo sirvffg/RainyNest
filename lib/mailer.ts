@@ -189,7 +189,7 @@ async function sendMailCore(
 
 // 业务场景通知统一走 lib/notify（邮件 + 短信双通道），这里只保留底层发件能力
 
-// 对外入口：统一发送并落一条邮件记录（成功/失败都记）
+// 对外入口：统一发送并落一条通知记录（成功/失败都记）
 export async function sendMail(
   to: string | string[],
   opts: { subject: string; html?: string; text?: string; replyTo?: string; scene?: string }
@@ -199,10 +199,11 @@ export async function sendMail(
   if (!result.ok && result.error === '邮件通知已关闭') return result;
   try {
     const site = await getSiteSetting();
-    const { recordMailLog } = await import('./notify/log');
-    void recordMailLog({
+    const { recordNotifyLog } = await import('./notify/log');
+    void recordNotifyLog({
+      channel: 'MAIL',
       scene: opts.scene ?? null,
-      to: Array.isArray(to) ? to.join(', ') : to,
+      target: Array.isArray(to) ? to.join(', ') : to,
       subject: opts.subject,
       provider: site.mailProvider,
       status: result.ok ? 'SENT' : 'FAILED',
