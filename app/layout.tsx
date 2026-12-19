@@ -9,7 +9,8 @@ import PluginHead from '@/components/layout/PluginHead';
 import { Suspense } from 'react';
 
 export async function generateMetadata(): Promise<Metadata> {
-  const [site, theme] = await Promise.all([getSiteSetting(), getActiveTheme()]);
+  // 只查站点设置：主题配置与标题无关，少一次查询让 <title> 更早输出
+  const site = await getSiteSetting();
   const url = site?.url || 'http://localhost:3000';
 
   return {

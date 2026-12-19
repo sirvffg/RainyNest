@@ -50,6 +50,11 @@ export function normalizeCommentConfig(raw: string | null | undefined): CommentC
       parsed.allowNotificationToggle,
       DEFAULT_COMMENT_CONFIG.allowNotificationToggle
     ),
+    notifyEnabled: bool(parsed.notifyEnabled, DEFAULT_COMMENT_CONFIG.notifyEnabled),
+    notifyAdminNew: bool(parsed.notifyAdminNew, DEFAULT_COMMENT_CONFIG.notifyAdminNew),
+    notifyPostAuthor: bool(parsed.notifyPostAuthor, DEFAULT_COMMENT_CONFIG.notifyPostAuthor),
+    notifyReply: bool(parsed.notifyReply, DEFAULT_COMMENT_CONFIG.notifyReply),
+    notifyApproved: bool(parsed.notifyApproved, DEFAULT_COMMENT_CONFIG.notifyApproved),
     enablePrivate: bool(parsed.enablePrivate, DEFAULT_COMMENT_CONFIG.enablePrivate),
     showPrivateBadge: bool(parsed.showPrivateBadge, DEFAULT_COMMENT_CONFIG.showPrivateBadge),
     enableEmoji: bool(parsed.enableEmoji, DEFAULT_COMMENT_CONFIG.enableEmoji),

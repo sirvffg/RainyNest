@@ -135,6 +135,9 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (status === 'APPROVED' && existing.status !== 'APPROVED') {
     void (async () => {
       try {
+        // 评论通知总开关或审核通过通知关闭时跳过
+        const { notifyEnabled, notifyApproved } = await getCommentConfig();
+        if (!notifyEnabled || !notifyApproved) return;
         const detail = await db.comment.findUnique({
           where: { id },
           include: {

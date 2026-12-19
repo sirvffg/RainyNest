@@ -1,14 +1,19 @@
 'use client';
 
 // app/console/tools/notify-logs/page.tsx — 通知记录（邮件 / 短信）与邮件模板管理
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import Modal from '@/components/admin/Modal';
 import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
+  FileText,
+  Info,
   Loader2,
   Mail,
+  MessageSquareText,
   Pencil,
   PencilLine,
   RotateCcw,
@@ -24,9 +29,11 @@ interface NotifyLogItem {
   scene: string | null;
   target: string;
   subject: string | null;
+  body: string | null;
   provider: string | null;
   status: string;
   error: string | null;
+  messageId: string | null;
   createdAt: string;
 }
 
@@ -150,6 +157,14 @@ export default function NotifyLogsPage() {
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [selectedLog, setSelectedLog] = useState<NotifyLogItem | null>(null);
+  // 详情弹框内切换：总览 / 正文
+  const [detailTab, setDetailTab] = useState<'overview' | 'body'>('overview');
+  // 页签渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -236,6 +251,51 @@ export default function NotifyLogsPage() {
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
+  // 表格横向拖拽：窗口变窄出现横向溢出时 按住鼠标左右拖动即可查看完整内容
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableDrag = useRef({ down: false, moved: false, startX: 0, startLeft: 0 });
+  // 拖拽结束后紧随的 click 不应触发详情
+  const suppressTableClick = useRef(false);
+
+  function handleTablePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    if (!el || e.pointerType !== 'mouse' || el.scrollWidth <= el.clientWidth) return;
+    tableDrag.current = { down: true, moved: false, startX: e.clientX, startLeft: el.scrollLeft };
+  }
+
+  function handleTablePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    const drag = tableDrag.current;
+    if (!el || !drag.down) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved) {
+      // 小位移仍视为点击 避免误伤行内交互
+      if (Math.abs(dx) < 4) return;
+      drag.moved = true;
+      el.setPointerCapture(e.pointerId);
+      el.style.userSelect = 'none';
+      el.style.cursor = 'grabbing';
+    }
+    el.scrollLeft = drag.startLeft - dx;
+  }
+
+  function endTableDrag(e: React.PointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    const drag = tableDrag.current;
+    if (!el || !drag.down) return;
+    if (drag.moved) {
+      suppressTableClick.current = true;
+      window.setTimeout(() => {
+        suppressTableClick.current = false;
+      }, 0);
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      el.style.userSelect = '';
+      el.style.cursor = '';
+    }
+    drag.down = false;
+    drag.moved = false;
+  }
+
   // 外壳预览用的示例正文：取验证码模板内容，没有则用通用示例
   const layoutSampleContent = (() => {
     const sample = templates.find((t) => t.scene === 'code') || templates[0];
@@ -244,37 +304,34 @@ export default function NotifyLogsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">通知记录</h1>
-          <p className="mt-1 text-sm text-fg-muted">
-            查看系统发出的邮件与短信 并自定义每个场景的邮件模板
-          </p>
-        </div>
-        <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
-          {(
-            [
-              { key: 'logs', label: '发送记录', icon: Send },
-              { key: 'templates', label: '邮件模板', icon: Mail },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => {
-                setTab(item.key);
-                setMessage(null);
-              }}
-              className={`flex items-center gap-2 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-[0.98] ${
-                tab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
-              }`}
-            >
-              <item.icon className="h-4 w-4" />
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* 页签渲染到控制台 header 右侧 与页面标题同一行 */}
+      {headerSlot &&
+        createPortal(
+          <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+            {(
+              [
+                { key: 'logs', label: '发送记录', icon: Send },
+                { key: 'templates', label: '邮件模板', icon: Mail },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setTab(item.key);
+                  setMessage(null);
+                }}
+                className={`flex items-center gap-2 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-[0.98] ${
+                  tab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                }`}
+              >
+                <item.icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            ))}
+          </div>,
+          headerSlot
+        )}
 
       {message && (
         <p
@@ -288,7 +345,7 @@ export default function NotifyLogsPage() {
 
       {tab === 'logs' && (
         <>
-          <div className="stagger grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="stagger grid grid-cols-4 gap-2 sm:gap-3">
             {[
               { label: '累计发送', value: stats.total },
               { label: '发送成功', value: stats.sent },
@@ -297,10 +354,10 @@ export default function NotifyLogsPage() {
             ].map((card) => (
               <div
                 key={card.label}
-                className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-200 hover:border-primary/40"
+                className="anim-fade-in-up rounded-lg border border-line bg-bg p-2.5 transition-all duration-200 hover:border-primary/40 sm:p-3"
               >
-                <p className="text-xs text-fg-muted">{card.label}</p>
-                <p className="mt-1 text-2xl font-semibold">{card.value}</p>
+                <p className="truncate text-[11px] text-fg-muted sm:text-xs">{card.label}</p>
+                <p className="mt-0.5 text-lg font-semibold sm:mt-1 sm:text-xl">{card.value}</p>
               </div>
             ))}
           </div>
@@ -351,7 +408,20 @@ export default function NotifyLogsPage() {
           </div>
 
           <div className="overflow-hidden rounded-lg border border-line bg-bg">
-            <div className="overflow-x-auto">
+            <div
+              ref={tableScrollRef}
+              onPointerDown={handleTablePointerDown}
+              onPointerMove={handleTablePointerMove}
+              onPointerUp={endTableDrag}
+              onPointerCancel={endTableDrag}
+              onClickCapture={(e) => {
+                if (suppressTableClick.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              className="cursor-grab overflow-x-auto active:cursor-grabbing"
+            >
               <table className="w-full min-w-[780px] text-sm">
                 <thead className="bg-bg-secondary text-left text-xs text-fg-muted">
                   <tr>
@@ -407,21 +477,28 @@ export default function NotifyLogsPage() {
                         </td>
                         <td className="max-w-[180px] truncate px-3 py-2 text-xs">{item.target}</td>
                         <td
-                          className="max-w-[240px] truncate px-3 py-2"
-                          title={item.error || item.subject || ''}
+                          className="max-w-[240px] cursor-pointer truncate px-3 py-2 transition-colors duration-200 hover:text-primary"
+                          title="点击查看详情"
+                          onClick={() => {
+                            setSelectedLog(item);
+                            setDetailTab('overview');
+                          }}
                         >
-                          {item.subject || '-'}
+                          <span className="inline-flex items-center gap-1.5">
+                            {item.subject || '-'}
+                            <MessageSquareText className="h-3 w-3 shrink-0 opacity-50" />
+                          </span>
                         </td>
                         <td className="px-3 py-2 text-xs text-fg-muted">{item.provider || '-'}</td>
                         <td className="px-3 py-2">
                           {item.status === 'SENT' ? (
-                            <span className="inline-flex items-center gap-1 text-xs text-primary">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                               成功
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-xs text-red-500">
-                              <XCircle className="h-3.5 w-3.5" />
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-red-500">
+                              <XCircle className="h-3.5 w-3.5 shrink-0" />
                               失败
                             </span>
                           )}
@@ -768,6 +845,200 @@ export default function NotifyLogsPage() {
             ))
           )}
         </div>
+      )}
+
+      <Modal
+        open={!!selectedLog}
+        onClose={() => setSelectedLog(null)}
+        title="通知记录详情"
+        maxWidth="max-w-xl"
+      >
+        {selectedLog && (
+          <div className="space-y-3 text-sm">
+            {/* 详情内的分段切换：与页面顶部「发送记录 / 邮件模板」同款样式 */}
+            <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+              {(
+                [
+                  { key: 'overview', label: '总览', icon: Info },
+                  { key: 'body', label: '正文', icon: FileText },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setDetailTab(item.key)}
+                  className={`flex items-center gap-2 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-[0.98] ${
+                    detailTab === item.key
+                      ? 'bg-bg text-primary shadow-sm'
+                      : 'text-fg-muted hover:text-fg'
+                  }`}
+                >
+                  <item.icon className="h-4 w-4" />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {detailTab === 'overview' ? (
+              <div key="overview" className="anim-fade-in space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <InfoRow label="发送时间" value={new Date(selectedLog.createdAt).toLocaleString('zh-CN')} />
+                  <InfoRow
+                    label="渠道"
+                    value={
+                      selectedLog.channel === 'SMS' ? (
+                        <span className="inline-flex items-center gap-1 text-fg-muted">
+                          <Smartphone className="h-3.5 w-3.5" />
+                          短信
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-fg-muted">
+                          <Mail className="h-3.5 w-3.5" />
+                          邮件
+                        </span>
+                      )
+                    }
+                  />
+                  <InfoRow
+                    label="场景"
+                    value={
+                      sceneLabels[selectedLog.scene || ''] ||
+                      SCENE_LABELS[selectedLog.scene || ''] ||
+                      selectedLog.scene ||
+                      '-'
+                    }
+                  />
+                  <InfoRow label="通道" value={selectedLog.provider || '-'} />
+                  <InfoRow
+                    label="状态"
+                    value={
+                      selectedLog.status === 'SENT' ? (
+                        <span className="inline-flex items-center gap-1 text-primary">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          发送成功
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-red-500">
+                          <XCircle className="h-3.5 w-3.5" />
+                          发送失败
+                        </span>
+                      )
+                    }
+                  />
+                  <InfoRow label="消息 ID" value={selectedLog.messageId || '-'} />
+                </div>
+
+                <InfoBlock label="收件人" value={selectedLog.target || '-'} />
+                <InfoBlock label="主题" value={selectedLog.subject || '-'} multiline />
+
+                {selectedLog.error && (
+                  <InfoBlock label="错误信息" value={selectedLog.error} multiline error />
+                )}
+              </div>
+            ) : (
+              <div key="body" className="anim-fade-in">
+                {selectedLog.body ? (
+                  selectedLog.channel === 'SMS' ? (
+                    <SmsBodyPanel raw={selectedLog.body} />
+                  ) : (
+                    <MailBodyPanel html={selectedLog.body} />
+                  )
+                ) : (
+                  <p className="rounded border border-line px-3 py-10 text-center text-xs text-fg-muted">
+                    （无正文内容）
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="rounded border border-line bg-bg-secondary/40 px-3 py-2">
+      <p className="text-[11px] text-fg-muted">{label}</p>
+      <p className="mt-0.5 break-all text-xs">{value}</p>
+    </div>
+  );
+}
+
+function InfoBlock({
+  label,
+  value,
+  multiline,
+  error,
+}: {
+  label: string;
+  value: React.ReactNode;
+  multiline?: boolean;
+  error?: boolean;
+}) {
+  return (
+    <div
+      className={`rounded border px-3 py-2 ${
+        error
+          ? 'border-red-300 bg-red-50 text-red-600'
+          : 'border-line bg-bg-secondary/40'
+      }`}
+    >
+      <p className={`text-[11px] ${error ? 'opacity-70' : 'text-fg-muted'}`}>{label}</p>
+      <p
+        className={`mt-0.5 text-xs ${multiline ? 'whitespace-pre-wrap break-words' : 'break-all'} ${
+          error ? 'font-mono' : ''
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function MailBodyPanel({ html }: { html: string }) {
+  return (
+    <iframe
+      title="邮件正文"
+      sandbox=""
+      srcDoc={`<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;padding:12px;background:#fff;font-size:13px;color:#333;line-height:1.6}
+img{max-width:100%}
+a{color:#3b5f96}
+</style></head><body>${html}</body></html>`}
+      className="anim-fade-in h-[320px] w-full rounded border border-line bg-white"
+    />
+  );
+}
+
+function SmsBodyPanel({ raw }: { raw: string }) {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    /* ignore */
+  }
+
+  return (
+    <div className="anim-fade-in overflow-hidden rounded border border-line">
+      <div className="border-b border-line bg-bg-secondary/40 px-3 py-1.5 text-[11px] text-fg-muted">
+        短信模板变量
+      </div>
+      {parsed && typeof parsed === 'object' ? (
+        <div className="divide-y divide-line">
+          {Object.entries(parsed).map(([k, v]) => (
+            <div key={k} className="flex items-center text-xs">
+              <span className="w-24 shrink-0 bg-bg-secondary/60 px-3 py-2 text-fg-muted">{k}</span>
+              <span className="px-3 py-2 font-mono break-all">{String(v)}</span>
+            </div>
+          ))}
+          {Object.keys(parsed).length === 0 && (
+            <p className="px-3 py-2 text-xs text-fg-muted">（无变量）</p>
+          )}
+        </div>
+      ) : (
+        <p className="px-3 py-2 text-xs font-mono break-all">{raw}</p>
       )}
     </div>
   );

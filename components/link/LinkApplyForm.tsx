@@ -184,9 +184,12 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
       setCodeSent(false);
       setCooldown(0);
     } catch (err) {
-      setMessage({ type: 'error', text: (err as Error).message });
-      // 验证码可能已被服务端消费，刷新一张
-      setCaptchaResetKey((k) => k + 1);
+      const text = (err as Error).message;
+      setMessage({ type: 'error', text });
+      // 验证码类失败或 Turnstile token 已被消费时换一张，其它错误保留图形验证码
+      if (/验证码|人机验证/.test(text) || captchaPayload.turnstileToken) {
+        setCaptchaResetKey((k) => k + 1);
+      }
     }
     setSubmitting(false);
   }
@@ -220,7 +223,8 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
     );
   }
 
-  const showEmail = fields.email !== 'hidden' || effectiveVerify === 'email';
+  // 登录用户联系方式直接从账号带入 不再展示联系邮箱输入框
+  const showEmail = !viewer?.email && (fields.email !== 'hidden' || effectiveVerify === 'email');
   const showPhone = fields.phone !== 'hidden' || effectiveVerify === 'sms';
 
   return (
@@ -296,15 +300,6 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
             maxLength={2048}
           />
         )}
-        <div className="sm:col-span-2">
-          <CaptchaField
-            resetKey={captchaResetKey}
-            onChange={(payload) => {
-              setCaptchaPayload(payload);
-              if (payload.enabled === false) setMessage(null);
-            }}
-          />
-        </div>
         {fields.description !== 'hidden' && (
           <textarea
             value={form.description}
@@ -315,6 +310,15 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
             className={`${inputClass} resize-none sm:col-span-2`}
           />
         )}
+        <div className="sm:col-span-2">
+          <CaptchaField
+            resetKey={captchaResetKey}
+            onChange={(payload) => {
+              setCaptchaPayload(payload);
+              if (payload.enabled === false) setMessage(null);
+            }}
+          />
+        </div>
         <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
           {message ? (
             <span className={`text-xs ${message.type === 'ok' ? 'text-primary' : 'text-red-500'}`}>

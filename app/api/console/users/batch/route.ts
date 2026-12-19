@@ -37,9 +37,21 @@ export async function POST(req: NextRequest) {
 
     const users = await db.user.findMany({
       where: { id: { in: ids } },
-      select: { id: true, roles: { select: { role: { select: { name: true } } } } },
+      select: {
+        id: true,
+        siteOwner: true,
+        roles: { select: { role: { select: { name: true } } } },
+      },
     });
     if (users.length === 0) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+
+    // 站长不可删除：需先转移站长身份
+    if (users.some((u) => u.siteOwner)) {
+      return NextResponse.json(
+        { error: '所选用户包含站长 不能删除 请先将站长身份转移给其他超级管理员' },
+        { status: 400 }
+      );
+    }
 
     // 不能把管理员删光
     const adminIds = users

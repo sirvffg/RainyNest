@@ -20,6 +20,7 @@ const userSelect = {
   phoneVerified: true,
   avatar: true,
   status: true,
+  siteOwner: true,
   createdAt: true,
   updatedAt: true,
   lastLoginAt: true,
@@ -43,6 +44,8 @@ const putSchema = z.object({
   status: z.enum(['ENABLED', 'DISABLED', 'LOCKED']).optional(),
   password: z.string().min(6, '密码至少 6 位').max(100).optional().nullable(),
   roleIds: z.array(z.string()).optional(),
+  // 站长标识：全站唯一，仅超级管理员可设置
+  siteOwner: z.boolean().optional(),
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
@@ -75,6 +78,9 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (input.roleIds !== undefined && !isSuper && !perms.includes('user:assign-role')) {
     return NextResponse.json({ error: '没有分配角色的权限' }, { status: 403 });
   }
+  if (input.siteOwner !== undefined && !isSuper) {
+    return NextResponse.json({ error: '只有超级管理员可以设置站长' }, { status: 403 });
+  }
 
   // 邮箱空值（'' / null）统一视为不修改 注册用户可能没有邮箱
   if (input.email === '' || input.email === null) {
@@ -84,9 +90,41 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const existing = await db.user.findUnique({
     where: { id },
-    select: { displayName: true, email: true, status: true, username: true, phone: true },
+    select: {
+      displayName: true,
+      email: true,
+      status: true,
+      username: true,
+      phone: true,
+      siteOwner: true,
+      roles: { select: { role: { select: { name: true } } } },
+    },
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+
+  // 站长设置校验：必须是超级管理员账号，且邮箱与手机号都已配置（含当前站长的修改）
+  if (input.siteOwner === true || (existing.siteOwner && input.siteOwner !== false)) {
+    const finalEmail = (input.email ?? existing.email ?? '').trim();
+    const finalPhone =
+      input.phone !== undefined ? (input.phone ?? '').trim() : (existing.phone ?? '').trim();
+    let finalRoleNames = existing.roles.map((ur) => ur.role.name);
+    if (input.roleIds !== undefined) {
+      const roles = await db.role.findMany({
+        where: { id: { in: input.roleIds } },
+        select: { name: true },
+      });
+      finalRoleNames = roles.map((r) => r.name);
+    }
+    if (!finalRoleNames.includes('administrator')) {
+      return NextResponse.json({ error: '只有超级管理员账号可以被设为站长' }, { status: 400 });
+    }
+    if (!finalEmail) {
+      return NextResponse.json({ error: '站长账号必须配置邮箱' }, { status: 400 });
+    }
+    if (!finalPhone) {
+      return NextResponse.json({ error: '站长账号必须配置手机号' }, { status: 400 });
+    }
+  }
 
   // 用户名变更：单独的事务（写历史 + 更新），失败时不继续改其他字段
   if (input.username && input.username.trim() !== existing.username) {
@@ -126,6 +164,14 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   try {
     const user = await db.$transaction(async (tx) => {
+      // 站长全站唯一：设置新站长前先取消其他人的站长标识
+      if (input.siteOwner === true) {
+        await tx.user.updateMany({
+          where: { siteOwner: true, NOT: { id } },
+          data: { siteOwner: false },
+        });
+      }
+      if (input.siteOwner !== undefined) data.siteOwner = input.siteOwner;
       const updated = await tx.user.update({
         where: { id },
         data,
@@ -142,9 +188,13 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     });
     return NextResponse.json(user);
   } catch (err) {
-    const e = err as { code?: string };
+    const e = err as { code?: string; meta?: { target?: string[] | string } };
     if (e.code === 'P2002') {
-      return NextResponse.json({ error: '邮箱已被其他用户使用' }, { status: 400 });
+      const target = String(e.meta?.target ?? '');
+      return NextResponse.json(
+        { error: target.includes('username') ? '用户名已被占用' : '邮箱已被其他用户使用' },
+        { status: 400 }
+      );
     }
     console.error('[api/console/users/id] update failed:', err);
     return NextResponse.json({ error: '更新用户失败' }, { status: 500 });
@@ -163,9 +213,20 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
 
   const existing = await db.user.findUnique({
     where: { id },
-    select: { roles: { select: { role: { select: { name: true } } } } },
+    select: {
+      siteOwner: true,
+      roles: { select: { role: { select: { name: true } } } },
+    },
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+
+  // 站长不可删除：需先在编辑里把站长标签转移给其他超级管理员
+  if (existing.siteOwner) {
+    return NextResponse.json(
+      { error: '该用户是站长 不能删除 请先将站长身份转移给其他超级管理员' },
+      { status: 400 }
+    );
+  }
 
   // 不能删除最后一个管理员
   const isAdmin = existing.roles.some((ur) => ur.role.name === 'administrator');

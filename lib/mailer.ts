@@ -32,6 +32,14 @@ async function getTransporter() {
   return transporter;
 }
 
+// 组装发件人：配置了显示名称时输出 "名称" <邮箱>，并剔除会破坏邮件头的字符
+function formatFrom(address: string, name?: string | null): string {
+  const addr = address.trim();
+  if (!addr) return addr;
+  const display = (name || '').replace(/[\r\n"<>]/g, '').trim();
+  return display ? `"${display}" <${addr}>` : addr;
+}
+
 // HTTP API 发件：通用 JSON 接口（兼容 Resend 等），POST { from, to, subject, html, text }
 async function sendViaApi(
   site: Awaited<ReturnType<typeof getSiteSetting>>,
@@ -40,7 +48,10 @@ async function sendViaApi(
 ): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
   const url = site.mailApiUrl?.trim();
   if (!url) return { ok: false, error: 'API 发件接口地址未配置' };
-  const from = site.mailApiFrom?.trim() || site.smtpFrom?.trim() || site.smtpUser?.trim() || '';
+  const from = formatFrom(
+    site.mailApiFrom?.trim() || site.smtpFrom?.trim() || site.smtpUser?.trim() || '',
+    site.mailFromName
+  );
   if (!from) return { ok: false, error: 'API 发件人地址未配置' };
 
   try {
@@ -93,6 +104,7 @@ async function sendViaCloud(
           accessKeyId: site.aliyunAccessKeyId,
           accessKeySecret: site.aliyunAccessKeySecret,
           accountName: site.aliyunMailAccount,
+          fromName: site.mailFromName,
         },
         Array.isArray(to) ? to.join(',') : to,
         opts
@@ -108,7 +120,7 @@ async function sendViaCloud(
         {
           secretId: site.tencentSecretId,
           secretKey: site.tencentSecretKey,
-          from: site.tencentMailFrom,
+          from: formatFrom(site.tencentMailFrom, site.mailFromName),
           region: site.tencentRegion,
         },
         to,
@@ -171,7 +183,7 @@ async function sendMailCore(
     const t = await getTransporter();
 
     const info = await t.sendMail({
-      from: site?.smtpFrom || site?.email || 'rainynest@localhost',
+      from: formatFrom(site?.smtpFrom || site?.email || 'rainynest@localhost', site?.mailFromName),
       to: Array.isArray(to) ? to.join(', ') : to,
       subject: opts.subject,
       html: opts.html,
@@ -205,6 +217,7 @@ export async function sendMail(
       scene: opts.scene ?? null,
       target: Array.isArray(to) ? to.join(', ') : to,
       subject: opts.subject,
+      body: opts.html || opts.text || null,
       provider: site.mailProvider,
       status: result.ok ? 'SENT' : 'FAILED',
       error: result.ok ? null : result.error,

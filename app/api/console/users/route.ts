@@ -16,6 +16,7 @@ const userSelect = {
   phoneVerified: true,
   avatar: true,
   status: true,
+  siteOwner: true,
   createdAt: true,
   updatedAt: true,
   lastLoginAt: true,
@@ -48,7 +49,13 @@ export async function GET() {
     tabs = await collectTabs('userDetailTab', session?.user?.permissions);
   } catch { /* 插件系统未就绪 */ }
 
-  return NextResponse.json({ list, roles: allRoles, tabs });
+  return NextResponse.json({
+    list,
+    roles: allRoles,
+    tabs,
+    // 站长标识仅超级管理员可设置
+    canAssignOwner: Boolean(session?.user?.permissions?.includes('*')),
+  });
 }
 
 // 创建用户（密码 bcrypt 哈希，可关联角色）

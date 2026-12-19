@@ -11,6 +11,26 @@ const BASE_STYLE = [
   'a{color:inherit;}',
 ].join('');
 
+// 页面内脚本可调用 RNCaptcha.request() 借用父页面的统一人机验证组件
+// resolve { code, token, disabled }，用户取消时 reject
+const CAPTCHA_BRIDGE = [
+  '(function(){',
+  'var seq=0,pending={};',
+  'window.addEventListener("message",function(e){',
+  'var d=e.data||{};if(d.type!=="rn:captcha:result")return;',
+  'var p=pending[d.id];if(!p)return;delete pending[d.id];',
+  'if(d.cancelled){p.reject(new Error("cancelled"));return;}',
+  'p.resolve({code:d.code||"",token:d.token||"",disabled:!!d.disabled});',
+  '});',
+  'window.RNCaptcha={request:function(opts){opts=opts||{};',
+  'return new Promise(function(resolve,reject){',
+  'var id="c"+(++seq)+"_"+Math.random().toString(36).slice(2);',
+  'pending[id]={resolve:resolve,reject:reject};',
+  'window.parent.postMessage({type:"rn:captcha:request",id:id,scene:opts.scene||"link-apply"},"*");',
+  '});}};',
+  '})();',
+].join('');
+
 export default function HtmlPageFrame({ html }: { html: string }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
@@ -61,7 +81,8 @@ export default function HtmlPageFrame({ html }: { html: string }) {
   const srcDoc = [
     '<!doctype html><html><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<style>${BASE_STYLE}</style></head><body>${html}</body></html>`,
+    `<style>${BASE_STYLE}</style>`,
+    `<script>${CAPTCHA_BRIDGE}</script></head><body>${html}</body></html>`,
   ].join('');
 
   return (

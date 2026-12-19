@@ -46,6 +46,16 @@ export interface CommentConfig {
   showIpLocation: boolean;
   /** 允许评论者自行关闭回复通知 */
   allowNotificationToggle: boolean;
+  /** 发送评论通知：新评论提醒站长 回复通知 审核通过通知 关闭后一律不再发送 */
+  notifyEnabled: boolean;
+  /** 新评论通知站长 */
+  notifyAdminNew: boolean;
+  /** 新评论通知文章 / 页面作者 */
+  notifyPostAuthor: boolean;
+  /** 回复时通知被回复者 */
+  notifyReply: boolean;
+  /** 审核通过时通知评论作者 */
+  notifyApproved: boolean;
   /** 支持私密评论/回复 */
   enablePrivate: boolean;
   /** 显示私密状态标识 */
@@ -75,6 +85,11 @@ export const DEFAULT_COMMENT_CONFIG: CommentConfig = {
   showUa: false,
   showIpLocation: false,
   allowNotificationToggle: true,
+  notifyEnabled: true,
+  notifyAdminNew: true,
+  notifyPostAuthor: true,
+  notifyReply: true,
+  notifyApproved: true,
   enablePrivate: true,
   showPrivateBadge: true,
   enableEmoji: true,

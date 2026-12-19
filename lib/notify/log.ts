@@ -9,6 +9,8 @@ export interface NotifyLogEntry {
   target: string;
   // 邮件主题；短信为模板类型标签
   subject?: string | null;
+  // 邮件正文 HTML/text；短信为 vars JSON
+  body?: string | null;
   provider?: string | null;
   status: 'SENT' | 'FAILED';
   error?: string | null;
@@ -23,6 +25,7 @@ export async function recordNotifyLog(entry: NotifyLogEntry): Promise<void> {
         scene: entry.scene ?? null,
         target: entry.target.slice(0, 500),
         subject: entry.subject ? entry.subject.slice(0, 300) : null,
+        body: entry.body ? entry.body.slice(0, 80000) : null,
         provider: entry.provider ?? null,
         status: entry.status,
         error: entry.error ? entry.error.slice(0, 1000) : null,

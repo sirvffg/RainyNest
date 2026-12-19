@@ -41,7 +41,7 @@ export interface PageWidgetExample {
 }
 
 export interface PageWidgetDef {
-  /** 占位标签（不含尖括号），如 rn-posts */
+  /** 占位标签（不含尖括号），如 rn-posts，必须以 rn- 开头 */
   tag: string;
   /** 组件名，用于文档展示 */
   name: string;
@@ -51,13 +51,68 @@ export interface PageWidgetDef {
   examples?: PageWidgetExample[];
   /** 渲染函数，返回 HTML 字符串，抛错时该组件位置留空不影响整页 */
   render: (attrs: AttrMap) => Promise<string> | string;
+  /** 注册来源：core 为内置，插件注册时为插件 slug */
+  owner?: string;
 }
 
 const registry = new Map<string, PageWidgetDef>();
 
-export function registerPageWidget(def: PageWidgetDef) {
-  const tag = def.tag.toLowerCase();
-  registry.set(tag, { ...def, tag });
+export function registerPageWidget(def: PageWidgetDef, owner = 'core') {
+  const tag = def.tag.toLowerCase().trim();
+  if (!/^rn-[a-z0-9-]+$/.test(tag)) {
+    console.warn(`[PageWidgets] 标签不合法，已跳过：${def.tag}`);
+    return;
+  }
+  const existing = registry.get(tag);
+  // 内置优先：插件不能覆盖内置组件；插件之间也不能互相覆盖；同一来源重复注册时覆盖（插件重载）
+  if (existing && existing.owner !== owner && (existing.owner === 'core' || owner === 'core')) return;
+  if (existing && existing.owner !== owner) return;
+  registry.set(tag, { ...def, tag, owner });
+}
+
+/** 插件注册页面小组件，由插件引擎调用 */
+export function registerPluginPageWidget(pluginSlug: string, def: PageWidgetDef) {
+  registerPageWidget({ ...def, owner: pluginSlug }, pluginSlug);
+}
+
+/** 插件重载时移除其注册的小组件 */
+export function unregisterPluginPageWidgets(pluginSlug: string) {
+  for (const [tag, def] of registry) {
+    if (def.owner === pluginSlug) registry.delete(tag);
+  }
+}
+
+/** 确保插件已加载（插件小组件在 boot 时注册），幂等 */
+let pluginsReady: Promise<void> | null = null;
+export function ensurePageWidgetsReady(): Promise<void> {
+  if (!pluginsReady) {
+    pluginsReady = import('@/lib/plugin/engine')
+      .then((m) => m.bootPlugins())
+      .catch((err) => {
+        console.error('[PageWidgets] 插件加载失败:', err);
+      });
+  }
+  return pluginsReady;
+}
+
+/** 直接渲染单个组件，供主题模板通过 <PageWidget> 使用 */
+export async function renderPageWidget(
+  tag: string,
+  attrs: AttrMap = {}
+): Promise<string> {
+  await ensurePageWidgetsReady();
+  const def = registry.get(tag.toLowerCase());
+  if (!def) return '';
+  try {
+    return await def.render(attrs);
+  } catch {
+    return '';
+  }
+}
+
+/** 小组件样式，主题模板用 <PageWidget> 渲染时需要一并输出 */
+export function pageWidgetCss(): string {
+  return WIDGET_CSS;
 }
 
 export function listPageWidgets(): PageWidgetDef[] {
@@ -70,6 +125,7 @@ export function listPageWidgetDocs() {
     tag: w.tag,
     name: w.name,
     description: w.description,
+    owner: w.owner ?? 'core',
     examples: w.examples?.length ? w.examples : [{ usage: `<${w.tag} />`, note: w.description }],
   }));
 }
@@ -101,10 +157,6 @@ const WIDGET_CSS = `<style data-rn-widgets>
 .rnw-input{width:100%;box-sizing:border-box;border:1px solid #e5eaf3;border-radius:10px;background:#fff;padding:9px 12px;font-size:13.5px;color:#0f172a;outline:none;font-family:inherit;transition:border-color .2s ease,box-shadow .2s ease}
 .rnw-input:focus{border-color:#93c5fd;box-shadow:0 0 0 3px rgba(59,130,246,.15)}
 .rnw-form-wide{grid-column:1/-1}
-.rnw-captcha{display:flex;align-items:center;gap:8px}
-.rnw-captcha-img{width:104px;height:38px;flex:0 0 104px;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid #e5eaf3;border-radius:10px;background:#f8fafc;cursor:pointer;font-size:11px;color:#94a3b8}
-.rnw-captcha-img svg{width:100%;height:100%;display:block}
-.rnw-captcha-img img{width:100%;height:100%;object-fit:cover;display:block}
 .rnw-form-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
 .rnw-btn{border:0;border-radius:10px;background:#3b82f6;color:#fff;font-size:13px;padding:9px 18px;cursor:pointer;transition:transform .2s ease,opacity .2s ease}
 .rnw-btn:active{transform:scale(.96)}
@@ -220,110 +272,14 @@ async function renderLinkApply(): Promise<string> {
   const site = await getSiteSetting();
   if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) return '';
 
-  const mode = (value: string) =>
-    value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional';
-  const logoMode = mode(site.linkApplyLogoField);
-  const emailMode = mode(site.linkApplyEmailField);
-  const descriptionMode = mode(site.linkApplyDescriptionField);
-  const feedMode = mode(site.linkApplyFeedField);
-  const mark = (value: string) => (value === 'required' ? ' *' : '');
-  const need = (value: string) => (value === 'required' ? ' required' : '');
-  // 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码
-  const contactVerify =
-    site.linkApplyContactVerify === 'sms'
-      ? 'sms'
-      : site.linkApplyContactVerify === 'email'
-        ? 'email'
-        : 'none';
-  // 短信验证时手机号强制必填
-  const phoneMode = contactVerify === 'sms' ? 'required' : mode(site.linkApplyPhoneField);
-
-  const logoField =
-    logoMode === 'hidden'
-      ? ''
-      : `<input class="rnw-input" data-field="logo" placeholder="站点图标 URL${mark(logoMode)}"${need(logoMode)} />`;
-  const emailField =
-    emailMode === 'hidden' && contactVerify !== 'email'
-      ? ''
-      : contactVerify === 'email'
-        ? `<div class="rnw-email">` +
-          `<div class="rnw-email-row">` +
-          `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱 用于接收验证码 *" required />` +
-          `<button class="rnw-btn rnw-btn-ghost" type="button" data-send="email">获取验证码</button>` +
-          `</div>` +
-          `<input class="rnw-input" data-field="emailCode" placeholder="邮箱验证码 *" maxlength="10" autocomplete="off" style="display:none;margin-top:8px" />` +
-          `</div>`
-        : `<input class="rnw-input" data-field="email" type="email" placeholder="联系邮箱${mark(emailMode)}"${need(emailMode)} />`;
-  const phoneField =
-    phoneMode === 'hidden' && contactVerify !== 'sms'
-      ? ''
-      : contactVerify === 'sms'
-        ? `<div class="rnw-email">` +
-          `<div class="rnw-email-row">` +
-          `<input class="rnw-input" data-field="phone" type="tel" placeholder="手机号 用于接收验证码 *" required />` +
-          `<button class="rnw-btn rnw-btn-ghost" type="button" data-send="sms">获取验证码</button>` +
-          `</div>` +
-          `<input class="rnw-input" data-field="smsCode" placeholder="短信验证码 *" maxlength="10" autocomplete="off" inputmode="numeric" style="display:none;margin-top:8px" />` +
-          `</div>`
-        : `<input class="rnw-input" data-field="phone" type="tel" placeholder="手机号${mark(phoneMode)}"${need(phoneMode)} />`;
-  const feedField =
-    feedMode === 'hidden'
-      ? ''
-      : `<input class="rnw-input" data-field="feed" placeholder="订阅地址 如 example.com/feed${mark(feedMode)}"${need(feedMode)} />`;
-  const descriptionField =
-    descriptionMode === 'hidden'
-      ? ''
-      : `<textarea class="rnw-input rnw-form-wide" data-field="description" rows="2" maxlength="500" placeholder="一句话介绍你的站点${mark(descriptionMode)}"${need(descriptionMode)}></textarea>`;
-
   return (
-    `<div class="rnw-form">` +
-    `<div class="rnw-title">申请友链</div>` +
-    `<p class="rnw-msg" style="margin:4px 0 0">先添加本站为友链 再在这里提交 审核通过后展示</p>` +
-    `<form data-form novalidate>` +
-    `<div class="rnw-form-grid">` +
-    `<input class="rnw-input" data-field="name" placeholder="站点名称 *" maxlength="100" required />` +
-    `<input class="rnw-input" data-field="url" placeholder="站点地址 如 example.com *" required />` +
-    logoField +
-    emailField +
-    phoneField +
-    feedField +
-    `<div class="rnw-captcha">` +
-    `<input class="rnw-input" data-field="captcha" placeholder="验证码" maxlength="20" autocomplete="off" />` +
-    `<div class="rnw-captcha-img" data-cap title="换一张">加载中</div>` +
-    `</div>` +
-    descriptionField +
-    `</div>` +
-    `<div class="rnw-form-actions">` +
-    `<span class="rnw-msg" data-msg>同一站点只需申请一次</span>` +
-    `<button class="rnw-btn" type="submit" data-submit>提交申请</button>` +
-    `</div>` +
-    `</form>` +
+    `<div class="rnw-card">` +
+    `<h3 class="rnw-title">申请友链</h3>` +
+    `<p class="rnw-meta">先添加本站为友链 再在这里提交 审核通过后展示</p>` +
+    `<button class="rnw-btn" type="button" data-open-apply>填写申请</button>` +
     `<script>(function(){var root=document.currentScript.parentElement;` +
-    `var form=root.querySelector('[data-form]'),cap=root.querySelector('[data-cap]'),msg=root.querySelector('[data-msg]'),btn=root.querySelector('[data-submit]');` +
-    `function field(k){var el=root.querySelector('[data-field="'+k+'"]');return el?el.value.trim():''}` +
-    `function loadCap(){cap.textContent='加载中';fetch('/api/captcha?scene=link-apply',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(!d||d.enabled===false){cap.parentElement&&(cap.parentElement.style.display='none');return}if(d.type==='TURNSTILE'){cap.textContent='人机验证加载中';var s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';s.onload=function(){if(window.turnstile)window.turnstile.render(cap,{sitekey:d.siteKey,callback:function(t){root.setAttribute('data-turnstile',t)}})};document.head.appendChild(s);return}if(d.svg){cap.innerHTML='<img src="'+d.svg+'" alt="验证码" style="width:100%;height:100%;object-fit:cover" />'}else{cap.textContent='点击重试'}}).catch(function(){cap.textContent='点击重试'})}` +
-    `cap.addEventListener('click',loadCap);loadCap();` +
-    `var send=root.querySelector('[data-send]');` +
-    `if(send){var kind=send.getAttribute('data-send');send.addEventListener('click',function(){if(send.disabled)return;` +
-    `var isSms=kind==='sms',value=field(isSms?'phone':'email');` +
-    `if(!value){msg.className='rnw-msg err';msg.textContent=isSms?'请先填写手机号':'请先填写联系邮箱';return}` +
-    `send.disabled=true;msg.className='rnw-msg';msg.textContent='发送中…';` +
-    `fetch(isSms?'/api/links/applications/sms-code':'/api/links/applications/email-code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(isSms?{phone:value}:{email:value})})` +
-    `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})}).then(function(res){if(!res.ok)throw new Error(res.data&&res.data.error?res.data.error:'验证码发送失败');` +
-    `var code=root.querySelector('[data-field="'+(isSms?'smsCode':'emailCode')+'"]');if(code)code.style.display='block';` +
-    `msg.className='rnw-msg ok';msg.textContent=isSms?'验证码已发送 请查收短信':'验证码已发送 请查收邮箱';` +
-    `var left=60;send.textContent=left+'s';var timer=setInterval(function(){left--;if(left<=0){clearInterval(timer);send.disabled=false;send.textContent='获取验证码'}else{send.textContent=left+'s'}},1000)` +
-    `}).catch(function(err){msg.className='rnw-msg err';msg.textContent=err.message;send.disabled=false})})}` +
-    `form.addEventListener('submit',function(e){e.preventDefault();if(btn.disabled)return;` +
-    `var feed=field('feed');` +
-    `var body={name:field('name'),url:field('url'),logo:field('logo')||null,email:field('email')||null,phone:field('phone')||null,description:field('description')||null,feedUrls:feed?[feed]:undefined,captcha:field('captcha')||undefined,turnstileToken:root.getAttribute('data-turnstile')||undefined,emailCode:field('emailCode')||undefined,smsCode:field('smsCode')||undefined};` +
-    `btn.disabled=true;msg.className='rnw-msg';msg.textContent='提交中…';` +
-    `fetch('/api/links/applications',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})` +
-    `.then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d}})})` +
-    `.then(function(res){if(!res.ok)throw new Error(res.data&&res.data.error?res.data.error:'提交失败');` +
-    `root.innerHTML='<div class="rnw-msg ok">申请已提交 审核通过后会出现在友链里</div>'})` +
-    `.catch(function(err){msg.className='rnw-msg err';msg.textContent=err.message;btn.disabled=false;loadCap()})});` +
-    `})();<\/script>` +
+    `var btn=root.querySelector('[data-open-apply]');` +
+    `if(btn)btn.addEventListener('click',function(){window.parent.postMessage({type:'rn:form:open',form:'link-apply'},'*')})})();<\/script>` +
     `</div>`
   );
 }
@@ -486,6 +442,7 @@ registerPageWidget({
  * 仅渲染已注册的标签，未注册的标签原样保留
  */
 export async function renderPageWidgets(html: string): Promise<string> {
+  await ensurePageWidgetsReady();
   const tags = new Set(
     [...html.matchAll(/<rn-[a-z0-9-]+/gi)].map((m) => m[0].slice(1).toLowerCase())
   );

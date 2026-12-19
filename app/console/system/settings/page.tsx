@@ -18,6 +18,7 @@ import {
   Smartphone,
   Rss,
   ScanFace,
+  UserRound,
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
@@ -95,7 +96,11 @@ function SettingsContent() {
   // 通知页内部分页：邮件 / 短信
   const [notifyChannel, setNotifyChannel] = useState<'mail' | 'sms'>('mail');
   // 友链页内部分页：基本 / 申请 / 检测 / 订阅
-  const [linkTab, setLinkTab] = useState<'basic' | 'apply' | 'verify' | 'rss'>('basic');
+  const [linkTab, setLinkTab] = useState<'basic' | 'apply' | 'notify' | 'verify' | 'rss'>('basic');
+  // 评论分页：基本 / 编辑器 / 验证码 / 头像
+  const [commentTab, setCommentTab] = useState<'basic' | 'editor' | 'captcha' | 'avatar' | 'notify'>(
+    'basic'
+  );
   // 已登记人机验证场景（含插件登记的）
   const [captchaScenes, setCaptchaScenes] = useState<
     Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
@@ -658,6 +663,7 @@ function SettingsContent() {
                   [
                     { key: 'basic', label: '基本', icon: Globe },
                     { key: 'apply', label: '申请', icon: Send },
+                    { key: 'notify', label: '通知', icon: Mail },
                     { key: 'verify', label: '检测', icon: ShieldCheck },
                     { key: 'rss', label: '订阅', icon: Rss },
                   ] as const
@@ -724,11 +730,6 @@ function SettingsContent() {
                       {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
                       {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
 
-                      <p className="pt-2 text-sm font-medium">通知</p>
-                      {toggleRow('linkApplicationNotify', '申请时通知站长', '提交成功后向站长邮箱与手机发送提醒 需在通知里开启对应通道')}
-                      {toggleRow('linkNotifyApplicantOnApprove', '通过时通知申请人', '审核通过后给申请人的邮箱与手机发送通知')}
-                      {toggleRow('linkNotifyApplicantOnReject', '拒绝时通知申请人', '审核拒绝后给申请人发送通知 可附带拒绝理由')}
-
                       <p className="pt-2 text-sm font-medium">申请表单字段</p>
                       <p className="text-xs text-fg-muted">站点名称与地址固定必填 其余字段可单独控制是否显示与必填</p>
                       <div className="grid gap-4 sm:grid-cols-2">
@@ -751,6 +752,17 @@ function SettingsContent() {
                       </div>
                     </>
                   )}
+                </>
+              )}
+
+              {linkTab === 'notify' && (
+                <>
+                  {toggleRow('linkApplicationNotify', '申请时通知站长', '提交成功后向站长邮箱与手机发送提醒 需在通知里开启对应通道')}
+                  {toggleRow('linkNotifyApplicantOnApprove', '通过时通知申请人', '审核通过后给申请人的邮箱与手机发送通知')}
+                  {toggleRow('linkNotifyApplicantOnReject', '拒绝时通知申请人', '审核拒绝后给申请人发送通知 可附带拒绝理由')}
+                  <p className="rounded border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    这里只控制友链相关通知是否发送 邮件与短信通道在「通知」页配置 模板在「通知记录 → 邮件模板」里修改
+                  </p>
                 </>
               )}
 
@@ -786,6 +798,33 @@ function SettingsContent() {
 
           {activeTab === 'comment' && (
             <>
+              {/* 评论分页：基本 / 编辑器 / 验证码 / 头像 / 通知 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {(
+                  [
+                    { key: 'basic', label: '基本', icon: Globe },
+                    { key: 'editor', label: '编辑器', icon: MessageSquare },
+                    { key: 'captcha', label: '验证码', icon: ShieldCheck },
+                    { key: 'avatar', label: '头像', icon: UserRound },
+                    { key: 'notify', label: '通知', icon: Mail },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setCommentTab(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      commentTab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {commentTab === 'basic' && (
+                <div key="comment-basic" className="anim-fade-in space-y-4">
               <p className="text-sm font-medium">基础</p>
               {toggleRow('commentModeration', '评论先审后发', '新评论需审核通过后展示 超级管理员发言免审')}
               {commentToggle('allowAnonymous', '允许匿名评论', '未登录访客填写昵称与邮箱即可评论')}
@@ -798,11 +837,15 @@ function SettingsContent() {
               {commentToggle('showUa', '显示评论者设备信息')}
               {commentToggle('showIpLocation', '显示 IP 属地', '使用离线 ip2region 解析 仅展示 不删除已存数据')}
               {commentToggle('enableSse', '实时评论推送', '通过 SSE 实时同步新评论 关闭后需刷新页面才能看到更新')}
-              {commentToggle('allowNotificationToggle', '允许评论者关闭回复通知')}
               {commentToggle('enablePrivate', '支持私密评论和回复', '私密评论仅作者与管理员可见')}
               {commentToggle('showPrivateBadge', '显示私密状态标识')}
 
-              <p className="pt-2 text-sm font-medium">编辑器</p>
+                </div>
+              )}
+
+              {commentTab === 'editor' && (
+                <div key="comment-editor" className="anim-fade-in space-y-4">
+              <p className="text-sm font-medium">编辑器</p>
               {commentToggle('enableEmoji', '启用表情选择器')}
               {commentField('placeholder', '评论框占位符', '留空使用默认文案')}
               {commentToggle('enableUpload', '启用图片上传', '仅支持 JPEG / PNG / GIF / WebP / AVIF')}
@@ -813,7 +856,12 @@ function SettingsContent() {
                 </div>
               )}
 
-              <p className="pt-2 text-sm font-medium">验证码</p>
+                </div>
+              )}
+
+              {commentTab === 'captcha' && (
+                <div key="comment-captcha" className="anim-fade-in space-y-4">
+              <p className="text-sm font-medium">验证码</p>
               {toggleRow('commentCaptchaEnabled', '评论启用人机验证', '受「安全验证」总开关约束 关闭后评论提交不再校验')}
               {settings.captchaEnabled !== false && settings.commentCaptchaEnabled !== false && (
                 <>
@@ -857,7 +905,12 @@ function SettingsContent() {
                 验证码方式 长度 大小写与密钥统一在「安全验证」里配置 评论区只保留受众规则
               </p>
 
-              <p className="pt-2 text-sm font-medium">头像</p>
+                </div>
+              )}
+
+              {commentTab === 'avatar' && (
+                <div key="comment-avatar" className="anim-fade-in space-y-4">
+              <p className="text-sm font-medium">头像</p>
               <label className="flex cursor-pointer items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 hover:border-primary/40">
                 <span>
                   <span className="block text-sm">启用第三方头像</span>
@@ -957,6 +1010,35 @@ function SettingsContent() {
                   )}
                 </>
               )}
+                </div>
+              )}
+
+              {commentTab === 'notify' && (
+                <div key="comment-notify" className="anim-fade-in space-y-4">
+                  <p className="text-sm font-medium">通知</p>
+                  {commentToggle('notifyEnabled', '发送评论通知', '总开关 关闭后下面的细分通知一律不再发送')}
+                  {Boolean(commentConfig.notifyEnabled) && (
+                    <>
+                      {commentToggle('notifyAdminNew', '新评论提醒站长', '有新评论时向站长邮箱与手机发送提醒')}
+                      {commentToggle(
+                        'notifyPostAuthor',
+                        '新评论通知作者',
+                        '文章或页面的作者收到新评论提醒 与站长或评论者本人重复时自动跳过'
+                      )}
+                      {commentToggle('notifyReply', '回复通知被回复者', '收到回复时通知对方 对方关闭回复通知时跳过')}
+                      {commentToggle('notifyApproved', '审核通过通知作者', '评论审核通过后通知评论作者')}
+                      {commentToggle(
+                        'allowNotificationToggle',
+                        '允许评论者关闭回复通知',
+                        '关闭后评论表单不再显示通知选项 所有回复都会通知'
+                      )}
+                    </>
+                  )}
+                  <p className="rounded border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    这里只控制是否发送 邮件与短信通道本身在「通知」页配置 模板在「通知记录 → 邮件模板」里修改
+                  </p>
+                </div>
+              )}
             </>
           )}
 
@@ -1003,6 +1085,7 @@ function SettingsContent() {
                   <p className="pt-2 text-sm font-medium">发件箱</p>
                   <div className="grid gap-4 sm:grid-cols-2">
                     {selectField('mailProvider', '发件箱类型', 'SMTP 服务器或云厂商发信接口 决定系统邮件走哪条通道', MAIL_PROVIDERS, 'smtp')}
+                    {text('mailFromName', '发件人名称', '收件箱里显示的名称 如 雨天小站 留空只显示邮箱地址')}
                   </div>
 
               {mailChannel === 'smtp' && (
@@ -1137,7 +1220,7 @@ function SettingsContent() {
                       SMS_PROVIDERS,
                       'aliyun'
                     )}
-                    {text('adminPhone', '站长手机号', '接收通知短信 如 13800138000')}
+                    {text('adminPhone', '备用站长手机号', '未设置站长账号时接收通知短信 如 13800138000')}
                   </div>
                   {settings.smsProvider === 'aliyun' && (
                     <>
@@ -1176,7 +1259,7 @@ function SettingsContent() {
                   )}
 
                   <div className="space-y-4">
-                    {toggleRow('smsNotifyEnabled', '站长通知发短信', '新友链申请等站长通知同时发短信到站长手机号')}
+                    {toggleRow('smsNotifyEnabled', '站长通知发短信', '新友链申请等站长通知同时发短信到站长账号的手机号')}
                     {toggleRow('smsUserNotifyEnabled', '用户通知发短信', '评论审核通过 收到回复时给已绑定手机号的用户发短信')}
                     {toggleRow('registerRequirePhone', '注册需手机验证', '注册时必须填写手机号并完成短信验证码校验')}
                   </div>

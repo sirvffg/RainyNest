@@ -7,6 +7,7 @@ import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { notifyUser } from '@/lib/notify';
+import { getCommentConfig } from '@/lib/comment/config';
 import { publishCommentEvent } from '@/lib/comment/events';
 import { commentTargetLabel } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
@@ -95,6 +96,9 @@ export async function POST(req: NextRequest) {
   if (action === 'approve') {
     const fresh = comments.filter((c) => c.status !== 'APPROVED').slice(0, 50);
     void (async () => {
+      // 评论通知总开关或审核通过通知关闭时跳过补发
+      const { notifyEnabled, notifyApproved } = await getCommentConfig();
+      if (!notifyEnabled || !notifyApproved) return;
       for (const c of fresh) {
         try {
           const email = c.user?.email || c.guestEmail || '';

@@ -6,6 +6,7 @@
 import 'server-only';
 import type { SiteSetting } from '@prisma/client';
 import { getSiteSetting } from '../site';
+import { db } from '../prisma';
 import { sendMail } from '../mailer';
 import { normalizePhone, sendSms } from '../sms';
 import { getMailTemplateDef, getMailTemplateOverride, fillTemplate, wrapMailHtml } from './templates';
@@ -206,11 +207,22 @@ export async function notifyContact(
   return dispatch(message, targets);
 }
 
-/** 给站长发通知：站点邮箱 + 站长手机号（短信需开启「站长通知发短信」） */export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult> {
+/** 站长联系方式：优先取带「站长」标识的用户，未设置时回退到站点设置里的联系邮箱与站长手机号 */
+export async function getSiteOwnerContact(): Promise<NotifyTargets> {
+  const owner = await db.user.findFirst({
+    where: { siteOwner: true },
+    select: { email: true, phone: true },
+  });
+  return { email: owner?.email ?? null, phone: owner?.phone ?? null };
+}
+
+/** 给站长发通知：站长用户的邮箱 + 手机号（短信需开启「站长通知发短信」），未设置站长时回退站点设置 */
+export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult> {
   const site = await getSiteSetting();
+  const owner = await getSiteOwnerContact();
   return dispatch(message, {
-    email: site.email,
-    phone: site.smsNotifyEnabled ? site.adminPhone : null,
+    email: owner.email || site.email,
+    phone: site.smsNotifyEnabled ? owner.phone || site.adminPhone : null,
   });
 }
 

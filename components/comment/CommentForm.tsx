@@ -1,7 +1,7 @@
 // components/comment/CommentForm.tsx — 评论表单：登录/匿名、富文本编辑、验证码、草稿
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -9,14 +9,13 @@ import {
   Loader2,
   Lock,
   LogIn,
-  RefreshCw,
   Send,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import type { CommentFieldDef } from '@/lib/plugin/types';
 import type { PublicCommentConfig } from '@/lib/comment/types';
 import { escapeHtml } from '@/lib/comment/text';
+import CaptchaField, { type CaptchaPayload } from '@/components/shared/CaptchaField';
 import CommentEditor from './CommentEditor';
 
 const FIELD_CLS =
@@ -39,44 +38,6 @@ function readGuest(): { name: string; email: string; website: string } {
   } catch {
     return { name: '', email: '', website: '' };
   }
-}
-
-type TurnstileApi = {
-  render: (el: HTMLElement, opts: Record<string, unknown>) => string;
-  remove: (id: string) => void;
-  reset: (id: string) => void;
-};
-
-function getTurnstile(): TurnstileApi | undefined {
-  return (window as unknown as { turnstile?: TurnstileApi }).turnstile;
-}
-
-async function loadTurnstileScript(): Promise<TurnstileApi | undefined> {
-  if (getTurnstile()) return getTurnstile();
-  await new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[data-rn-turnstile]');
-    if (existing) {
-      const timer = window.setInterval(() => {
-        if (getTurnstile()) {
-          window.clearInterval(timer);
-          resolve();
-        }
-      }, 200);
-      window.setTimeout(() => {
-        window.clearInterval(timer);
-        resolve();
-      }, 8000);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    script.async = true;
-    script.dataset.rnTurnstile = '1';
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('turnstile load failed'));
-    document.head.appendChild(script);
-  });
-  return getTurnstile();
 }
 
 export default function CommentForm({
@@ -122,10 +83,9 @@ export default function CommentForm({
   const [success, setSuccess] = useState('');
   const [successLeaving, setSuccessLeaving] = useState(false);
 
-  const [captchaSvg, setCaptchaSvg] = useState('');
-  const [captchaCode, setCaptchaCode] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [captchaError, setCaptchaError] = useState('');
+  // 人机验证统一走共享组件：payload 里带图形验证码或 Turnstile token
+  const [captchaPayload, setCaptchaPayload] = useState<CaptchaPayload>({});
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   // 成功提示 4 秒后淡出，避免一直停留在页面上
   useEffect(() => {
@@ -141,9 +101,6 @@ export default function CommentForm({
       clearTimeout(clear);
     };
   }, [success]);
-
-  const turnstileRef = useRef<HTMLDivElement>(null);
-  const turnstileIdRef = useRef<string>('');
 
   const captcha = config.captcha;
   const hasContent = Boolean(contentText.trim()) || /<img\b/i.test(content);
@@ -191,59 +148,7 @@ export default function CommentForm({
     return () => window.removeEventListener('beforeunload', handler);
   }, [hasContent]);
 
-  const loadCaptcha = useCallback(async () => {
-    if (!captcha.required || captcha.type === 'TURNSTILE') return;
-    try {
-      const res = await fetch('/api/comments/captcha', { cache: 'no-store' });
-      const data = await res.json();
-      if (data?.svg) {
-        setCaptchaSvg(data.svg);
-        setCaptchaCode('');
-        setCaptchaError('');
-      } else if (data?.required === false) {
-        setCaptchaSvg('');
-      }
-    } catch {
-      setCaptchaError('验证码加载失败 请点击重试');
-    }
-  }, [captcha.required, captcha.type]);
-
-  useEffect(() => {
-    void loadCaptcha();
-  }, [loadCaptcha]);
-
-  // Cloudflare Turnstile 显式渲染
-  useEffect(() => {
-    if (!captcha.required || captcha.type !== 'TURNSTILE' || !captcha.turnstileSiteKey) return;
-    let disposed = false;
-    void (async () => {
-      try {
-        const api = await loadTurnstileScript();
-        if (!api || disposed || !turnstileRef.current) return;
-        if (turnstileIdRef.current) {
-          try { api.remove(turnstileIdRef.current); } catch { /* 已移除 */ }
-        }
-        turnstileIdRef.current = api.render(turnstileRef.current, {
-          sitekey: captcha.turnstileSiteKey,
-          theme: 'light',
-          callback: (token: string) => setTurnstileToken(token),
-          'expired-callback': () => setTurnstileToken(''),
-          'error-callback': () => setTurnstileToken(''),
-        });
-      } catch {
-        setCaptchaError('人机验证加载失败 请刷新页面重试');
-      }
-    })();
-    return () => {
-      disposed = true;
-      const api = getTurnstile();
-      if (api && turnstileIdRef.current) {
-        try { api.remove(turnstileIdRef.current); } catch { /* 已移除 */ }
-        turnstileIdRef.current = '';
-      }
-    };
-  }, [captcha.required, captcha.type, captcha.turnstileSiteKey]);
-
+  // 人机验证由共享组件 CaptchaField 负责签发 / 刷新 / Turnstile 渲染
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
@@ -270,10 +175,8 @@ export default function CommentForm({
       }
     }
     if (captcha.required) {
-      if (captcha.type === 'TURNSTILE') {
-        if (!turnstileToken) return setError('请完成人机验证');
-      } else if (!captchaCode.trim()) {
-        return setError('请填写验证码');
+      if (!captchaPayload.code?.trim() && !captchaPayload.turnstileToken) {
+        return setError('请完成人机验证');
       }
     }
 
@@ -298,8 +201,8 @@ export default function CommentForm({
         payload.guestWebsite = guest.website.trim();
       }
       if (captcha.required) {
-        if (captcha.type === 'TURNSTILE') payload.captchaToken = turnstileToken;
-        else payload.captchaCode = captchaCode;
+        if (captcha.type === 'TURNSTILE') payload.captchaToken = captchaPayload.turnstileToken;
+        else payload.captchaCode = captchaPayload.code;
       }
 
       const res = await fetch('/api/comments', {
@@ -313,8 +216,8 @@ export default function CommentForm({
         setContentText('');
         setExtra(initExtra(fields));
         setHidden(false);
-        setCaptchaCode('');
-        setTurnstileToken('');
+        setCaptchaPayload({});
+        setCaptchaResetKey((k) => k + 1);
         try {
           localStorage.removeItem(draftKey);
           if (!viewer.loggedIn) {
@@ -325,18 +228,17 @@ export default function CommentForm({
           }
         } catch { /* 忽略存储不可用 */ }
         setSuccess(data?.pending ? '评论已提交 审核通过后展示' : '评论发表成功');
-        if (captcha.type === 'TURNSTILE') {
-          const api = getTurnstile();
-          if (api && turnstileIdRef.current) api.reset(turnstileIdRef.current);
-        } else {
-          void loadCaptcha();
-        }
         onSubmitted?.(Boolean(data?.pending));
       } else if (res.status === 401) {
         setError('登录状态已失效 请重新登录');
       } else {
         setError(data?.error || '提交失败 请稍后再试');
-        if (captcha.required && captcha.type !== 'TURNSTILE') void loadCaptcha();
+        // 验证码类失败或 Turnstile token 已被消费时刷新，其它错误保留服务端未消费的验证码
+        const captchaFailed = /验证码|人机验证/.test(data?.error || '');
+        if (captcha.required && (captchaFailed || captcha.type === 'TURNSTILE')) {
+          setCaptchaPayload({});
+          setCaptchaResetKey((k) => k + 1);
+        }
       }
     } catch {
       setError('网络异常 请稍后再试');
@@ -475,50 +377,15 @@ export default function CommentForm({
         </div>
       )}
 
-      {/* 验证码 */}
-      {captcha.required && (
-        <div className="mt-3">
-          {captcha.type === 'TURNSTILE' ? (
-            <div>
-              <div ref={turnstileRef} />
-              {!captcha.turnstileSiteKey && (
-                <p className="text-xs text-amber-600">站点未配置 Turnstile Site Key</p>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void loadCaptcha()}
-                className="group relative h-11 shrink-0 overflow-hidden rounded border border-line transition-transform active:scale-95"
-                title="点击刷新验证码"
-              >
-                {captchaSvg ? (
-                  <img src={captchaSvg} alt="验证码" className="h-full w-[140px] object-cover" />
-                ) : (
-                  <span className="flex h-full w-[140px] items-center justify-center text-xs text-fg-muted">
-                    加载中
-                  </span>
-                )}
-                <span className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
-                  <RefreshCw className="h-4 w-4 text-white" />
-                </span>
-              </button>
-              <div className="relative flex-1 sm:max-w-[220px]">
-                <ShieldCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-                <input
-                  value={captchaCode}
-                  onChange={(e) => setCaptchaCode(e.target.value)}
-                  placeholder="输入验证码"
-                  maxLength={20}
-                  className={`${FIELD_CLS} pl-9`}
-                />
-              </div>
-            </div>
-          )}
-          {captchaError && <p className="mt-1 text-xs text-red-500">{captchaError}</p>}
-        </div>
-      )}
+      {/* 验证码：评论按角色决定是否必填，由接口返回 required，组件自身在不需要时隐藏 */}
+      <div className="mt-3">
+        <CaptchaField
+          endpoint="/api/comments/captcha"
+          scene="comment"
+          resetKey={captchaResetKey}
+          onChange={setCaptchaPayload}
+        />
+      </div>
 
       {/* 选项与提交 */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">

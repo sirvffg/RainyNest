@@ -4,7 +4,7 @@
 // 读取后台「设置 → 安全验证」的配置，自动渲染图形字符 / 算术 / Cloudflare Turnstile
 // 父组件通过 onChange 拿到验证码或 Turnstile token，提交时一并传给服务端校验
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 
 export interface CaptchaPayload {
   /** 当前站点是否启用人机验证 */
@@ -16,7 +16,9 @@ export interface CaptchaPayload {
 interface Props {
   onChange: (payload: CaptchaPayload) => void;
   /** 业务场景：不同场景在后台有独立开关 */
-  scene?: 'link-apply';
+  scene?: 'link-apply' | 'comment';
+  /** 签发接口：评论使用 /api/comments/captcha（按用户角色决定是否必填），其余共用 /api/captcha */
+  endpoint?: string;
   /** 提交失败后递增该值可刷新验证码 */
   resetKey?: number;
   className?: string;
@@ -48,6 +50,8 @@ async function loadTurnstileScript(): Promise<TurnstileApi | undefined> {
       }, 200);
       window.setTimeout(() => {
         window.clearInterval(timer);
+        // 脚本存在但始终没初始化成功：移除它，让重试能重新加载
+        if (!getTurnstile()) existing.remove();
         resolve();
       }, 8000);
       return;
@@ -63,58 +67,90 @@ async function loadTurnstileScript(): Promise<TurnstileApi | undefined> {
   return getTurnstile();
 }
 
-export default function CaptchaField({ onChange, scene = 'link-apply', resetKey = 0, className }: Props) {
+export default function CaptchaField({
+  onChange,
+  scene = 'link-apply',
+  endpoint = '/api/captcha',
+  resetKey = 0,
+  className,
+}: Props) {
   const [type, setType] = useState<'ALPHANUMERIC' | 'ARITHMETIC' | 'TURNSTILE' | 'OFF' | null>(null);
   const [svg, setSvg] = useState('');
   const [siteKey, setSiteKey] = useState('');
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 组件内部重试计数：重新签发验证码 / 重建 Turnstile
+  const [reloadKey, setReloadKey] = useState(0);
   const turnstileRef = useRef<HTMLDivElement>(null);
   const turnstileIdRef = useRef('');
+
+  // 父组件的 onChange 通常是内联函数，每次渲染都是新引用
+  // 用 ref 保存最新回调，避免它进入依赖数组导致 Turnstile 被反复销毁重建
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
+  const emit = useCallback((payload: CaptchaPayload) => {
+    onChangeRef.current(payload);
+  }, []);
 
   // 刷新图形验证码：重新签发 token（Cookie 由接口写入）
   const refreshImage = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/captcha?scene=${encodeURIComponent(scene)}`, { cache: 'no-store' });
+      const sep = endpoint.includes('?') ? '&' : '?';
+      const res = await fetch(`${endpoint}${sep}scene=${encodeURIComponent(scene)}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '验证码加载失败');
-      if (!data.enabled) {
+      // 两个接口的字段命名不同：/api/captcha 返回 enabled，评论接口返回 required
+      const enabled = data.enabled ?? data.required;
+      if (!enabled) {
         setType('OFF');
-        onChange({ enabled: false });
+        emit({ enabled: false });
         return;
       }
       if (data.type === 'TURNSTILE') {
         setType('TURNSTILE');
         setSiteKey(data.siteKey || '');
+        if (!data.siteKey) setError('站点未配置 Turnstile Site Key');
         return;
       }
       setType(data.type);
       setSvg(data.svg);
       setCode('');
-      onChange({ enabled: true });
+      emit({ enabled: true });
     } catch (err) {
       setError((err as Error).message || '验证码加载失败');
     }
     setLoading(false);
-  }, [onChange, scene]);
+  }, [emit, endpoint, scene]);
 
   useEffect(() => {
     void refreshImage();
-    // onChange 由父组件每次渲染重建时不应触发重复签发，这里只依赖 resetKey
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetKey]);
+  }, [refreshImage, resetKey, reloadKey]);
 
-  // Turnstile 渲染
+  // 加载失败后手动重试
+  const retry = useCallback(() => {
+    setError('');
+    setReloadKey((k) => k + 1);
+  }, []);
+
+  // Turnstile 渲染：type / Site Key / resetKey 变化时重建，保证提交成功后拿到新 token
   useEffect(() => {
     if (type !== 'TURNSTILE' || !siteKey) return;
     let disposed = false;
+    // 重建前先清掉旧 token，避免父组件继续使用已被消费的凭证
+    emit({ enabled: true });
     void (async () => {
       try {
         const api = await loadTurnstileScript();
-        if (!api || disposed || !turnstileRef.current) return;
+        if (disposed) return;
+        if (!api || !turnstileRef.current) {
+          setError('人机验证加载失败 请检查网络后重试');
+          return;
+        }
         if (turnstileIdRef.current) {
           try {
             api.remove(turnstileIdRef.current);
@@ -127,9 +163,9 @@ export default function CaptchaField({ onChange, scene = 'link-apply', resetKey 
           theme: 'auto',
           callback: (token: string) => {
             setError('');
-            onChange({ enabled: true, turnstileToken: token });
+            emit({ enabled: true, turnstileToken: token });
           },
-          'expired-callback': () => onChange({ enabled: true }),
+          'expired-callback': () => emit({ enabled: true }),
           'error-callback': () => setError('人机验证加载失败 请重试'),
         });
       } catch {
@@ -139,15 +175,34 @@ export default function CaptchaField({ onChange, scene = 'link-apply', resetKey 
     return () => {
       disposed = true;
     };
-  }, [type, siteKey, onChange]);
+  }, [type, siteKey, emit, resetKey, reloadKey]);
 
-  if (type === 'OFF' || type === null) return null;
+  // 加载失败提示 + 重试按钮，三种形态共用
+  const errorNode = error ? (
+    <p className="flex flex-wrap items-center gap-2 text-xs text-red-500">
+      <span>{error}</span>
+      <button
+        type="button"
+        onClick={retry}
+        className="inline-flex items-center gap-1 rounded border border-line bg-bg px-2 py-0.5 text-fg-muted transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+      >
+        <RefreshCw className="h-3 w-3" />
+        重试
+      </button>
+    </p>
+  ) : null;
+
+  if (type === 'OFF') return null;
+  // 首次签发就失败时 type 仍为空，这里也要把错误和重试显示出来
+  if (type === null) {
+    return errorNode ? <div className={`${className ?? ''}`}>{errorNode}</div> : null;
+  }
 
   if (type === 'TURNSTILE') {
     return (
       <div className={`${className ?? ''} space-y-1`}>
         <div ref={turnstileRef} className="anim-fade-in min-h-[65px]" />
-        {error && <p className="text-xs text-red-500">{error}</p>}
+        {errorNode}
       </div>
     );
   }
@@ -160,7 +215,7 @@ export default function CaptchaField({ onChange, scene = 'link-apply', resetKey 
           value={code}
           onChange={(e) => {
             setCode(e.target.value);
-            onChange({ enabled: true, code: e.target.value });
+            emit({ enabled: true, code: e.target.value });
           }}
           placeholder={type === 'ARITHMETIC' ? '计算结果 *' : '验证码 *'}
           className={inputClass}
@@ -181,7 +236,7 @@ export default function CaptchaField({ onChange, scene = 'link-apply', resetKey 
           )}
         </button>
       </div>
-      {error && <p className="text-xs text-red-500">{error}</p>}
+      {errorNode}
     </div>
   );
 }

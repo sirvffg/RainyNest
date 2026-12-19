@@ -56,6 +56,8 @@ export interface AliyunMailConfig {
   accessKeySecret: string;
   /** DirectMail 控制台里的发信地址 */
   accountName: string;
+  /** 发件人显示名称：对应 SingleSendMail 的 FromAlias */
+  fromName?: string | null;
 }
 
 /** 阿里云邮件推送：单发邮件 */
@@ -64,6 +66,8 @@ export async function sendAliyunMail(
   to: string,
   opts: { subject: string; html?: string; text?: string }
 ): Promise<void> {
+  // 发件人昵称会剔除破坏请求参数的字符，留空时不传 FromAlias
+  const fromAlias = (config.fromName || '').replace(/[\r\n]/g, '').trim();
   await aliyunRpc(
     'dm.aliyuncs.com',
     {
@@ -77,6 +81,7 @@ export async function sendAliyunMail(
       Subject: opts.subject,
       HtmlBody: opts.html ?? '',
       TextBody: opts.text ?? opts.subject,
+      ...(fromAlias ? { FromAlias: fromAlias } : {}),
     },
     config.accessKeyId,
     config.accessKeySecret

@@ -8,7 +8,7 @@ import { hasPermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
-import { notifyAdmins, notifyUser } from '@/lib/notify';
+import { notifyAdmins, notifyUser, getSiteOwnerContact } from '@/lib/notify';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { recognizeLinkApplicationFromComment } from '@/lib/link/comment-apply';
 import {
@@ -385,7 +385,8 @@ export async function POST(req: NextRequest) {
       extra: extra ? JSON.stringify(extra) : null,
     },
     include: {
-      post: { select: { id: true, title: true, slug: true } },
+      post: { select: { id: true, title: true, slug: true, authorId: true } },
+      page: { select: { id: true, title: true, slug: true, authorId: true } },
       user: { select: { id: true, username: true, displayName: true, email: true } },
     },
   });
@@ -411,17 +412,61 @@ export async function POST(req: NextRequest) {
 
   // 通知站长（邮件 + 站长手机短信，走统一通知层，失败不影响评论创建）
   const postUrl = comment.post?.slug ? `${site.url}/post/${comment.post.slug}` : site.url;
-  void notifyAdmins({
-    scene: 'new-comment',
-    title: targetTitle,
-    author: commenterName,
-    content: escapeHtml(plainContent),
-    pending: status === 'PENDING',
-    url: postUrl,
-  }).catch(() => {});
+  if (config.notifyEnabled && config.notifyAdminNew) {
+    void notifyAdmins({
+      scene: 'new-comment',
+      title: targetTitle,
+      author: commenterName,
+      content: escapeHtml(plainContent),
+      pending: status === 'PENDING',
+      url: postUrl,
+    }).catch(() => {});
+  }
+
+  // 新评论通知文章 / 页面作者（与站长、评论者本人重复时跳过，失败不影响评论创建）
+  if (config.notifyEnabled && config.notifyPostAuthor) {
+    void (async () => {
+      try {
+        const authorId = comment.post?.authorId || comment.page?.authorId;
+        if (!authorId) return;
+        // 作者自己发的评论不再通知自己
+        if (comment.userId && comment.userId === authorId) return;
+        const author = await db.user.findUnique({
+          where: { id: authorId },
+          select: { email: true, phone: true },
+        });
+        if (!author) return;
+        const authorEmail = (author.email || '').trim();
+        // 作者就是站长时站长通知已覆盖 避免重复发两封（站长优先取带标识的用户 未设置时回退站点邮箱）
+        const owner = await getSiteOwnerContact();
+        const adminEmail = (owner.email || site.email || '').trim();
+        if (authorEmail && adminEmail && authorEmail === adminEmail) return;
+        if (!authorEmail && !author.phone) return;
+        await notifyUser(
+          {
+            scene: 'new-comment',
+            title: targetTitle,
+            author: commenterName,
+            content: escapeHtml(plainContent),
+            pending: status === 'PENDING',
+            url: postUrl,
+          },
+          { email: authorEmail, phone: author.phone }
+        );
+      } catch {
+        /* 通知失败不影响评论创建 */
+      }
+    })();
+  }
 
   // 回复通知：通知被回复者（可在表单关闭）
-  if (parent && parent.allowNotification && status === 'APPROVED') {
+  if (
+    config.notifyEnabled &&
+    config.notifyReply &&
+    parent &&
+    parent.allowNotification &&
+    status === 'APPROVED'
+  ) {
     const parentUserId = parent.userId;
     const samePerson = parentUserId && parentUserId === session?.user?.id;
     if (!samePerson) {

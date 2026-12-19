@@ -4,6 +4,8 @@ import Header from '@/components/layout/Header';
 import MomarkEnhancer from '@/components/markdown/MomarkEnhancer';
 import Footer from '@/components/layout/Footer';
 import Sidebar from '@/components/layout/Sidebar';
+import LinkApplyLauncher from '@/components/link/LinkApplyLauncher';
+import CaptchaBridge from '@/components/shared/CaptchaBridge';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { collectInjectFooter, collectHeaderActions } from '@/lib/plugin/ui';
@@ -91,6 +93,8 @@ export default async function WebLayout({ children }: { children: React.ReactNod
         >
           {children}
         </Template>
+        <LinkApplyLauncher />
+        <CaptchaBridge />
         <MomarkEnhancer />
       </>
     );
@@ -107,6 +111,8 @@ export default async function WebLayout({ children }: { children: React.ReactNod
       </div>
       {footer}
       {footerContent}
+      <LinkApplyLauncher />
+      <CaptchaBridge />
       <MomarkEnhancer />
     </div>
   );

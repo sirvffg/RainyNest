@@ -28,6 +28,8 @@ model User {
   description    String?
 
   status         String     @default("ENABLED") // ENABLED | DISABLED | LOCKED
+  // 站长标识：全站仅一个用户可为 true，站长通知（友链申请、评论提醒等）统一发给该用户
+  siteOwner      Boolean    @default(false)
   loginFailCount Int        @default(0)
   lockedUntil    DateTime?
 
@@ -632,6 +634,8 @@ model SiteSetting {
   mailApiUrl   String?
   mailApiKey   String?
   mailApiFrom  String?
+  // 发件人显示名称：各发件通道通用 留空只用邮箱地址
+  mailFromName String?
 
   // 阿里云：邮件推送与短信共用 AccessKey
   aliyunAccessKeyId       String?
@@ -732,6 +736,7 @@ model NotifyLog {
   scene     String?
   target    String // 收件邮箱或手机号
   subject   String? // 邮件主题；短信为模板类型标签
+  body      String? // 邮件正文 HTML；短信为 vars JSON
   provider  String?
   status    String // SENT | FAILED
   error     String?

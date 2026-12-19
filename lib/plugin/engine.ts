@@ -10,6 +10,7 @@ import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
 import { createPluginEmojiApi } from './emoji-api';
 import { createPluginIpApi } from './ip-api';
+import { registerPluginPageWidget, unregisterPluginPageWidgets } from '../widgets/page-widgets';
 import {
   registerPluginCaptchaScene,
   clearPluginCaptchaScenes,
@@ -41,6 +42,7 @@ const nodeRequire = process.getBuiltinModule('node:module').createRequire(
 const g = globalThis as unknown as {
   __rnPlugins?: LoadedPlugin[] | null;
   __rnPluginBooting?: Promise<void> | null;
+  __rnPluginSlugs?: string[] | null;
 };
 
 function createPluginLogger(slug: string): PluginLogger {
@@ -215,6 +217,11 @@ export async function bootPlugins(): Promise<void> {
               issue: (scene: string) => issueCaptcha(scene),
               verify: (options: Parameters<typeof verifyCaptcha>[0]) => verifyCaptcha(options),
             },
+            // 页面小组件：注册 <rn-*> 标签，可在自定义 HTML 页面与主题模板里使用
+            pageWidgets: {
+              register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
+                registerPluginPageWidget(dir, def),
+            },
             // 通知：登记自定义邮件模板（后台通知记录里可编辑）+ 走统一接口发送
             notify: {
               registerTemplate: (meta: {
@@ -244,6 +251,7 @@ export async function bootPlugins(): Promise<void> {
     }
 
     g.__rnPlugins = plugins;
+    g.__rnPluginSlugs = plugins.map((p) => p.slug);
 
     // 导入插件声明的权限点与角色模板（失败只记日志，不影响插件加载）
     try {
@@ -282,6 +290,10 @@ export async function bootPlugins(): Promise<void> {
                 registerPluginCaptchaScene({ ...meta, pluginSlug: p.slug }),
               issue: (scene: string) => issueCaptcha(scene),
               verify: (options: Parameters<typeof verifyCaptcha>[0]) => verifyCaptcha(options),
+            },
+            pageWidgets: {
+              register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
+                registerPluginPageWidget(p.slug, def),
             },
             notify: {
               registerTemplate: (meta: {
@@ -323,6 +335,8 @@ export function resetPluginCache() {
   g.__rnPlugins = null;
   clearAllPluginCaptchaScenes();
   clearAllPluginMailTemplates();
+  for (const slug of [...g.__rnPluginSlugs ?? []]) unregisterPluginPageWidgets(slug);
+  g.__rnPluginSlugs = null;
 }
 
 // 单插件热重载：清除该插件 require 缓存 + 清理其事件监听 + 重置注册表
@@ -336,6 +350,7 @@ export function reloadPlugin(slug: string) {
   unregisterTasksBySource(`plugin:${slug}`);
   clearPluginCaptchaScenes(slug);
   clearPluginMailTemplates(slug);
+  unregisterPluginPageWidgets(slug);
   resetPluginCache();
 }
 

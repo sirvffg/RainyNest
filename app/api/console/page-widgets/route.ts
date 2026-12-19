@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
-import { listPageWidgetDocs } from '@/lib/widgets/page-widgets';
+import { ensurePageWidgetsReady, listPageWidgetDocs } from '@/lib/widgets/page-widgets';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -74,6 +74,9 @@ function describeRoute(file: string): ApiRouteInfo | null {
 export async function GET() {
   const check = await requirePermission('console:access');
   if (check) return check;
+
+  // 插件小组件在 boot 时注册，这里先确保已加载
+  await ensurePageWidgetsReady();
 
   const apis = collectRouteFiles(path.join(process.cwd(), 'app', 'api'))
     .map(describeRoute)

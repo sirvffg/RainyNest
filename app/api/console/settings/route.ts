@@ -119,6 +119,7 @@ const settingSchema = z
     mailApiUrl: z.string().max(500).optional().nullable(),
     mailApiKey: z.string().max(500).optional().nullable(),
     mailApiFrom: z.string().max(200).optional().nullable(),
+    mailFromName: z.string().max(100).optional().nullable(),
     aliyunAccessKeyId: z.string().max(200).optional().nullable(),
     aliyunAccessKeySecret: z.string().max(300).optional().nullable(),
     aliyunMailAccount: z.string().max(200).optional().nullable(),

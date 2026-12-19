@@ -217,6 +217,7 @@ export default function ConsoleShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [navItems, setNavItems] = useState<PluginNavItem[]>(pluginNav);
+
   const [filter, setFilter] = useState('');
   // 分组折叠状态（展开/收起动画为纯 CSS max-height 过渡）
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -257,6 +258,17 @@ export default function ConsoleShell({
     if (!activeLink || !groupContent || groupContent.getBoundingClientRect().height < 1) {
       setIndicatorTop(null);
       return;
+    }
+
+    // 激活项被收起的容器（分组 / 嵌套子菜单）裁剪时隐藏指示层：
+    // 被裁剪的项布局位置仍在，直接定位会落在上方其他按钮上
+    let ancestor: HTMLElement | null = activeLink.parentElement;
+    while (ancestor && ancestor !== nav) {
+      if (ancestor.clientHeight < activeLink.offsetHeight) {
+        setIndicatorTop(null);
+        return;
+      }
+      ancestor = ancestor.parentElement;
     }
 
     // 用布局位置（offset 叠加）而非 rect：避免入场动画的 transform 干扰定位

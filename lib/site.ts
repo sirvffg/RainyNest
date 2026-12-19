@@ -73,6 +73,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   mailApiUrl: null,
   mailApiKey: null,
   mailApiFrom: null,
+  mailFromName: null,
   aliyunAccessKeyId: null,
   aliyunAccessKeySecret: null,
   aliyunMailAccount: null,

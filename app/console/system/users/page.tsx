@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Info, Loader2, Lock, Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Crown, Info, Loader2, Lock, Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
@@ -22,6 +22,8 @@ interface UserItem {
   phone?: string | null;
   phoneVerified?: string | null;
   status: string;
+  /** 站长标识：全站唯一，接收友链申请、评论提醒等站长通知 */
+  siteOwner?: boolean;
   // API 返回的是关联表行 { userId, roleId, role }（Prisma 隐式连接表无独立 id）
   roles: { userId: string; roleId: string; role: RoleInfo }[];
   createdAt?: string;
@@ -43,6 +45,16 @@ function statusBadge(status: string) {
   return { text: '已禁用', cls: 'bg-bg-secondary text-fg-muted' };
 }
 
+/** 站长标签：全站仅一位，用于区分站长通知的接收人 */
+function OwnerBadge() {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
+      <Crown className="h-3 w-3" />
+      站长
+    </span>
+  );
+}
+
 export default function UsersPage() {
   return (
     <ToastProvider>
@@ -55,6 +67,8 @@ function UsersContent() {
   const toast = useToast();
   const [list, setList] = useState<UserItem[]>([]);
   const [allRoles, setAllRoles] = useState<RoleInfo[]>([]);
+  // 只有超级管理员能看到站长开关
+  const [canAssignOwner, setCanAssignOwner] = useState(false);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserItem | null>(null);
@@ -65,6 +79,8 @@ function UsersContent() {
   }, []);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserItem | null>(null);
+  // 站长不可删除：单独弹出提示，引导先转移站长身份
+  const [ownerLockTarget, setOwnerLockTarget] = useState<UserItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
@@ -85,6 +101,7 @@ function UsersContent() {
     password: '',
     enabled: true,
     roleIds: [] as string[],
+    siteOwner: false,
   });
 
   const load = useCallback(async () => {
@@ -95,6 +112,7 @@ function UsersContent() {
       setList(data.list ?? []);
       // 全部角色（含尚未分配给任何用户的内置角色）
       if (Array.isArray(data.roles)) setAllRoles(data.roles);
+      setCanAssignOwner(Boolean(data.canAssignOwner));
       setDetailTabs(Array.isArray(data.tabs) ? data.tabs : []);
     } catch {
       toast('加载用户列表失败', 'error');
@@ -114,9 +132,19 @@ function UsersContent() {
     return [...map.values()];
   }, [allRoles, list]);
 
+  // 站长标签只对超级管理员开放：当前已是站长时保留开关，便于取消
+  const adminRoleId = useMemo(
+    () => roleOptions.find((r) => r.name === 'administrator')?.id ?? '',
+    [roleOptions]
+  );
+  const ownerSwitchVisible =
+    canAssignOwner &&
+    !!editing &&
+    (!!editing.siteOwner || (!!adminRoleId && form.roleIds.includes(adminRoleId)));
+
   function openCreate() {
     setEditing(null);
-    setForm({ username: '', displayName: '', email: '', phone: '', password: '', enabled: true, roleIds: [] });
+    setForm({ username: '', displayName: '', email: '', phone: '', password: '', enabled: true, roleIds: [], siteOwner: false });
     setModalOpen(true);
   }
 
@@ -130,6 +158,7 @@ function UsersContent() {
       password: '',
       enabled: user.status === 'ENABLED',
       roleIds: (user.roles ?? []).map((r) => r.roleId),
+      siteOwner: Boolean(user.siteOwner),
     });
     setModalOpen(true);
   }
@@ -149,20 +178,30 @@ function UsersContent() {
         return;
       }
     }
+    // 新增站长时先本地校验，避免白跑一次请求
+    const grantingOwner = !!editing && form.siteOwner && !editing.siteOwner;
+    if (grantingOwner && (!form.email.trim() || !form.phone.trim())) {
+      toast('站长账号必须配置邮箱和手机号', 'error');
+      return;
+    }
     setSaving(true);
     try {
       let res: Response;
       if (editing) {
+        // 用户名只在真的改过时才提交，避免输入框被浏览器自动填充后误触发改名校验
+        const nextUsername = form.username.trim();
+        const usernameChanged = nextUsername !== '' && nextUsername !== editing.username;
         res = await fetch(`/api/console/users/${editing.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            username: form.username.trim(),
+            ...(usernameChanged ? { username: nextUsername } : {}),
             displayName: form.displayName,
             email: form.email,
             phone: form.phone.trim(),
             status: form.enabled ? 'ENABLED' : 'DISABLED',
             roleIds: form.roleIds,
+            ...(form.siteOwner !== Boolean(editing.siteOwner) ? { siteOwner: form.siteOwner } : {}),
             ...(form.password ? { password: form.password } : {}),
           }),
         });
@@ -196,17 +235,34 @@ function UsersContent() {
 
   async function handleDelete() {
     if (!deleteTarget || deleting) return;
+    if (deleteTarget.siteOwner) {
+      setDeleteTarget(null);
+      setOwnerLockTarget(deleteTarget);
+      return;
+    }
     setDeleting(true);
     try {
       const res = await fetch(`/api/console/users/${deleteTarget.id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error(String(res.status));
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || '删除失败 请稍后重试');
+      }
       toast('用户已删除');
       setDeleteTarget(null);
       load();
-    } catch {
-      toast('删除失败 请稍后重试', 'error');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '删除失败 请稍后重试', 'error');
     }
     setDeleting(false);
+  }
+
+  /** 删除入口：站长账号不进入删除确认，直接提示先转移站长身份 */
+  function requestDelete(user: UserItem) {
+    if (user.siteOwner) {
+      setOwnerLockTarget(user);
+      return;
+    }
+    setDeleteTarget(user);
   }
 
   // 多选：全选当前列表 / 单个切换
@@ -398,7 +454,10 @@ function UsersContent() {
                               {(user.displayName || user.username || '?').slice(0, 1).toUpperCase()}
                             </span>
                             <div className="min-w-0">
-                              <p className="truncate font-medium">{user.displayName || user.username}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate font-medium">{user.displayName || user.username}</p>
+                                {user.siteOwner && <OwnerBadge />}
+                              </div>
                               <p className="truncate text-xs text-fg-muted">@{user.username}</p>
                             </div>
                           </div>
@@ -456,7 +515,7 @@ function UsersContent() {
                             <button
                               type="button"
                               title="删除"
-                              onClick={() => setDeleteTarget(user)}
+                              onClick={() => requestDelete(user)}
                               className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -496,6 +555,7 @@ function UsersContent() {
                       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="truncate font-medium">{user.displayName || user.username}</span>
                         <span className="truncate text-xs text-fg-muted">@{user.username}</span>
+                        {user.siteOwner && <OwnerBadge />}
                         <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-fg-muted">
@@ -543,7 +603,7 @@ function UsersContent() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDeleteTarget(user)}
+                      onClick={() => requestDelete(user)}
                       className="ml-auto inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-red-300 hover:bg-red-50 hover:text-red-500 active:scale-95"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -575,6 +635,10 @@ function UsersContent() {
                 {detailUser.phone ? `${detailUser.phone}${detailUser.phoneVerified ? ' 已验证' : ' 未验证'}` : '-'}
               </p>
               <p><span className="text-fg-muted">状态：</span>{statusBadge(detailUser.status).text}</p>
+              <p>
+                <span className="text-fg-muted">站长：</span>
+                {detailUser.siteOwner ? '是' : '否'}
+              </p>
               <p><span className="text-fg-muted">最后登录：</span>{fmtDateTime(detailUser.lastLoginAt)}</p>
             </div>
 
@@ -664,6 +728,7 @@ function UsersContent() {
               value={form.username}
               onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
               placeholder="登录用用户名"
+              autoComplete="off"
               className={inputClass}
             />
             {editing && (
@@ -726,6 +791,25 @@ function UsersContent() {
             </label>
           )}
 
+          {ownerSwitchVisible && (
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded border border-line px-3.5 py-2.5 transition-all duration-200 hover:border-amber-300">
+              <span className="min-w-0">
+                <span className="flex items-center gap-1.5 text-sm">
+                  <Crown className="h-3.5 w-3.5 text-amber-500" />
+                  站长
+                </span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-fg-muted">
+                  全站仅一位 接收友链申请 评论提醒等站长通知 必须配置邮箱与手机号 开启后原站长自动取消
+                </span>
+              </span>
+              <Toggle
+                checked={form.siteOwner}
+                onChange={(v) => setForm((f) => ({ ...f, siteOwner: v }))}
+                label="站长"
+              />
+            </label>
+          )}
+
           <div className="space-y-2">
             <span className="text-sm text-fg-muted">角色</span>
             {roleOptions.length === 0 ? (
@@ -753,6 +837,35 @@ function UsersContent() {
               </div>
             )}
           </div>
+        </div>
+      </Modal>
+
+      {/* 站长不可删除：提示先转移站长身份 */}
+      <Modal
+        open={!!ownerLockTarget}
+        onClose={() => setOwnerLockTarget(null)}
+        title="无法删除站长"
+        maxWidth="max-w-sm"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setOwnerLockTarget(null)}
+              className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              知道了
+            </button>
+          </div>
+        }
+      >
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-50">
+            <AlertTriangle className="h-4 w-4 text-amber-500" />
+          </span>
+          <p className="text-sm leading-relaxed text-fg-muted">
+            「{ownerLockTarget?.displayName || ownerLockTarget?.username || ''}」是当前站长 不能删除
+            请先编辑另一位超级管理员并开启站长标签 站长身份转移后即可删除该账号
+          </p>
         </div>
       </Modal>
 

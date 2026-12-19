@@ -156,6 +156,7 @@ export async function sendSms(options: {
       scene: options.scene ?? null,
       target: normalizePhone(options.phone) || options.phone,
       subject: options.template === 'verify' ? '验证码模板' : '通知模板',
+      body: JSON.stringify(options.vars),
       provider: site.smsProvider,
       status: result.ok ? 'SENT' : 'FAILED',
       error: result.ok ? null : result.error,
