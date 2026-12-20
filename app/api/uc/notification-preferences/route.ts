@@ -28,9 +28,10 @@ async function visibleTypeDefs(session: SessionLike) {
     hasPermission(session, 'post:create') || hasPermission(session, 'post:update');
 
   return NOTIFICATION_TYPE_DEFS.filter((type) => {
-    if (type.audience === 'owner') return isOwner;
-    if (type.audience === 'author') return isAuthor;
-    return true;
+    if (type.audience.includes('all')) return true;
+    if (type.audience.includes('owner') && isOwner) return true;
+    if (type.audience.includes('author') && isAuthor) return true;
+    return false;
   });
 }
 
@@ -51,7 +52,7 @@ export async function GET() {
     });
   } catch {
     return NextResponse.json({
-      types: NOTIFICATION_TYPE_DEFS.filter((type) => type.audience === 'all'),
+      types: NOTIFICATION_TYPE_DEFS.filter((type) => type.audience.includes('all')),
       channels: NOTIFICATION_CHANNELS,
       prefs: defaultNotificationPrefs(),
     });

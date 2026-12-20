@@ -48,6 +48,8 @@ interface NotifyTypeDef {
   label: string;
   description: string;
   group: string;
+  /** 该类型支持的渠道，缺省视为全部支持 */
+  channels?: ChannelKey[];
 }
 
 type ChannelKey = 'inApp' | 'email' | 'sms';
@@ -622,6 +624,14 @@ export default function UcProfile() {
                         <p className="mt-0.5 text-xs text-fg-muted">{type.description}</p>
                       </td>
                       {prefChannels.map((channel) => {
+                        const supported = !type.channels || type.channels.includes(channel.key);
+                        if (!supported) {
+                          return (
+                            <td key={channel.key} className="px-2 py-3 text-center text-fg-muted/40">
+                              —
+                            </td>
+                          );
+                        }
                         const checked = prefs[type.key]?.[channel.key] ?? true;
                         const loadingCell = savingCell === `${type.key}:${channel.key}`;
                         return (

@@ -170,7 +170,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
           const plain = detail ? commentPlainText(detail.content, detail.contentFormat) : '';
           await notifyUser(
             { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
-            { email, phone }
+            { email, phone, userId: detail?.userId }
           );
         }
       } catch { /* 邮件失败不影响审核结果 */ }

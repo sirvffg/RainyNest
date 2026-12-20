@@ -2,7 +2,7 @@
 import 'server-only';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { notifyAdmins, notifyContact, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
+import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
@@ -237,26 +237,28 @@ export async function approveLinkApplication(
 
   // 审核通过通知申请人（开关关闭或未留联系方式时跳过，失败不影响审核结果）
   const site = await getSiteSetting();
-  if (site.linkNotifyApplicantOnApprove && (application.email || application.phone)) {
-    notifyContact(
-      { scene: 'link-application-approved', name, url },
-      { email: application.email, phone: application.phone }
-    ).catch((err) => console.error('[Link] 通过通知发送失败:', err));
-  }
-  // 站内消息：申请人是注册用户时写入收件箱（不受联系方式开关影响）
+  // 注册用户走 notifyUser，尊重其「友链审核结果」渠道偏好；游客走 notifyContact
   void (async () => {
     try {
       const user = await findUserByEmail(application.email);
-      if (!user) return;
-      await createInAppNotification({
-        userId: user.id,
-        type: 'link-result',
-        title: '友链申请已通过',
-        content: `${name} 已加入友链`,
-        url: '/links',
-      });
+      if (site.linkNotifyApplicantOnApprove && (application.email || application.phone)) {
+        const message = { scene: 'link-application-approved' as const, name, url };
+        const targets = { email: application.email, phone: application.phone, userId: user?.id };
+        const sending = user ? notifyUser(message, targets) : notifyContact(message, targets);
+        sending.catch((err) => console.error('[Link] 通过通知发送失败:', err));
+      }
+      // 站内消息：申请人是注册用户时写入收件箱（不受联系方式开关影响）
+      if (user) {
+        await createInAppNotification({
+          userId: user.id,
+          type: 'link-result',
+          title: '友链申请已通过',
+          content: `${name} 已加入友链`,
+          url: '/links',
+        });
+      }
     } catch {
-      /* ignore */
+      /* 通知失败不影响审核结果 */
     }
   })();
 
@@ -282,31 +284,33 @@ export async function rejectLinkApplication(
 
   // 审核拒绝通知申请人（附带拒绝理由，失败不影响审核结果）
   const site = await getSiteSetting();
-  if (site.linkNotifyApplicantOnReject && (application.email || application.phone)) {
-    notifyContact(
-      {
-        scene: 'link-application-rejected',
-        name: application.name,
-        url: application.url,
-        note: shorten(note, 300) ?? undefined,
-      },
-      { email: application.email, phone: application.phone }
-    ).catch((err) => console.error('[Link] 拒绝通知发送失败:', err));
-  }
-  // 站内消息：申请人是注册用户时写入收件箱
+  // 注册用户尊重其「友链审核结果」渠道偏好；游客直接按填写联系方式发送
   void (async () => {
     try {
       const user = await findUserByEmail(application.email);
-      if (!user) return;
-      await createInAppNotification({
-        userId: user.id,
-        type: 'link-result',
-        title: '友链申请未通过',
-        content: shorten(note, 200) || `${application.name} 的友链申请未通过`,
-        url: '/links',
-      });
+      if (site.linkNotifyApplicantOnReject && (application.email || application.phone)) {
+        const message = {
+          scene: 'link-application-rejected' as const,
+          name: application.name,
+          url: application.url,
+          note: shorten(note, 300) ?? undefined,
+        };
+        const targets = { email: application.email, phone: application.phone, userId: user?.id };
+        const sending = user ? notifyUser(message, targets) : notifyContact(message, targets);
+        sending.catch((err) => console.error('[Link] 拒绝通知发送失败:', err));
+      }
+      // 站内消息：申请人是注册用户时写入收件箱
+      if (user) {
+        await createInAppNotification({
+          userId: user.id,
+          type: 'link-result',
+          title: '友链申请未通过',
+          content: shorten(note, 200) || `${application.name} 的友链申请未通过`,
+          url: '/links',
+        });
+      }
     } catch {
-      /* ignore */
+      /* 通知失败不影响审核结果 */
     }
   })();
 

@@ -10,9 +10,13 @@ export interface NotificationTypeDef {
   label: string;
   description: string;
   group: string;
-  /** 可见人群：所有人 / 有创作权限的作者 / 站长 */
-  audience: NotificationAudience;
+  /** 可见人群：所有人 / 有创作权限的作者 / 站长，可多选 */
+  audience: NotificationAudience[];
+  /** 该类型实际支持的发送渠道，前端只为支持的渠道渲染开关 */
+  channels: NotificationChannel[];
 }
+
+const ALL_CHANNELS: NotificationChannel[] = ['inApp', 'email', 'sms'];
 
 // 通知类型登记表：新增类型只需在这里补一项，前端矩阵与接口校验自动生效
 export const NOTIFICATION_TYPE_DEFS: NotificationTypeDef[] = [
@@ -21,56 +25,57 @@ export const NOTIFICATION_TYPE_DEFS: NotificationTypeDef[] = [
     label: '评论回复',
     description: '有人回复了我的评论',
     group: '评论',
-    audience: 'all',
+    audience: ['all'],
+    channels: ALL_CHANNELS,
   },
   {
     key: 'comment-approved',
     label: '评论审核结果',
     description: '我发表的评论通过了审核',
     group: '评论',
-    audience: 'all',
+    audience: ['all'],
+    channels: ALL_CHANNELS,
   },
   {
     key: 'post-comment',
     label: '我的文章新评论',
     description: '我发布的文章收到新评论',
     group: '评论',
-    audience: 'author',
+    audience: ['author'],
+    channels: ALL_CHANNELS,
   },
   {
     key: 'site-new-comment',
     label: '全站新评论提醒',
     description: '站长专享：站点任意文章收到新评论',
     group: '评论',
-    audience: 'owner',
+    audience: ['owner'],
+    channels: ALL_CHANNELS,
   },
   {
     key: 'post-review',
     label: '文章审核',
     description: '我的投稿提交审核与审核结果',
     group: '内容',
-    audience: 'author',
+    audience: ['author', 'owner'],
+    // 当前投稿审核只发站内消息，不发送邮件/短信，因此只展示站内开关
+    channels: ['inApp'],
   },
   {
     key: 'link-application',
     label: '友链申请',
     description: '收到新的友链申请（站长）',
     group: '友链',
-    audience: 'owner',
+    audience: ['owner'],
+    channels: ALL_CHANNELS,
   },
   {
     key: 'link-result',
     label: '友链审核结果',
     description: '我的友链申请审核结果',
     group: '友链',
-    audience: 'all',
-  },
-  {
-    key: 'system',
-    label: '系统通知',
-    description: '站点公告与系统消息',
-    group: '系统',
-    audience: 'all',
+    audience: ['all'],
+    channels: ALL_CHANNELS,
   },
 ];
 
@@ -134,7 +139,10 @@ export async function saveNotificationPrefs(
     for (const type of NOTIFICATION_TYPES) {
       const value = raw[type];
       if (!value || typeof value !== 'object') continue;
+      const def = NOTIFICATION_TYPE_DEFS.find((item) => item.key === type);
       for (const channel of ['inApp', 'email', 'sms'] as NotificationChannel[]) {
+        // 只保存该类型实际支持的渠道，避免出现无效开关配置
+        if (!def?.channels.includes(channel)) continue;
         if (typeof value[channel] === 'boolean') {
           current[type][channel] = value[channel] as boolean;
         }
