@@ -19,6 +19,7 @@ import {
   defaultNotificationPrefs,
   saveNotificationPrefs,
   findUserByEmail,
+  type NotificationType,
 } from './inbox';
 
 export {
@@ -40,7 +41,7 @@ export type NotifyScene =
   | 'link-application-rejected'
   | 'test';
 
-export type NotifyMessage =
+export type NotifyMessage = (
   | { scene: 'code'; code: string }
   | { scene: 'comment-approved'; title: string; content: string; url?: string }
   | { scene: 'comment-reply'; title: string; replier: string; content: string; url?: string }
@@ -55,7 +56,11 @@ export type NotifyMessage =
   | { scene: 'link-application'; name: string; url: string }
   | { scene: 'link-application-approved'; name: string; url: string }
   | { scene: 'link-application-rejected'; name: string; url: string; note?: string }
-  | { scene: 'test' };
+  | { scene: 'test' }
+) & {
+  /** 覆盖场景默认的通知类型：同一场景发给不同人群（作者 / 站长）时区分偏好 */
+  prefType?: NotificationType;
+};
 
 export interface NotifyResult {
   mail?: { ok: boolean; error?: string };
@@ -217,7 +222,7 @@ export async function notifyUser(
   let email = targets.email;
   let phone = site.smsUserNotifyEnabled ? targets.phone : null;
 
-  const type = sceneNotificationType(message.scene);
+  const type = message.prefType ?? sceneNotificationType(message.scene);
   if (targets.userId && type) {
     const prefs = await getNotificationPrefs(targets.userId);
     if (!prefs[type].email) email = null;
@@ -251,7 +256,7 @@ export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult
   let email = owner.email || site.email;
   let phone = site.smsNotifyEnabled ? owner.phone || site.adminPhone : null;
 
-  const type = sceneNotificationType(message.scene);
+  const type = message.prefType ?? sceneNotificationType(message.scene);
   if (owner.userId && type) {
     const prefs = await getNotificationPrefs(owner.userId);
     if (!prefs[type].email) email = null;

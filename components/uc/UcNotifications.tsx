@@ -27,7 +27,9 @@ interface NotificationItem {
 const TYPE_ICON: Record<string, typeof Bell> = {
   'comment-reply': MessageSquare,
   'comment-approved': MessageSquare,
-  'new-comment': MessageSquare,
+  'post-comment': MessageSquare,
+  'site-new-comment': BellRing,
+  'new-comment': MessageSquare, // 兼容历史站内消息
   'post-review': FileText,
   'link-application': Link2,
   'link-result': Link2,

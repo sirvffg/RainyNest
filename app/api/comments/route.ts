@@ -415,6 +415,7 @@ export async function POST(req: NextRequest) {
   if (config.notifyEnabled && config.notifyAdminNew) {
     void notifyAdmins({
       scene: 'new-comment',
+      prefType: 'site-new-comment',
       title: targetTitle,
       author: commenterName,
       content: escapeHtml(plainContent),
@@ -428,7 +429,7 @@ export async function POST(req: NextRequest) {
         if (!owner.userId) return;
         await createInAppNotification({
           userId: owner.userId,
-          type: 'new-comment',
+          type: 'site-new-comment',
           title: `新评论：${targetTitle}`,
           content: `${commenterName}：${plainContent.slice(0, 200)}`,
           url: postUrl,
@@ -461,7 +462,7 @@ export async function POST(req: NextRequest) {
         // 站内消息：文章作者收件箱（无邮箱/手机号也能收到）
         await createInAppNotification({
           userId: authorId,
-          type: 'new-comment',
+          type: 'post-comment',
           title: `新评论：${targetTitle}`,
           content: `${commenterName}：${plainContent.slice(0, 200)}`,
           url: postUrl,
@@ -471,6 +472,7 @@ export async function POST(req: NextRequest) {
         await notifyUser(
           {
             scene: 'new-comment',
+            prefType: 'post-comment',
             title: targetTitle,
             author: commenterName,
             content: escapeHtml(plainContent),
