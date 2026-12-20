@@ -11,7 +11,7 @@ import { normalizeImage } from '@/lib/image';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
-import { matchesDeclaredType, sniffImage } from '@/lib/upload/image-type';
+import { sniffImage } from '@/lib/upload/image-type';
 
 export const runtime = 'nodejs';
 
@@ -55,10 +55,7 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  if (!matchesDeclaredType(file.type, sniffed)) {
-    return NextResponse.json({ error: '文件类型与内容不一致 请勿修改扩展名' }, { status: 400 });
-  }
-  // 扩展名与 MIME 以真实内容为准，避免伪造后缀
+  // 扩展名与 MIME 以真实内容为准，避免伪造后缀（jpg 改名 png 等自动纠正）
   const ext = sniffed.ext;
   const mimeType = sniffed.mime;
 

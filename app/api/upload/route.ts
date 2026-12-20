@@ -8,7 +8,7 @@ import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getAttachmentStorageProvider } from '@/lib/plugin/engine';
 import { normalizeImage } from '@/lib/image';
-import { matchesDeclaredType, sniffImage } from '@/lib/upload/image-type';
+import { sniffImage } from '@/lib/upload/image-type';
 
 export const runtime = 'nodejs';
 
@@ -106,16 +106,14 @@ export async function POST(req: NextRequest) {
   let mimeType = file.type;
   const isImageUpload = file.type.startsWith('image/') || IMAGE_FILE_EXTS.has(ext);
   if (isImageUpload) {
-    // 图片一律按真实字节判断类型，伪装后缀 / 夹带脚本的文件直接拒绝
+    // 图片一律按真实字节判断类型，伪装后缀 / 夹带脚本的文件直接拒绝；
+    // 真实内容合法时以嗅探结果为准，后缀与 MIME 不匹配（如 jpg 改名 png）自动纠正
     const sniffed = sniffImage(rawBuffer);
     if (!sniffed) {
       return NextResponse.json(
         { error: '图片内容不合法 仅支持 JPEG / PNG / GIF / WebP / AVIF / SVG' },
         { status: 400 }
       );
-    }
-    if (!matchesDeclaredType(file.type, sniffed)) {
-      return NextResponse.json({ error: '文件类型与内容不一致 请勿修改扩展名' }, { status: 400 });
     }
     ext = sniffed.ext;
     mimeType = sniffed.mime;

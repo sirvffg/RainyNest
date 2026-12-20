@@ -79,10 +79,3 @@ export function sniffImage(buffer: Buffer): SniffedImage | null {
   return sniffSvg(buffer);
 }
 
-/** 声明为图片时，校验真实内容与声明是否一致 */
-export function matchesDeclaredType(declared: string, sniffed: SniffedImage): boolean {
-  if (!declared || declared === 'application/octet-stream') return true;
-  if (declared === sniffed.mime) return true;
-  // 少数客户端会发非标准的 image/jpg
-  return declared === 'image/jpg' && sniffed.mime === 'image/jpeg';
-}
