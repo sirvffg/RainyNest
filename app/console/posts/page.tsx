@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  Check,
   Inbox,
   Loader2,
   Pencil,
@@ -14,9 +15,11 @@ import {
   Puzzle,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import Select from '@/components/admin/Select';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
+import Modal from '@/components/admin/Modal';
 import AuthorAvatars from '@/components/admin/AuthorAvatars';
 import { api, formatDate } from '@/components/admin/utils';
 
@@ -72,17 +75,20 @@ const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
   { value: 'PUBLISHED', label: '已发布' },
   { value: 'DRAFT', label: '草稿' },
+  { value: 'PENDING_REVIEW', label: '待审核' },
   { value: 'SCHEDULED', label: '定时发布' },
 ];
 
 // 状态颜色图例：与标题前圆点一致
 const STATUS_DOT: Record<string, string> = {
   DRAFT: 'bg-slate-400',
+  PENDING_REVIEW: 'bg-amber-500',
   PUBLISHED: 'bg-blue-500',
   SCHEDULED: 'bg-amber-500',
 };
 const STATUS_TEXT: Record<string, string> = {
   DRAFT: '草稿',
+  PENDING_REVIEW: '待审核',
   PUBLISHED: '已发布',
   SCHEDULED: '定时发布',
 };
@@ -120,6 +126,23 @@ export default function PostsPage() {
   const [batching, setBatching] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  // 投稿审核：通过 / 驳回
+  const [canReview, setCanReview] = useState(false);
+  const [reviewTarget, setReviewTarget] = useState<PostItem | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewing, setReviewing] = useState(false);
+  const [approving, setApproving] = useState<string | null>(null);
+
+  // 当前账号是否有审核权限（post:review 或超管 *）
+  useEffect(() => {
+    fetch('/api/auth/session')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const perms: string[] = data?.user?.permissions || [];
+        setCanReview(perms.includes('*') || perms.includes('post:review'));
+      })
+      .catch(() => {});
+  }, []);
 
   // 切换筛选/分页时清空选择，避免跨页误操作
   useEffect(() => {
@@ -266,6 +289,44 @@ export default function PostsPage() {
   }
 
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  // 审核通过：直接发布并站内通知作者
+  async function approvePost(post: PostItem) {
+    if (approving) return;
+    setApproving(post.id);
+    setError('');
+    try {
+      await api(`/api/console/posts/${post.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve' }),
+      });
+      setNotice(`已通过「${post.title || '未命名文章'}」并发布`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '审核失败');
+    }
+    setApproving(null);
+  }
+
+  // 驳回：退回草稿并附审核意见
+  async function submitReject() {
+    if (!reviewTarget || reviewing) return;
+    setReviewing(true);
+    setError('');
+    try {
+      await api(`/api/console/posts/${reviewTarget.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', note: reviewNote.trim() || undefined }),
+      });
+      setNotice(`已驳回「${reviewTarget.title || '未命名文章'}」`);
+      setReviewTarget(null);
+      setReviewNote('');
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '驳回失败');
+    }
+    setReviewing(false);
+  }
 
   return (
     <div className="flex min-h-[calc(100dvh-10.5rem)] flex-col gap-3 md:h-[calc(100dvh-10.5rem)]">
@@ -485,6 +546,32 @@ export default function PostsPage() {
                     ))}
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
+                        {canReview && post.status === 'PENDING_REVIEW' && (
+                          <>
+                            <button
+                              onClick={() => approvePost(post)}
+                              disabled={approving === post.id}
+                              title="审核通过并发布"
+                              className={`${ICON_BTN_PRIMARY} hover:text-emerald-600`}
+                            >
+                              {approving === post.id ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Check className="h-4 w-4" />
+                              )}
+                            </button>
+                            <button
+                              onClick={() => {
+                                setReviewTarget(post);
+                                setReviewNote('');
+                              }}
+                              title="驳回投稿"
+                              className={ICON_BTN_DANGER}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </>
+                        )}
                         <Link href={`/console/posts/${post.id}/edit`} title="编辑" className={ICON_BTN_PRIMARY}>
                           <Pencil className="h-4 w-4" />
                         </Link>
@@ -591,6 +678,32 @@ export default function PostsPage() {
                   </div>
                 )}
                 <div className="mt-3 flex items-center gap-2 border-t border-line pt-3">
+                  {canReview && post.status === 'PENDING_REVIEW' && (
+                    <>
+                      <button
+                        onClick={() => approvePost(post)}
+                        disabled={approving === post.id}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-200 px-3 py-1.5 text-xs text-emerald-600 transition-all duration-200 hover:bg-emerald-50 active:scale-95 disabled:opacity-60"
+                      >
+                        {approving === post.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        通过
+                      </button>
+                      <button
+                        onClick={() => {
+                          setReviewTarget(post);
+                          setReviewNote('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        驳回
+                      </button>
+                    </>
+                  )}
                   <Link
                     href={`/console/posts/${post.id}/edit`}
                     className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
@@ -676,6 +789,48 @@ export default function PostsPage() {
         onConfirm={() => runBatch('delete')}
         onCancel={() => setBatchDeleteOpen(false)}
       />
+
+      <Modal
+        open={!!reviewTarget}
+        onClose={() => {
+          if (reviewing) return;
+          setReviewTarget(null);
+        }}
+        title="驳回投稿"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setReviewTarget(null)}
+              disabled={reviewing}
+              className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={submitReject}
+              disabled={reviewing}
+              className="inline-flex items-center gap-2 rounded bg-red-500 px-4 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-red-600 active:scale-95 disabled:opacity-60"
+            >
+              {reviewing && <Loader2 className="h-4 w-4 animate-spin" />}
+              确认驳回
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-fg-muted">
+          驳回后「{reviewTarget?.title || '未命名文章'}」会退回作者的草稿箱，并附带审核意见。
+        </p>
+        <textarea
+          value={reviewNote}
+          onChange={(e) => setReviewNote(e.target.value)}
+          rows={4}
+          maxLength={300}
+          placeholder="审核意见（选填 作者会在个人中心看到）"
+          className="mt-3 w-full resize-none rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-primary/20"
+        />
+      </Modal>
     </div>
   );
 }

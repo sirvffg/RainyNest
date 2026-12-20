@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { notifyUser } from '@/lib/notify';
+import { notifyUser, createInAppNotification } from '@/lib/notify';
 import { getCommentConfig } from '@/lib/comment/config';
 import { loadCommentDetail } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
@@ -13,6 +13,7 @@ import { commentTargetLabel } from '@/lib/comment/targets';
 import { renderCommentHtml, renderCommentMarkdown } from '@/lib/markdown/comment';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
+import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -141,13 +142,26 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
         const detail = await db.comment.findUnique({
           where: { id },
           include: {
-            user: { select: { email: true, phone: true } },
+            user: { select: { id: true, email: true, phone: true } },
             post: { select: { title: true } },
             page: { select: { title: true } },
           },
         });
         const email = detail?.user?.email || detail?.guestEmail || '';
         const phone = detail?.user?.phone || '';
+        if (detail?.userId) {
+          const plain = commentPlainText(detail.content, detail.contentFormat);
+          const targetTitle =
+            detail.post?.title ??
+            detail.page?.title ??
+            (detail.targetKey ? commentTargetLabel(detail.targetKey) : '页面评论');
+          await createInAppNotification({
+            userId: detail.userId,
+            type: 'comment-approved',
+            title: `你的评论已通过审核：${targetTitle}`,
+            content: plain.slice(0, 200),
+          });
+        }
         if (email || phone) {
           const targetTitle =
             detail?.post?.title ??
@@ -183,8 +197,14 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   }
 
   // 删除回复的评论（两级）
+  const replies = await db.comment.findMany({
+    where: { parentId: id },
+    select: { content: true },
+  });
   await db.comment.deleteMany({ where: { parentId: id } });
   await db.comment.delete({ where: { id } });
+  // 正文里的本地上传图片一并删除（仍被其它评论引用时保留）
+  await removeCommentUploads([existing.content, ...replies.map((r) => r.content)]);
   revalidatePath('/', 'layout');
   publishCommentEvent(
     { postId: existing.postId, pageId: existing.pageId, targetKey: existing.targetKey },

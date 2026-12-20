@@ -2,7 +2,7 @@
 import 'server-only';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { notifyAdmins, notifyContact } from '@/lib/notify';
+import { notifyAdmins, notifyContact, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
@@ -153,6 +153,22 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
     notifyAdmins({ scene: 'link-application', name, url }).catch((err) =>
       console.error('[Link] 申请通知发送失败:', err)
     );
+    // 站内消息：站长收件箱
+    void (async () => {
+      try {
+        const owner = await getSiteOwnerContact();
+        if (!owner.userId) return;
+        await createInAppNotification({
+          userId: owner.userId,
+          type: 'link-application',
+          title: `新的友链申请：${name}`,
+          content: url,
+          url: '/console/links?tab=applications',
+        });
+      } catch {
+        /* 站内消息失败不影响申请落库 */
+      }
+    })();
   }
 
   return { status: 'CREATED', id: application.id };
@@ -227,6 +243,22 @@ export async function approveLinkApplication(
       { email: application.email, phone: application.phone }
     ).catch((err) => console.error('[Link] 通过通知发送失败:', err));
   }
+  // 站内消息：申请人是注册用户时写入收件箱（不受联系方式开关影响）
+  void (async () => {
+    try {
+      const user = await findUserByEmail(application.email);
+      if (!user) return;
+      await createInAppNotification({
+        userId: user.id,
+        type: 'link-result',
+        title: '友链申请已通过',
+        content: `${name} 已加入友链`,
+        url: '/links',
+      });
+    } catch {
+      /* ignore */
+    }
+  })();
 
   return { ok: true, linkId: link.id };
 }
@@ -261,6 +293,22 @@ export async function rejectLinkApplication(
       { email: application.email, phone: application.phone }
     ).catch((err) => console.error('[Link] 拒绝通知发送失败:', err));
   }
+  // 站内消息：申请人是注册用户时写入收件箱
+  void (async () => {
+    try {
+      const user = await findUserByEmail(application.email);
+      if (!user) return;
+      await createInAppNotification({
+        userId: user.id,
+        type: 'link-result',
+        title: '友链申请未通过',
+        content: shorten(note, 200) || `${application.name} 的友链申请未通过`,
+        url: '/links',
+      });
+    } catch {
+      /* ignore */
+    }
+  })();
 
   return { ok: true };
 }

@@ -6,11 +6,12 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { notifyUser } from '@/lib/notify';
+import { notifyUser, createInAppNotification } from '@/lib/notify';
 import { getCommentConfig } from '@/lib/comment/config';
 import { publishCommentEvent } from '@/lib/comment/events';
 import { commentTargetLabel } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
+import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
 
 const schema = z.object({
   ids: z.array(z.string().min(1)).min(1).max(200),
@@ -60,7 +61,7 @@ export async function POST(req: NextRequest) {
       targetKey: true,
       post: { select: { title: true } },
       page: { select: { title: true } },
-      user: { select: { email: true, phone: true } },
+      user: { select: { id: true, email: true, phone: true } },
     },
   });
   if (comments.length === 0) {
@@ -70,8 +71,17 @@ export async function POST(req: NextRequest) {
 
   if (action === 'delete') {
     // 删除回复的评论（两级），再删本身
+    const replies = await db.comment.findMany({
+      where: { parentId: { in: validIds } },
+      select: { content: true },
+    });
     await db.comment.deleteMany({ where: { parentId: { in: validIds } } });
     const result = await db.comment.deleteMany({ where: { id: { in: validIds } } });
+    // 正文里的本地上传图片一并删除（仍被其它评论引用时保留）
+    await removeCommentUploads([
+      ...comments.map((c) => c.content),
+      ...replies.map((r) => r.content),
+    ]);
     revalidatePath('/', 'layout');
     for (const c of comments) {
       publishCommentEvent(
@@ -103,15 +113,24 @@ export async function POST(req: NextRequest) {
         try {
           const email = c.user?.email || c.guestEmail || '';
           const phone = c.user?.phone || '';
-          if (!email && !phone) continue;
           const targetTitle =
             c.post?.title ??
             c.page?.title ??
             (c.targetKey ? commentTargetLabel(c.targetKey) : '页面评论');
           const plain = commentPlainText(c.content, c.contentFormat);
+          // 站内消息：评论作者收件箱
+          if (c.user?.id) {
+            await createInAppNotification({
+              userId: c.user.id,
+              type: 'comment-approved',
+              title: `你的评论已通过审核：${targetTitle}`,
+              content: plain.slice(0, 200),
+            });
+          }
+          if (!email && !phone) continue;
           await notifyUser(
             { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
-            { email, phone }
+            { email, phone, userId: c.user?.id }
           );
         } catch { /* 通知失败不影响审核结果 */ }
       }

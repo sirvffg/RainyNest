@@ -89,6 +89,14 @@ type PostEditorProps = {
   mode: 'create' | 'edit';
   postId?: string;
   initial?: PostEditorInitial | null;
+  /** 保存接口基础路径：后台默认 /api/posts，个人中心传 /api/uc/posts */
+  apiBase?: string;
+  /** 返回列表地址，同时作为保存后的跳转前缀 */
+  listHref?: string;
+  /** 顶部操作按钮挂载节点 ID */
+  headerSlotId?: string;
+  /** 是否拥有直接发布权限：false 时只能保存草稿或提交审核 */
+  canPublish?: boolean;
 };
 
 export default function PostEditor(props: PostEditorProps) {
@@ -99,16 +107,28 @@ export default function PostEditor(props: PostEditorProps) {
   );
 }
 
-function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
+function PostEditorInner({
+  mode,
+  postId,
+  initial,
+  apiBase = '/api/posts',
+  listHref = '/console/posts',
+  headerSlotId = 'console-header-actions',
+  canPublish = true,
+}: PostEditorProps) {
   const toast = useToast();
   const router = useRouter();
   const notFound = mode === 'edit' && !initial;
+  // 已发布文章需要发布权限才能修改：无权限时给出只读提示
+  const publishedLocked = mode === 'edit' && initial?.status === 'PUBLISHED' && !canPublish;
+  // 无发布权限时走个人中心接口（支持提交审核状态）
+  const saveApiBase = canPublish ? apiBase : '/api/uc/posts';
 
-  // 顶部操作按钮渲染到控制台 header 右侧
+  // 顶部操作按钮渲染到控制台 / 个人中心 header 右侧
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    setHeaderSlot(document.getElementById('console-header-actions'));
-  }, []);
+    setHeaderSlot(document.getElementById(headerSlotId));
+  }, [headerSlotId]);
 
   // 设置抽屉
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -274,30 +294,33 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  /** 保存：存草稿（不发布）；发布：保存并公开；定时发布：保存并设定发布时间 */
+  /** 保存：存草稿；发布：保存并公开；无发布权限时「发布」按钮变为提交审核 */
   async function handleSubmit(action: 'save' | 'publish') {
     if (pendingAction) return;
-    const scheduleTarget = scheduledAt ? new Date(scheduledAt) : null;
+    const submitForReview = action === 'publish' && !canPublish;
+    const scheduleTarget = canPublish && scheduledAt ? new Date(scheduledAt) : null;
     const validSchedule =
       !!scheduleTarget && !Number.isNaN(scheduleTarget.getTime()) && scheduleTarget.getTime() > Date.now();
     // 设置了未来的定时时间 → 点「发布」按定时发布处理（已发布文章不支持定时）
-    const isSchedule = action === 'publish' && validSchedule && status !== 'PUBLISHED';
-    const isPublish = action === 'publish' && !isSchedule;
+    const isSchedule = action === 'publish' && canPublish && validSchedule && status !== 'PUBLISHED';
+    const isPublish = action === 'publish' && canPublish && !isSchedule;
     if (action === 'publish' && !title.trim()) {
       toast('请输入文章标题', 'error');
       return;
     }
     const scheduleTime = isSchedule ? scheduleTarget : null;
     // 保存沿用当前发布状态（含定时发布）；已发布文章保存后标记「已更新」，发布时清除
-    const nextStatus = isPublish
-      ? 'PUBLISHED'
-      : isSchedule
-        ? 'SCHEDULED'
-        : status === 'PUBLISHED'
-          ? 'PUBLISHED'
-          : status === 'SCHEDULED'
-            ? 'SCHEDULED'
-            : 'DRAFT';
+    const nextStatus = submitForReview
+      ? 'PENDING_REVIEW'
+      : isPublish
+        ? 'PUBLISHED'
+        : isSchedule
+          ? 'SCHEDULED'
+          : status === 'PUBLISHED'
+            ? 'PUBLISHED'
+            : status === 'SCHEDULED' && canPublish
+              ? 'SCHEDULED'
+              : 'DRAFT';
     // 内容没有变化时不执行保存（快照未就绪时放行；定时发布是独立动作，不做去重）
     if (
       action === 'save' &&
@@ -319,40 +342,49 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
       publishedAt: scheduleTime ? scheduleTime.toISOString() : undefined,
       // 已发布文章执行保存（非发布）→ 标记已更新；发布 → 清除
       markPending: !isPublish && nextStatus === 'PUBLISHED',
-      isTop,
+      isTop: canPublish ? isTop : false,
       allowComment,
       categoryId: categoryId || null,
       tags,
     };
     try {
       if (mode === 'create') {
-        const created = await api<{ id?: string }>('/api/posts', {
+        const created = await api<{ id?: string }>(saveApiBase, {
           method: 'POST',
           body: JSON.stringify(body),
         });
         if (isPublish) {
           toast('文章已发布');
-          router.push('/console/posts');
+          router.push(listHref);
         } else if (isSchedule) {
           toast(`已设为定时发布 ${scheduledAt.replace('T', ' ')}`);
-          router.push('/console/posts');
+          router.push(listHref);
+        } else if (submitForReview) {
+          toast('已提交审核 等待管理员审核');
+          router.push(listHref);
         } else if (created?.id) {
           toast('草稿已保存');
-          router.replace(`/console/posts/${created.id}/edit`);
+          router.replace(`${listHref}/${created.id}/edit`);
         } else {
           toast('草稿已保存');
-          router.push('/console/posts');
+          router.push(listHref);
         }
       } else {
-        await api(`/api/posts/${postId}`, { method: 'PUT', body: JSON.stringify(body) });
+        await api(`${saveApiBase}/${postId}`, { method: 'PUT', body: JSON.stringify(body) });
         setStatus(nextStatus);
         // 手动发布后清除本地定时时间（服务端已重置为当前时间）
-        if (isPublish) setScheduledAt('');
+        if (isPublish || submitForReview) setScheduledAt('');
         lastSavedRef.current = buildSnapshot(nextStatus);
         toast(
-          isPublish ? '文章已发布' : isSchedule ? `已设为定时发布 ${scheduledAt.replace('T', ' ')}` : '草稿已保存'
+          submitForReview
+            ? '已提交审核 等待管理员审核'
+            : isPublish
+              ? '文章已发布'
+              : isSchedule
+                ? `已设为定时发布 ${scheduledAt.replace('T', ' ')}`
+                : '草稿已保存'
         );
-        if (isPublish || isSchedule) router.push('/console/posts');
+        if (isPublish || isSchedule || submitForReview) router.push(listHref);
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : '保存失败 请重试', 'error');
@@ -385,13 +417,15 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
     ].filter((p) => p.value >= nowMin);
   })();
 
-  if (notFound) {
+  if (notFound || publishedLocked) {
     return (
       <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-12 text-center">
         <Inbox className="mx-auto h-10 w-10 text-slate-300" strokeWidth={1.5} />
-        <p className="mt-3 text-sm text-fg-muted">文章不存在或加载失败</p>
+        <p className="mt-3 text-sm text-fg-muted">
+          {notFound ? '文章不存在或加载失败' : '已发布文章需要发布权限才能修改 请联系管理员'}
+        </p>
         <Link
-          href="/console/posts"
+          href={listHref}
           className="liquid-btn liquid-btn-sm mt-4 inline-flex items-center gap-1.5"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -407,7 +441,7 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
         createPortal(
           <div className="flex items-center gap-2">
             <Link
-              href="/console/posts/article"
+              href={listHref}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-line px-3 text-sm leading-none text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -446,7 +480,7 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               ) : publishAsSchedule ? (
                 <CalendarClock className="h-4 w-4" />
               ) : null}
-              {publishAsSchedule ? '定时发布' : '发布'}
+              {publishAsSchedule ? '定时发布' : canPublish ? '发布' : '提交审核'}
             </button>
           </div>,
           headerSlot
@@ -612,12 +646,15 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               <span className="text-sm text-fg-muted">开启评论</span>
               <Switch checked={allowComment} onChange={setAllowComment} />
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-fg-muted">置顶文章</span>
-              <Switch checked={isTop} onChange={setIsTop} />
-            </div>
+            {canPublish && (
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-fg-muted">置顶文章</span>
+                <Switch checked={isTop} onChange={setIsTop} />
+              </div>
+            )}
           </section>
 
+          {canPublish && (
           <section className="space-y-3 rounded-lg border border-line bg-bg p-4">
             <div className="flex items-center gap-2">
               <CalendarClock className="h-4 w-4 text-amber-600" />
@@ -692,6 +729,7 @@ function PostEditorInner({ mode, postId, initial }: PostEditorProps) {
               </>
             )}
           </section>
+          )}
             </div>
           </div>
         </div>,

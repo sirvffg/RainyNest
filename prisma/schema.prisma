@@ -30,6 +30,8 @@ model User {
   status         String     @default("ENABLED") // ENABLED | DISABLED | LOCKED
   // 站长标识：全站仅一个用户可为 true，站长通知（友链申请、评论提醒等）统一发给该用户
   siteOwner      Boolean    @default(false)
+  // 个人通知偏好（JSON：{ [type]: { inApp, email, sms } }），为空时使用默认值
+  notifyPrefs    String?
   loginFailCount Int        @default(0)
   lockedUntil    DateTime?
 
@@ -47,6 +49,7 @@ model User {
   sessions       Session[]
   attachments    Attachment[]
   usernameHistory UsernameHistory[]
+  notifications  Notification[]
 
   @@index([username])
   @@index([email])
@@ -201,11 +204,16 @@ model Post {
   html         String?
   coverImage   String?
 
-  status       String     @default("DRAFT") // DRAFT | PUBLISHED | SCHEDULED
+  // DRAFT | PENDING_REVIEW（作者提交待审核） | PUBLISHED | SCHEDULED
+  status       String     @default("DRAFT")
   isTop        Boolean    @default(false)
   allowComment Boolean    @default(true)
   // 发布后被再次保存（列表状态显示「已更新」，重新发布后清除）
   hasPendingChanges Boolean @default(false)
+  // 审核意见（驳回时填写）与提交 / 审核时间
+  reviewNote   String?
+  submittedAt  DateTime?
+  reviewedAt   DateTime?
 
   views        Int        @default(0)
   words        Int        @default(0)
@@ -726,6 +734,26 @@ model SchedulerTaskState {
   @@index([source])
 }
 
+
+// ═══════════════ 站内消息（个人中心消息中心） ═══════════════
+
+// 站内通知：评论回复 / 审核结果 / 友链 / 文章审核等统一落此表
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 通知类型（与 lib/notify/inbox.ts 的登记表一致）
+  type      String
+  title     String
+  content   String?
+  // 点击跳转地址（站内相对路径或完整 URL）
+  url       String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
 
 // ═══════════════ 通知记录与模板 ═══════════════
 

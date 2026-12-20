@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
-import { requireSession, requirePermission, slugify } from '@/lib/api-auth';
+import { requireSession, requirePermission, hasPermission, slugify } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint, firstWins } from '@/lib/plugin/engine';
@@ -160,6 +160,10 @@ export async function POST(req: NextRequest) {
   const title = (input.title ?? '').trim();
   const content = input.content ?? '';
   const status = input.status ?? 'DRAFT';
+  // 发布 / 定时发布属于发布权限：普通作者只能保存草稿或走个人中心提交审核
+  if ((status === 'PUBLISHED' || status === 'SCHEDULED') && !hasPermission(session, 'post:publish')) {
+    return NextResponse.json({ error: '当前角色不能直接发布 请提交审核' }, { status: 403 });
+  }
   if (status === 'PUBLISHED' && !title) {
     return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });
   }

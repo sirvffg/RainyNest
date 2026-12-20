@@ -268,6 +268,7 @@ interface PluginJsonStore {
 | `pluginDetailTab` / `themeListTab` / `attachmentSelectorTab` / `pluginInstallTab` / `backupTab` / `userDetailTab` | `TabDef[]` | 后台详情页 Tab |
 | `customAdminRoutes` | `(AdminRouteDef \| AdminNestedNavDef)[]` | 后台自定义页面（自动挂到 `/console/plugin-ext/<slug>/...`）；可用 `parent` 塞进侧栏嵌套折叠项，或用 `AdminNestedNavDef` 自建嵌套项 |
 | `customFrontendRoutes` | `FrontendRouteDef[]` | 前台自定义页面 |
+| `customUcRoutes` | `UcRouteDef[]` | 个人中心自定义页面（`/uc/p/<slug>/<path>`，按权限点控制） |
 | `customApi` | `CustomApiRouteDef[]` | 自定义 API 路由（直接接入 Next.js Request handler） |
 
 > 按钮可以自主渲染，入口通过上表扩展点声明即可；重点是按钮触发的操作必须在服务端校验权限——`permissions` 只控制按钮显不显示，`customApi` 的 `auth: true` 也只判断登录。完整规范见 `RainyNest_Dev/docs/PLUGIN_DEV.md` 的 4.10 节。
@@ -674,5 +675,6 @@ const mod = await resolvePluginTemplate('related-posts', 'stats-card');
 | `postListItemOperation` | 定义 | 后台文章列表行 | 聚合 |
 | `customAdminRoutes` | 定义 | 后台菜单 + 页面 | 聚合挂载 |
 | `customFrontendRoutes` | 定义 | 前台页面 | 聚合挂载 |
+| `customUcRoutes` | 定义 | 个人中心页面 | 聚合挂载 + 服务端权限校验 |
 | `customApi` | 定义 | API 路由 | 聚合挂载 |
 | `searchProvider` | 对象 | 搜索调用 | **first wins** |

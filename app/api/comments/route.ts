@@ -8,7 +8,7 @@ import { hasPermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
-import { notifyAdmins, notifyUser, getSiteOwnerContact } from '@/lib/notify';
+import { notifyAdmins, notifyUser, getSiteOwnerContact, createInAppNotification } from '@/lib/notify';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { recognizeLinkApplicationFromComment } from '@/lib/link/comment-apply';
 import {
@@ -421,6 +421,22 @@ export async function POST(req: NextRequest) {
       pending: status === 'PENDING',
       url: postUrl,
     }).catch(() => {});
+    // 站内消息：站长收件箱中的全站新评论提醒
+    void (async () => {
+      try {
+        const owner = await getSiteOwnerContact();
+        if (!owner.userId) return;
+        await createInAppNotification({
+          userId: owner.userId,
+          type: 'new-comment',
+          title: `新评论：${targetTitle}`,
+          content: `${commenterName}：${plainContent.slice(0, 200)}`,
+          url: postUrl,
+        });
+      } catch {
+        /* 站内消息失败不影响评论创建 */
+      }
+    })();
   }
 
   // 新评论通知文章 / 页面作者（与站长、评论者本人重复时跳过，失败不影响评论创建）
@@ -441,6 +457,16 @@ export async function POST(req: NextRequest) {
         const owner = await getSiteOwnerContact();
         const adminEmail = (owner.email || site.email || '').trim();
         if (authorEmail && adminEmail && authorEmail === adminEmail) return;
+
+        // 站内消息：文章作者收件箱（无邮箱/手机号也能收到）
+        await createInAppNotification({
+          userId: authorId,
+          type: 'new-comment',
+          title: `新评论：${targetTitle}`,
+          content: `${commenterName}：${plainContent.slice(0, 200)}`,
+          url: postUrl,
+        });
+
         if (!authorEmail && !author.phone) return;
         await notifyUser(
           {
@@ -451,7 +477,7 @@ export async function POST(req: NextRequest) {
             pending: status === 'PENDING',
             url: postUrl,
           },
-          { email: authorEmail, phone: author.phone }
+          { email: authorEmail, phone: author.phone, userId: authorId }
         );
       } catch {
         /* 通知失败不影响评论创建 */
@@ -481,6 +507,14 @@ export async function POST(req: NextRequest) {
             });
             email = user?.email || email;
             phone = user?.phone || '';
+            // 站内消息：被回复者收件箱
+            await createInAppNotification({
+              userId: parentUserId,
+              type: 'comment-reply',
+              title: `有人回复了你的评论：${targetTitle}`,
+              content: `${commenterName}：${plainContent.slice(0, 200)}`,
+              url: postUrl,
+            });
           }
           if (!email && !phone) return;
           await notifyUser(
@@ -491,7 +525,7 @@ export async function POST(req: NextRequest) {
               content: escapeHtml(plainContent),
               url: postUrl,
             },
-            { email, phone }
+            { email, phone, userId: parentUserId }
           );
         } catch { /* 通知失败不影响评论 */ }
       })();

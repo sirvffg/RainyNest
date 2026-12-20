@@ -44,7 +44,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, affected: result.count });
   }
 
-  const check = await requirePermission('post:update');
+  // 发布与批量发布需要发布权限；转草稿只需编辑权限
+  const required = action === 'publish' ? 'post:publish' : 'post:update';
+  const check = await requirePermission(required);
   if (check) return check;
 
   if (action === 'draft') {

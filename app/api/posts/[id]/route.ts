@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
-import { requireSession, requirePermission, slugify } from '@/lib/api-auth';
+import { requireSession, requirePermission, hasPermission, slugify } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
@@ -105,6 +105,13 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
 
   const nextStatus = input.status ?? existing.status;
+  // 发布 / 定时发布需要 post:publish，避免仅能编辑的角色绕过审核直接上线
+  if ((nextStatus === 'PUBLISHED' || nextStatus === 'SCHEDULED')) {
+    const session = await auth();
+    if (!hasPermission(session, 'post:publish')) {
+      return NextResponse.json({ error: '当前角色不能直接发布 请提交审核' }, { status: 403 });
+    }
+  }
   const nextTitle = (input.title ?? existing.title ?? '').trim();
   if (nextStatus === 'PUBLISHED' && !nextTitle) {
     return NextResponse.json({ error: '发布前请填写文章标题' }, { status: 400 });

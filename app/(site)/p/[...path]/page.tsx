@@ -14,7 +14,23 @@ interface Props {
 async function matchRoute(path: string[]): Promise<(FrontendRouteDef & { pluginSlug: string }) | null> {
   const routes = await getPluginFrontendRoutes();
   const joined = path.join('/');
-  return routes.find((r) => r.path.replace(/^\/+/, '') === joined) ?? null;
+
+  // 兼容插件把插件 slug 一起写进 path 的声明方式
+  const direct = routes.find((r) => r.path.replace(/^\/+/, '') === joined);
+  if (direct) return direct;
+
+  // 文档约定：/p/<插件slug>/<path>，宿主负责拼接插件 slug 后匹配
+  if (path.length > 1) {
+    const [pluginSlug, ...rest] = path;
+    const subPath = rest.join('/');
+    return (
+      routes.find(
+        (r) => r.pluginSlug === pluginSlug && r.path.replace(/^\/+/, '') === subPath
+      ) ?? null
+    );
+  }
+
+  return null;
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {

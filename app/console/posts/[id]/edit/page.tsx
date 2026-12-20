@@ -6,6 +6,7 @@ import { auth } from '@/lib/auth';
 import { redirect } from 'next/navigation';
 import PostEditor from '@/components/admin/PostEditor';
 import type { PostEditorInitial } from '@/components/admin/PostEditor';
+import { hasPermission } from '@/lib/api-auth';
 
 export const metadata: Metadata = { title: '编辑文章' };
 
@@ -49,5 +50,12 @@ export default async function EditPostPage({ params }: { params: Promise<{ id: s
     initial = null;
   }
 
-  return <PostEditor mode="edit" postId={id} initial={initial} />;
+  return (
+    <PostEditor
+      mode="edit"
+      postId={id}
+      initial={initial}
+      canPublish={hasPermission(session, 'post:publish')}
+    />
+  );
 }

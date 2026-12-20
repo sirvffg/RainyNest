@@ -13,6 +13,8 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   { name: 'post:create', displayName: '创建文章', group: '内容' },
   { name: 'post:update', displayName: '更新文章', group: '内容' },
   { name: 'post:delete', displayName: '删除文章', group: '内容' },
+  { name: 'post:publish', displayName: '发布文章（免审核）', group: '内容' },
+  { name: 'post:review', displayName: '审核文章投稿', group: '内容' },
   { name: 'page:get', displayName: '查看页面（含草稿预览）', group: '内容' },
   { name: 'page:create', displayName: '创建页面', group: '内容' },
   { name: 'page:update', displayName: '更新页面', group: '内容' },
@@ -80,6 +82,7 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   editor: [
     'post:create', 'post:update', 'post:delete',
+    'post:publish', 'post:review',
     'page:get', 'page:create', 'page:update', 'page:delete',
     'category:create', 'category:update', 'category:delete',
     'tag:create', 'tag:update', 'tag:delete',
@@ -98,6 +101,11 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'post:create', 'post:update',
     'photo:upload',
     'console:login', 'console:access',
+  ],
+  // 信任作者：免审核，可直接发布自己的文章（个人中心投稿）
+  trusted_author: [
+    'post:create', 'post:update', 'post:publish',
+    'photo:upload',
   ],
   viewer: [],
 };
@@ -119,7 +127,8 @@ async function main() {
   const roles = [
     { name: 'administrator', displayName: '超级管理员', builtIn: true, forbidConsole: false, description: '拥有所有权限' },
     { name: 'editor', displayName: '编辑', builtIn: true, forbidConsole: false, description: '内容管理' },
-    { name: 'author', displayName: '作者', builtIn: true, forbidConsole: false, description: '只能管理自己的内容' },
+    { name: 'author', displayName: '作者', builtIn: true, forbidConsole: false, description: '投稿需审核，只能管理自己的草稿' },
+    { name: 'trusted_author', displayName: '信任作者', builtIn: true, forbidConsole: true, description: '个人中心投稿可直接发布，无需审核' },
     { name: 'viewer', displayName: '访客用户', builtIn: true, forbidConsole: true, description: '注册用户默认角色' },
   ];
   const roleMap = new Map<string, string>();
@@ -130,7 +139,7 @@ async function main() {
     roleMap.set(role.name, r.id);
     if (!existed) createdRoles.add(role.name);
   }
-  console.log('[Seed] ✓ 4 个内置角色');
+  console.log(`[Seed] ✓ ${roles.length} 个内置角色`);
 
   // 3. 角色权限绑定：仅对新建的角色写入初始矩阵
   // 已存在的内置角色权限以后台调整结果为准，重跑 seed 不覆盖
@@ -147,6 +156,23 @@ async function main() {
     }
   }
   console.log('[Seed] ✓ 角色权限绑定');
+
+  // 3.1 后加的权限点补齐：只给内置编辑角色补发布/审核权限，不覆盖后台的其他调整
+  const BOOTSTRAP_ROLE_PERMISSIONS: Record<string, string[]> = {
+    editor: ['post:publish', 'post:review'],
+  };
+  for (const [roleName, permNames] of Object.entries(BOOTSTRAP_ROLE_PERMISSIONS)) {
+    const roleId = roleMap.get(roleName);
+    if (!roleId) continue;
+    const perms = await db.permission.findMany({ where: { name: { in: permNames } } });
+    for (const perm of perms) {
+      await db.rolePermission.upsert({
+        where: { roleId_permissionId: { roleId, permissionId: perm.id } },
+        update: {},
+        create: { roleId, permissionId: perm.id },
+      });
+    }
+  }
 
   // 3.5 清理已下线的权限点（插件角色模板仍引用的保留）
   const removed = await db.permission.deleteMany({

@@ -10,6 +10,25 @@ import { db } from '../prisma';
 import { sendMail } from '../mailer';
 import { normalizePhone, sendSms } from '../sms';
 import { getMailTemplateDef, getMailTemplateOverride, fillTemplate, wrapMailHtml } from './templates';
+import {
+  getNotificationPrefs,
+  sceneNotificationType,
+  createInAppNotification,
+  NOTIFICATION_TYPE_DEFS,
+  NOTIFICATION_CHANNELS,
+  defaultNotificationPrefs,
+  saveNotificationPrefs,
+  findUserByEmail,
+} from './inbox';
+
+export {
+  createInAppNotification,
+  NOTIFICATION_TYPE_DEFS,
+  NOTIFICATION_CHANNELS,
+  defaultNotificationPrefs,
+  saveNotificationPrefs,
+  findUserByEmail,
+};
 
 export type NotifyScene =
   | 'code'
@@ -46,6 +65,8 @@ export interface NotifyResult {
 export interface NotifyTargets {
   email?: string | null;
   phone?: string | null;
+  /** 收件用户 ID：提供时按该用户的「通知类型 × 邮件/短信」偏好过滤 */
+  userId?: string | null;
 }
 
 /** 组装模板变量：所有场景共用 siteName / siteUrl，其余按场景补充 */
@@ -187,16 +208,23 @@ async function dispatch(message: NotifyMessage, targets: NotifyTargets): Promise
   return result;
 }
 
-/** 给单个用户发通知：邮件始终发送，短信需在设置里开启「用户通知发短信」 */
+/** 给单个用户发通知：邮件始终发送，短信需在设置里开启「用户通知发短信」；同时遵循用户自己的渠道偏好 */
 export async function notifyUser(
   message: NotifyMessage,
   targets: NotifyTargets
 ): Promise<NotifyResult> {
   const site = await getSiteSetting();
-  return dispatch(message, {
-    email: targets.email,
-    phone: site.smsUserNotifyEnabled ? targets.phone : null,
-  });
+  let email = targets.email;
+  let phone = site.smsUserNotifyEnabled ? targets.phone : null;
+
+  const type = sceneNotificationType(message.scene);
+  if (targets.userId && type) {
+    const prefs = await getNotificationPrefs(targets.userId);
+    if (!prefs[type].email) email = null;
+    if (!prefs[type].sms) phone = null;
+  }
+
+  return dispatch(message, { email, phone });
 }
 
 /** 给非注册联系人发通知（友链申请人等）：邮箱与手机都按站点通道能力发送，不受用户短信开关影响 */
@@ -211,19 +239,26 @@ export async function notifyContact(
 export async function getSiteOwnerContact(): Promise<NotifyTargets> {
   const owner = await db.user.findFirst({
     where: { siteOwner: true },
-    select: { email: true, phone: true },
+    select: { id: true, email: true, phone: true },
   });
-  return { email: owner?.email ?? null, phone: owner?.phone ?? null };
+  return { userId: owner?.id ?? null, email: owner?.email ?? null, phone: owner?.phone ?? null };
 }
 
 /** 给站长发通知：站长用户的邮箱 + 手机号（短信需开启「站长通知发短信」），未设置站长时回退站点设置 */
 export async function notifyAdmins(message: NotifyMessage): Promise<NotifyResult> {
   const site = await getSiteSetting();
   const owner = await getSiteOwnerContact();
-  return dispatch(message, {
-    email: owner.email || site.email,
-    phone: site.smsNotifyEnabled ? owner.phone || site.adminPhone : null,
-  });
+  let email = owner.email || site.email;
+  let phone = site.smsNotifyEnabled ? owner.phone || site.adminPhone : null;
+
+  const type = sceneNotificationType(message.scene);
+  if (owner.userId && type) {
+    const prefs = await getNotificationPrefs(owner.userId);
+    if (!prefs[type].email) email = null;
+    if (!prefs[type].sms) phone = null;
+  }
+
+  return dispatch(message, { email, phone });
 }
 
 /** 发送验证码（邮箱 / 手机），供 lib/verification.ts 统一调用 */

@@ -10,14 +10,19 @@ const { auth } = NextAuth(authConfig);
 export default auth((req) => {
   const { pathname } = req.nextUrl;
 
-  // ① 保护后台 /console/* 路由
-  if (pathname.startsWith('/console')) {
+  // ① 保护后台 /console/* 与个人中心 /uc/* 路由
+  if (pathname.startsWith('/console') || pathname.startsWith('/uc')) {
     const session = req.auth;
 
     if (!session?.user) {
       const signInUrl = new URL('/signin', req.url);
       signInUrl.searchParams.set('redirect', pathname);
       return NextResponse.redirect(signInUrl);
+    }
+
+    // 个人中心只要求登录，不再做额外权限判断
+    if (pathname.startsWith('/uc')) {
+      return NextResponse.next();
     }
 
     const roles = session.user.roles || [];
@@ -43,5 +48,5 @@ export default auth((req) => {
 });
 
 export const config = {
-  matcher: ['/console/:path*'],
+  matcher: ['/console/:path*', '/uc/:path*'],
 };

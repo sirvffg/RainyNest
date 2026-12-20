@@ -28,6 +28,10 @@ const nextConfig: NextConfig = {
       static: 20,
     },
   },
+  // 旧个人页面已迁移到个人中心
+  async redirects() {
+    return [{ source: '/profile', destination: '/uc/profile', permanent: true }];
+  },
   // 插件 customApi 的根路径映射（rss-feed 预装，固定映射）
   async rewrites() {
     return {
