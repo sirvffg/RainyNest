@@ -1,7 +1,7 @@
 'use client';
 // components/comment/CommentEditor.tsx — 评论富文本编辑器（TipTap）
 // 输出 HTML，服务端渲染时统一走白名单清洗；图片只允许站内上传地址
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useReducer, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { COMMENT_EMOJIS } from './utils';
+import { uploadFile } from '@/lib/upload/client';
 import { LOTTIE_LIBRARIES, type LottieEmoji, type LottieEmojiLibrary } from '@/lib/comment/lottie-emojis';
 import { LottieEmojiScope } from './LottieEmoji';
 
@@ -53,6 +54,13 @@ export interface CommentEditorProps {
   uploadMaxSize?: number;
   enableEmoji?: boolean;
   onError?: (message: string) => void;
+  /** 提交时批量上传图片的进度：0-100，结束传 null */
+  onUploadProgress?: (percent: number | null) => void;
+}
+
+export interface CommentEditorHandle {
+  /** 提交前把待上传图片传上去并替换为站内地址，返回更新后的 HTML */
+  flushPendingUploads: () => Promise<string>;
 }
 
 const BTN_CLS =
@@ -60,6 +68,12 @@ const BTN_CLS =
 // 浮层定位：移动端固定为底部弹层（绝对定位 w-80 会溢出窄屏），md 起恢复锚定面板
 const POPOVER_CLS =
   'anim-fade-in-up fixed inset-x-2 bottom-2 z-[130] rounded-lg border border-line bg-bg p-2 shadow-xl md:absolute md:inset-auto md:left-0 md:top-full md:mt-1 md:shadow-lg';
+
+/** 从正文 HTML 中移除指定 blob 预览图（预览文件丢失时兜底） */
+function stripBlobImage(html: string, blobUrl: string): string {
+  const escaped = blobUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return html.replace(new RegExp(`<img[^>]*src="${escaped}"[^>]*>`, 'gi'), '');
+}
 
 /** 表情面板单元：默认只显示静态缩略图，鼠标悬停时才播放动画（GIF 直接换图，Lottie 懒加载） */
 function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => void }) {
@@ -109,7 +123,7 @@ function LottieEmojiTile({ item, onPick }: { item: LottieEmoji; onPick: () => vo
   );
 }
 
-export default function CommentEditor({
+const CommentEditor = forwardRef<CommentEditorHandle, CommentEditorProps>(function CommentEditor({
   value,
   onChange,
   placeholder = '写下你的评论...',
@@ -119,9 +133,14 @@ export default function CommentEditor({
   uploadMaxSize = 5,
   enableEmoji = true,
   onError,
-}: CommentEditorProps) {
+  onUploadProgress,
+}, ref) {
   const [, force] = useReducer((n: number) => n + 1, 0);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  // 待上传图片：blob 预览地址 → 原始文件，点击发表评论时才真正上传
+  const pendingRef = useRef<Map<string, File>>(new Map());
+  const [pendingCount, setPendingCount] = useState(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
   // 标签：static 为系统表情，其余为各动态表情库的库名
   const [emojiTab, setEmojiTab] = useState<string>('static');
@@ -218,40 +237,105 @@ export default function CommentEditor({
     return () => document.removeEventListener('mousedown', onDown);
   }, [emojiOpen]);
 
-  async function handleUpload(files: FileList | null) {
+  // 选图只做本地预览：插入 blob 图片并暂存文件，点击「发表评论」时才上传
+  function handleUpload(files: FileList | null) {
     if (!files?.length || !editor) return;
-    setUploading(true);
-    try {
-      for (const file of Array.from(files)) {
-        if (!/^image\/(jpeg|png|gif|webp|avif)$/.test(file.type)) {
-          onError?.('仅支持 JPEG / PNG / GIF / WebP / AVIF 图片');
-          continue;
-        }
-        if (file.size > uploadMaxSize * 1024 * 1024) {
-          onError?.(`图片不能超过 ${uploadMaxSize}MB`);
-          continue;
-        }
-        const form = new FormData();
-        form.append('file', file);
-        const res = await fetch('/api/comments/upload', { method: 'POST', body: form });
-        const data = await res.json().catch(() => null);
-        if (!res.ok) {
-          onError?.(data?.error || '图片上传失败');
-          continue;
-        }
-        editor
-          .chain()
-          .focus()
-          .setImage({ src: data.url as string, alt: file.name.replace(/\.[^.]+$/, '') })
-          .run();
+    for (const file of Array.from(files)) {
+      if (!/^image\/(jpeg|png|gif|webp|avif)$/.test(file.type)) {
+        onError?.('仅支持 JPEG / PNG / GIF / WebP / AVIF 图片');
+        continue;
       }
-    } catch {
-      onError?.('图片上传失败 请稍后再试');
+      if (file.size > uploadMaxSize * 1024 * 1024) {
+        onError?.(`图片不能超过 ${uploadMaxSize}MB`);
+        continue;
+      }
+      const blobUrl = URL.createObjectURL(file);
+      pendingRef.current.set(blobUrl, file);
+      editor
+        .chain()
+        .focus()
+        .setImage({ src: blobUrl, alt: file.name.replace(/\.[^.]+$/, '') })
+        .run();
+    }
+    setPendingCount(pendingRef.current.size);
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  /** 提交前统一上传待加入的图片，并把正文中的 blob 地址替换成站内地址 */
+  const flushPendingUploads = useCallback(async (): Promise<string> => {
+    if (!editor) return value;
+    let html = editor.getHTML();
+    // 只认图片 src 里的 blob 预览地址，避免正文普通文字被误判
+    const blobUrls = Array.from(
+      new Set((html.match(/src="(blob:[^"]+)"/g) ?? []).map((m) => m.slice(5, -1)))
+    );
+
+    // 已被用户删掉的预览图不再上传，及时释放内存
+    for (const url of Array.from(pendingRef.current.keys())) {
+      if (!blobUrls.includes(url)) {
+        pendingRef.current.delete(url);
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (blobUrls.length === 0) {
+      setPendingCount(0);
+      return html;
+    }
+
+    setUploading(true);
+    setUploadProgress(0);
+    onUploadProgress?.(0);
+    try {
+      for (let i = 0; i < blobUrls.length; i += 1) {
+        const blobUrl = blobUrls[i];
+        const file = pendingRef.current.get(blobUrl);
+        if (!file) {
+          // 预览对应的文件已丢失，从正文剔除，避免把 blob 地址提交上去
+          html = stripBlobImage(html, blobUrl);
+          continue;
+        }
+        const data = await uploadFile(file, {
+          endpoint: '/api/upload?scene=comment',
+          onProgress: (percent) => {
+            const overall = Math.round(((i + percent / 100) / blobUrls.length) * 100);
+            setUploadProgress(overall);
+            onUploadProgress?.(overall);
+          },
+        });
+        html = html.split(blobUrl).join(data.url);
+        pendingRef.current.delete(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+      }
+      // 同步编辑器与表单内容，避免提交后仍保留 blob 预览地址
+      editor.commands.setContent(html, { emitUpdate: false });
+      const finalHtml = editor.getHTML();
+      onChangeRef.current(finalHtml, editor.getText());
+      setPendingCount(0);
+      return finalHtml;
+    } catch (err) {
+      // 已上传成功的图片先替换回正文，失败的那张保留本地预览便于重试
+      if (html !== editor.getHTML()) {
+        editor.commands.setContent(html, { emitUpdate: false });
+        onChangeRef.current(editor.getHTML(), editor.getText());
+      }
+      setPendingCount(pendingRef.current.size);
+      throw err;
     } finally {
       setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
+      onUploadProgress?.(null);
     }
-  }
+  }, [editor, value, onUploadProgress]);
+
+  useImperativeHandle(ref, () => ({ flushPendingUploads }), [flushPendingUploads]);
+
+  // 卸载时释放还没上传的预览地址
+  useEffect(() => {
+    const pending = pendingRef.current;
+    return () => {
+      for (const url of pending.keys()) URL.revokeObjectURL(url);
+      pending.clear();
+    };
+  }, []);
 
   function applyLink() {
     if (!editor) return;
@@ -414,20 +498,24 @@ export default function CommentEditor({
           <>
             <button
               type="button"
-              title="上传图片"
+              title={pendingCount > 0 ? '点击发表评论时自动上传' : '插入图片'}
               onClick={() => fileRef.current?.click()}
               disabled={uploading}
               className={`${BTN_CLS} disabled:opacity-50`}
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
             </button>
+            {uploading && <span className="text-[11px] text-fg-muted">{uploadProgress}%</span>}
+            {!uploading && pendingCount > 0 && (
+              <span className="text-[11px] text-fg-muted">待上传 {pendingCount}</span>
+            )}
             <input
               ref={fileRef}
               type="file"
               accept="image/jpeg,image/png,image/gif,image/webp,image/avif"
               multiple
               hidden
-              onChange={(e) => void handleUpload(e.target.files)}
+              onChange={(e) => handleUpload(e.target.files)}
             />
           </>
         )}
@@ -438,4 +526,6 @@ export default function CommentEditor({
       <EditorContent editor={editor} style={{ ['--rn-editor-min' as string]: `${minHeight}px` }} />
     </div>
   );
-}
+});
+
+export default CommentEditor;

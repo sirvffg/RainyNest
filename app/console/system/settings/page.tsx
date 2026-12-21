@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   FileCode2,
   Globe,
+  HardDrive,
   Link2,
   Loader2,
   Mail,
@@ -19,6 +22,7 @@ import {
   Rss,
   ScanFace,
   UserRound,
+  Zap,
 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
@@ -26,6 +30,26 @@ import ImageInput from '@/components/admin/ImageInput';
 import Select from '@/components/admin/Select';
 
 type SettingsMap = Record<string, unknown>;
+
+/** 存储策略行（来自 GET /api/console/settings 的 storagePolicies） */
+interface StoragePolicyRow {
+  id: string;
+  name: string;
+  displayName: string;
+  provider: string;
+  maxSize: number;
+  isDefault: boolean;
+  enabled: boolean;
+  priority: number;
+  available: boolean;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
 
 const TABS = [
   { key: 'basic', label: '基本', icon: Globe },
@@ -36,6 +60,7 @@ const TABS = [
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: '通知', icon: Mail },
   { key: 'captcha', label: '安全验证', icon: ScanFace },
+  { key: 'attachment', label: '附件', icon: HardDrive },
   { key: 'security', label: '登录/运维', icon: ShieldCheck },
   { key: 'appearance', label: '外观', icon: Palette },
 ] as const;
@@ -122,6 +147,13 @@ function SettingsContent() {
   const [settings, setSettings] = useState<SettingsMap>({});
   // 接口返回的 canEdit：没有「更改设置」权限时整个界面只读
   const canEdit = settings.canEdit === true;
+  // 附件页运行时数据：存储用量与策略列表（只读展示 + 策略操作）
+  const policies = Array.isArray(settings.storagePolicies)
+    ? (settings.storagePolicies as StoragePolicyRow[])
+    : [];
+  const storageUsage = (settings.storageUsage ?? {}) as { usedBytes?: number; quotaMb?: number };
+  const usedBytes = Number(storageUsage.usedBytes) || 0;
+  const quotaMb = Number(storageUsage.quotaMb) || 0;
   // 发件箱子分页：smtp | aliyun | tencent | api
   const mailChannel = (
     ['smtp', 'aliyun', 'tencent', 'api'].includes(String(settings.mailProvider))
@@ -132,6 +164,7 @@ function SettingsContent() {
   const [saving, setSaving] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [testingSms, setTestingSms] = useState(false);
+  const [testingScan, setTestingScan] = useState(false);
   // 顶部保存按钮渲染到控制台 header 右侧
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -350,6 +383,68 @@ function SettingsContent() {
       toast('短信通道测试失败', 'error');
     }
     setTestingSms(false);
+  }
+
+  // 病毒扫描连通性测试：同样先保存再探测，避免测到旧配置
+  async function handleTestVirusScan() {
+    if (testingScan) return;
+    setTestingScan(true);
+    try {
+      await handleSave();
+      const res = await fetch('/api/console/settings/test-virus-scan', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      toast(data?.message || (data?.ok ? 'ClamAV 可用' : 'ClamAV 不可用'), data?.ok ? 'success' : 'error');
+    } catch {
+      toast('ClamAV 测试失败', 'error');
+    }
+    setTestingScan(false);
+  }
+
+  // 存储策略：保存单条策略字段
+  async function savePolicy(payload: Record<string, unknown>) {
+    try {
+      const res = await fetch('/api/console/storage-policies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '保存失败');
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '保存存储策略失败', 'error');
+    }
+  }
+
+  // 调整提供者尝试顺序：重新编号 priority（越大越优先）
+  async function movePolicy(index: number, dir: -1 | 1) {
+    const list = [...policies];
+    const target = index + dir;
+    if (target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target], list[index]];
+    for (let i = 0; i < list.length; i++) {
+      await savePolicy({ id: list[i].id, priority: (list.length - i) * 10 });
+    }
+  }
+
+  // 设为默认策略 / 主动探测提供者
+  async function handlePolicyAction(id: string, action: 'default' | 'probe') {
+    try {
+      const res = await fetch('/api/console/storage-policies', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '操作失败');
+      toast(
+        action === 'default' ? '已设为默认策略' : data?.message || '提供者可用',
+        'success'
+      );
+      if (action === 'default') await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '操作失败', 'error');
+    }
   }
 
   function text(key: string, label: string, placeholder?: string) {
@@ -1357,6 +1452,208 @@ function SettingsContent() {
                     ))
                   )}
                 </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'attachment' && (
+            <>
+              <p className="text-sm font-medium">上传</p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                {numberField(
+                  'uploadMaxSizeMb',
+                  '单文件大小上限',
+                  '通用附件上限 MB 范围 1 到 512 超过 8MB 自动分片上传 评论图片仍按评论设置',
+                  1,
+                  512
+                )}
+                {numberField(
+                  'storageQuotaMb',
+                  '存储配额（MB）',
+                  '所有附件记录大小之和的上限 0 表示不限制 超出后拒绝新上传',
+                  0,
+                  1048576
+                )}
+              </div>
+              <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs text-fg-muted">
+                已用 {formatBytes(usedBytes)}
+                {quotaMb > 0 ? ` / 配额 ${quotaMb}MB` : ' · 未设置配额'}
+                {quotaMb > 0 && (
+                  <span className="ml-2">
+                    （{Math.min(100, Math.round((usedBytes / (quotaMb * 1024 * 1024)) * 100))}%）
+                  </span>
+                )}
+              </div>
+              {toggleRow('uploadDedupeEnabled', '启用秒传去重', '相同内容与大小的附件直接复用 不重复落盘')}
+              <p className="text-xs text-fg-muted">修改后立即生效 已上传的附件不受影响</p>
+
+              <p className="pt-2 text-sm font-medium">存储策略</p>
+              <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                上传按优先级从上到下尝试 某个提供者失败会冷却 60 秒并自动换下一个 全部失败时回退本地存储
+              </div>
+              {policies.length === 0 ? (
+                <div className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                  暂无存储策略 安装带存储能力的插件后会自动登记
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {policies.map((policy, index) => (
+                    <div
+                      key={policy.id}
+                      className="flex flex-wrap items-center gap-2 rounded border border-line bg-bg px-3.5 py-2.5 transition-all duration-200 hover:border-primary/40"
+                    >
+                      <span className="text-xs text-fg-muted">{index + 1}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{policy.displayName}</span>
+                        <span className="block truncate text-[11px] text-fg-muted">
+                          {policy.provider === 'local' ? '本地磁盘' : `插件提供者 ${policy.provider}`}
+                          {policy.maxSize > 0 ? ` · 单文件上限 ${formatBytes(policy.maxSize)}` : ''}
+                        </span>
+                      </span>
+                      {policy.isDefault && (
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">默认</span>
+                      )}
+                      {!policy.available && (
+                        <span className="rounded bg-bg-secondary px-1.5 py-0.5 text-[11px] text-fg-muted">未注册</span>
+                      )}
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[11px] ${
+                          policy.enabled ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
+                        }`}
+                      >
+                        {policy.enabled ? '已启用' : '已停用'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void movePolicy(index, -1)}
+                          disabled={index === 0 || !canEdit}
+                          title="提高优先级"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90 disabled:opacity-40"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void movePolicy(index, 1)}
+                          disabled={index === policies.length - 1 || !canEdit}
+                          title="降低优先级"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90 disabled:opacity-40"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        {policy.provider !== 'local' && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePolicyAction(policy.id, 'probe')}
+                            disabled={!canEdit || !policy.available}
+                            title="上传一张 1x1 PNG 探测可用性"
+                            className="rounded px-2 py-1 text-[11px] text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-95 disabled:opacity-40"
+                          >
+                            测试
+                          </button>
+                        )}
+                        {!policy.isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePolicyAction(policy.id, 'default')}
+                            disabled={!canEdit}
+                            className="rounded px-2 py-1 text-[11px] text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-95 disabled:opacity-40"
+                          >
+                            设为默认
+                          </button>
+                        )}
+                        <Toggle
+                          checked={policy.enabled}
+                          disabled={!canEdit}
+                          onChange={(v) => void savePolicy({ id: policy.id, enabled: v })}
+                          label={`启用 ${policy.displayName}`}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <p className="pt-2 text-sm font-medium">防盗链</p>
+              <div
+                className={`flex items-center justify-between gap-4 rounded border border-line bg-bg px-4 py-3 transition-all duration-200 ${
+                  settings.hotlinkEnvForced === true ? 'opacity-70' : 'hover:border-primary/40'
+                }`}
+              >
+                <span>
+                  <span className="block text-sm">启用防盗链</span>
+                  <span className="mt-0.5 block text-xs text-fg-muted">
+                    {settings.hotlinkEnvForced === true
+                      ? '已通过环境变量 UPLOAD_HOTLINK_PROTECTION=1 强制开启 后台开关不可修改'
+                      : '开启后站外引用返回 403 无 Referer 的直链与 RSS 阅读器仍放行 反代与 www 域名自动视为同站'}
+                  </span>
+                </span>
+                <Toggle
+                  checked={settings.hotlinkEnvForced === true || settings.hotlinkProtectionEnabled === true}
+                  disabled={settings.hotlinkEnvForced === true}
+                  onChange={(v) => set('hotlinkProtectionEnabled', v)}
+                  label="启用防盗链"
+                />
+              </div>
+              {textarea(
+                'hotlinkAllowlist',
+                '防盗链豁免域名',
+                '每行一个 例如 cdn.example.com 或 *.example.com 站点自身域名与 logo favicon 自动豁免'
+              )}
+
+              <p className="pt-2 text-sm font-medium">生命周期</p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                {numberField(
+                  'attachmentOrphanRetentionHours',
+                  '孤儿附件保留',
+                  '上传后超过该时长仍无人引用则移入回收站 单位小时',
+                  1,
+                  720
+                )}
+                {numberField(
+                  'attachmentTrashRetentionHours',
+                  '回收站保留',
+                  '进入回收站超过该时长且无人引用后物理删除 单位小时',
+                  1,
+                  720
+                )}
+              </div>
+              <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                孤儿每小时扫描一次 回收站每小时清理一次 修改后在下一轮任务生效
+              </div>
+
+              <p className="pt-2 text-sm font-medium">上传病毒扫描</p>
+              {toggleRow(
+                'virusScanEnabled',
+                '启用 ClamAV 扫描',
+                '开启后所有上传在落盘前扫描 未部署扫描服务时保持关闭'
+              )}
+              {(settings.virusScanEnabled === true || Boolean(settings.virusScanHost)) && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('virusScanHost', 'ClamAV 主机', '例如 127.0.0.1 仅填内网或本机地址')}
+                    {numberField('virusScanPort', 'ClamAV 端口', 'clamd 的 TCP 端口 默认 3310', 1, 65535)}
+                    {numberField('virusScanTimeoutMs', '扫描超时', '单次扫描超时毫秒 默认 10000', 1000, 60000)}
+                  </div>
+                  {toggleRow('virusScanRequired', '扫描不可用时拒绝上传', '关闭时扫描服务异常会放行 开启后一律拒绝')}
+                  <button
+                    type="button"
+                    onClick={() => void handleTestVirusScan()}
+                    disabled={testingScan || !canEdit}
+                    className="inline-flex items-center gap-2 rounded border border-line px-3.5 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {testingScan ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+                    {testingScan ? '测试中' : '测试连接'}
+                  </button>
+                </>
+              )}
+              <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                保存后立即生效 环境变量 CLAMAV_HOST 仍可作为兜底 扫描服务需自行部署并保持病毒库更新
+              </div>
+
+              <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
+                评论图片大小在「评论」页配置 附件默认公开直读 需要限制访问的附件在附件库里设为私密后使用签名地址
               </div>
             </>
           )}

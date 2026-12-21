@@ -130,20 +130,43 @@ function BackupContent() {
     setRestoring(true);
     setRestoreTip('');
     try {
-      const form = new FormData();
-      form.append('file', restoreFile);
-      const res = await fetch('/api/console/backup/restore', { method: 'POST', body: form });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || `恢复失败 (${res.status})`);
+      // 原始字节流直传：服务端边收边落临时文件，不受固定大小上限限制
+      const data = await new Promise<{ ok: boolean; status: number; body: Record<string, unknown> }>(
+        (resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/console/backup/restore');
+          xhr.responseType = 'text';
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.setRequestHeader('X-Filename', encodeURIComponent(restoreFile.name));
+          xhr.upload.onprogress = (event) => {
+            if (!event.lengthComputable) return;
+            const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+            setRestoreTip(`上传中 ${percent}%`);
+          };
+          xhr.onload = () => {
+            let body: Record<string, unknown> = {};
+            try {
+              body = JSON.parse(xhr.responseText) as Record<string, unknown>;
+            } catch {
+              /* 非 JSON 响应 */
+            }
+            resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, body });
+          };
+          xhr.onerror = () => reject(new Error('网络异常，恢复失败'));
+          xhr.send(restoreFile);
+        }
+      );
+      if (!data.ok) throw new Error(String(data.body?.error || `恢复失败 (${data.status})`));
       toast('数据库已恢复');
       setRestoreTip(
-        `${data.message || '恢复完成'}；恢复前的自动备份为 ${data.preBackup || '未知'}`
+        `${data.body.message || '恢复完成'}；恢复前的自动备份为 ${data.body.preBackup || '未知'}`
       );
       setRestoreFile(null);
       if (fileRef.current) fileRef.current.value = '';
       await load();
     } catch (err) {
       toast(err instanceof Error ? err.message : '恢复失败', 'error');
+      setRestoreTip('');
     }
     setRestoring(false);
     setConfirmRestore(false);

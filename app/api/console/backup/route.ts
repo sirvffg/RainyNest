@@ -1,7 +1,7 @@
 // app/api/console/backup/route.ts — 备份管理（列表 / 创建 / 删除 / 下载）
 import { NextResponse, NextRequest } from 'next/server';
 import { requireSession } from '@/lib/api-auth';
-import { createBackup, deleteBackup, listBackups, zipBackup } from '@/lib/backup';
+import { createBackup, deleteBackup, listBackups, zipBackupStream } from '@/lib/backup';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -27,12 +27,12 @@ export async function GET(req: NextRequest) {
   const name = req.nextUrl.searchParams.get('name');
   if (name) {
     try {
-      const buffer = await zipBackup(name);
-      return new Response(new Uint8Array(buffer), {
+      const { stream, size } = await zipBackupStream(name);
+      return new Response(stream, {
         headers: {
           'Content-Type': 'application/zip',
           'Content-Disposition': `attachment; filename="rainynest-backup-${name}.zip"`,
-          'Content-Length': String(buffer.length),
+          'Content-Length': String(size),
         },
       });
     } catch (err) {

@@ -2,7 +2,9 @@
 // 通过 /momark/momark-editor.js 注册 <momark-editor>，离线加载全部资源
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { uploadFile as uploadToServer } from '@/lib/upload/client';
+import AttachmentPicker from '@/components/shared/AttachmentPicker';
 
 type MomarkUpload = (file: File, kind: string) => Promise<string> | string;
 
@@ -48,6 +50,11 @@ interface ToolbarContext {
 
 const PLUGIN_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>';
+
+// 宿主内置工具：从附件库插入图片（不是插件工具，id 固定且不与内置重名）
+const ATTACHMENT_TOOL_ID = 'rn-attachment-picker';
+const ATTACHMENT_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><circle cx="12" cy="13" r="2"/><path d="m14.5 10.5 2 2"/></svg>';
 
 // 单例加载：CSS + 模块脚本只注入一次
 let loader: Promise<void> | null = null;
@@ -105,13 +112,7 @@ function loadMomarkEditor(): Promise<void> {
 }
 
 async function uploadFile(file: File): Promise<string> {
-  const fd = new FormData();
-  fd.append('file', file);
-  const res = await fetch('/api/upload', { method: 'POST', body: fd });
-  const data = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
-  if (!res.ok || !data?.url) {
-    throw new Error(data?.error || '文件上传失败');
-  }
+  const data = await uploadToServer(file);
   return data.url;
 }
 
@@ -137,6 +138,8 @@ export default function MomarkEditor({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const elementRef = useRef<MomarkElement | null>(null);
+  // 附件库选择器（工具栏「附件库」入口打开）
+  const [pickerOpen, setPickerOpen] = useState(false);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const lastEmitted = useRef(value);
@@ -200,6 +203,7 @@ export default function MomarkEditor({
         elementRef.current = el;
 
         mountPluginTools(el);
+        mountAttachmentTool(el, () => setPickerOpen(true));
       })
       .catch((err) => {
         console.error('[MomarkEditor]', err);
@@ -217,11 +221,49 @@ export default function MomarkEditor({
   }, []);
 
   return (
-    <div
-      ref={hostRef}
-      className={`momark-editor-host anim-fade-in ${fill ? 'flex min-h-0 flex-1 flex-col' : ''}`}
-    />
+    <>
+      <div
+        ref={hostRef}
+        className={`momark-editor-host anim-fade-in ${fill ? 'flex min-h-0 flex-1 flex-col' : ''}`}
+      />
+      {/* 附件库选择：选中后插入 Markdown 图片语法 */}
+      <AttachmentPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="从附件库插入图片"
+        onSelect={(url) => {
+          const el = elementRef.current;
+          if (!el) return;
+          el.insertText(`\n![](${url})\n`);
+          el.focus();
+        }}
+      />
+    </>
   );
+}
+
+// 宿主内置工具：工具栏「附件库」按钮，点击唤起统一附件选择器
+function mountAttachmentTool(el: MomarkElement, openPicker: () => void) {
+  let attempt = 0;
+  const tryAdd = () => {
+    if (getToolIds(el).includes(ATTACHMENT_TOOL_ID)) return;
+    const added = el.addTool(
+      {
+        id: ATTACHMENT_TOOL_ID,
+        label: '附件库',
+        icon: ATTACHMENT_ICON,
+        tooltip: '从附件库插入图片',
+        onClick: () => openPicker(),
+      },
+      'emoji'
+    );
+    // 工具栏可能还没初始化完成 重试几次
+    if (!added && attempt < 8) {
+      attempt += 1;
+      window.setTimeout(tryAdd, 300);
+    }
+  };
+  tryAdd();
 }
 
 // 插件图标：仅接受内联 SVG，其余回退到内置拼图图标

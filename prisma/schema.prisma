@@ -377,9 +377,74 @@ model Attachment {
   storage    String   @default("local") // local | 插件提供者名称
   uploaderId String?
   uploader   User?    @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  // 内容 SHA-256：同内容同大小直接复用已有附件，避免重复落盘
+  hash       String?
+  // 生命周期：active 正常 | trashed 回收站（文件保留） | delete_failed 物理删除失败待重试
+  status     String   @default("active")
+  deletedAt  DateTime?
+  // 物理删除失败次数与下次重试时间（指数退避，最长 6 小时）
+  deleteAttempts Int      @default(0)
+  nextRetryAt    DateTime?
+  // 上传场景：attachment 通用附件 | comment 评论图片（写入时落盘目录不同）
+  scene      String   @default("attachment")
+  // 存储内的相对路径（本地为 uploads 下的相对路径，插件存储为对象 key），便于迁移与对账
+  path       String?
+  // 图片宽高（sharp 可用时按处理后的真实尺寸写入，其它附件为空）
+  width      Int?
+  height     Int?
+  // 可见性：public 直读 | private 需签名地址访问
+  visibility String   @default("public")
+  // 写入时使用的存储策略（决定提供者尝试顺序）
+  policyId   String?
+  policy     StoragePolicy? @relation(fields: [policyId], references: [id], onDelete: SetNull)
   createdAt  DateTime @default(now())
 
   @@index([createdAt])
+  @@index([hash])
+  @@index([status])
+  @@index([scene])
+  @@index([visibility])
+}
+
+// 存储策略：一个存储后端 = 一条策略（provider 可为 local 或插件提供者名称）
+// 上传按 priority 从大到小依次尝试，enabled=false 的策略直接跳过
+model StoragePolicy {
+  id          String   @id @default(cuid())
+  // 唯一标识（由提供者名称生成，保证同名策略只有一条）
+  name        String   @unique
+  displayName String
+  provider    String   @default("local")
+  config      String   @default("{}")
+  // 该策略的单文件上限（字节，0 表示沿用后台「设置 → 附件」的全局上限）
+  maxSize     Int      @default(0)
+  isDefault   Boolean  @default(false)
+  enabled     Boolean  @default(true)
+  hidden      Boolean  @default(false)
+  priority    Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  attachments Attachment[]
+
+  @@index([isDefault])
+  @@index([hidden])
+  @@index([priority])
+}
+
+// 附件操作审计：上传 / 回收 / 恢复 / 物理删除 / 可见性变更都记一条，便于排查误删
+model AttachmentLog {
+  id           String   @id @default(cuid())
+  attachmentId String?
+  url          String
+  // upload | trash | restore | purge | delete_failed | visibility
+  action       String
+  actorId      String?
+  detail       String?
+  createdAt    DateTime @default(now())
+
+  @@index([attachmentId])
+  @@index([createdAt])
+  @@index([action])
 }
 
 model Moment {
@@ -609,6 +674,24 @@ model SiteSetting {
   commentCaptchaEnabled   Boolean @default(true)  // 评论人机验证场景开关（受全站总开关约束）
   turnstileSiteKey        String?
   turnstileSecretKey      String?
+  // 附件设置（后台「设置 → 附件」页统一配置，保存后立即生效）
+  uploadMaxSizeMb               Int     @default(50)  // 通用附件单文件上限（评论图片仍用评论设置）
+  uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
+  attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时
+  attachmentOrphanRetentionHours Int    @default(24)  // 孤儿附件移入回收站前保留小时
+  // 全站附件存储配额（MB，0 表示不限制）；按附件记录大小累加，含回收站
+  storageQuotaMb                Int     @default(0)
+  // 私有附件签名地址的密钥：首次生成私有附件时自动写入，留空自动生成
+  uploadSignSecret              String?
+  // 防盗链（环境变量 UPLOAD_HOTLINK_PROTECTION=1 时强制开启，后台开关置灰）
+  hotlinkProtectionEnabled Boolean @default(false)
+  hotlinkAllowlist         String? // 换行分隔的豁免域名，支持 *.example.com；站点 logo 与 favicon 自动豁免
+  // 上传病毒扫描（ClamAV，后台可配；环境变量作为兜底）
+  virusScanEnabled        Boolean @default(false)
+  virusScanHost           String?
+  virusScanPort           Int     @default(3310)
+  virusScanRequired       Boolean @default(false) // 扫描服务不可用时是否拒绝上传
+  virusScanTimeoutMs      Int     @default(10000)
 
   // 友链页是否显示评论区
   linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区

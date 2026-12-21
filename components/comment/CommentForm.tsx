@@ -1,7 +1,7 @@
 // components/comment/CommentForm.tsx — 评论表单：登录/匿名、富文本编辑、验证码、草稿
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -16,7 +16,14 @@ import type { CommentFieldDef } from '@/lib/plugin/types';
 import type { PublicCommentConfig } from '@/lib/comment/types';
 import { escapeHtml } from '@/lib/comment/text';
 import CaptchaField, { type CaptchaPayload } from '@/components/shared/CaptchaField';
-import CommentEditor from './CommentEditor';
+import CommentEditor, { type CommentEditorHandle } from './CommentEditor';
+
+// 待上传图片只存在于本地 blob 预览，草稿里必须剔除，否则刷新后是死链
+const PENDING_IMG_RE = /<img[^>]+src="blob:[^"]*"[^>]*>/gi;
+
+function stripPendingImages(html: string): string {
+  return html.replace(PENDING_IMG_RE, '');
+}
 
 const FIELD_CLS =
   'w-full rounded border border-line bg-bg px-3 py-2.5 text-sm outline-none transition-all duration-200 placeholder:text-fg-muted/60 focus:border-primary focus:ring-2 focus:ring-primary/20 md:py-2';
@@ -79,6 +86,9 @@ export default function CommentForm({
   const [hidden, setHidden] = useState(false);
   const [allowNotification, setAllowNotification] = useState(true);
   const [loading, setLoading] = useState(false);
+  // 点击发表后批量上传待插入图片的进度（null 表示未在上传）
+  const [imgUpload, setImgUpload] = useState<number | null>(null);
+  const editorRef = useRef<CommentEditorHandle | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [successLeaving, setSuccessLeaving] = useState(false);
@@ -129,9 +139,13 @@ export default function CommentForm({
   // 草稿保存 + 离开提醒
   useEffect(() => {
     try {
-      const hasDraft = Boolean(contentText.trim()) || /<img\b/i.test(content);
+      const draftContent = stripPendingImages(content);
+      const hasDraft = Boolean(contentText.trim()) || /<img\b/i.test(draftContent);
       if (hasDraft) {
-        localStorage.setItem(draftKey, JSON.stringify({ v: 2, format: 'html', content, text: contentText }));
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({ v: 2, format: 'html', content: draftContent, text: contentText })
+        );
       } else {
         localStorage.removeItem(draftKey);
       }
@@ -184,8 +198,13 @@ export default function CommentForm({
     setError('');
     setSuccess('');
     try {
+      // 点击发表后才上传待插入的图片；失败则中止提交，正文与预览保持不变
+      const finalContent = (await editorRef.current?.flushPendingUploads()) ?? content;
+      if (/src="blob:/i.test(finalContent)) {
+        throw new Error('图片上传未完成，请重试');
+      }
       const payload: Record<string, unknown> = {
-        content,
+        content: finalContent,
         format: 'html',
         hidden: config.enablePrivate ? hidden : false,
         ...(config.allowNotificationToggle ? { allowNotification } : {}),
@@ -240,9 +259,15 @@ export default function CommentForm({
           setCaptchaResetKey((k) => k + 1);
         }
       }
-    } catch {
-      setError('网络异常 请稍后再试');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      setError(
+        message && !/Failed to fetch|NetworkError|Load failed/i.test(message)
+          ? message
+          : '网络异常 请稍后再试'
+      );
     } finally {
+      setImgUpload(null);
       setLoading(false);
     }
   }
@@ -319,6 +344,7 @@ export default function CommentForm({
 
       {/* 富文本编辑器 */}
       <CommentEditor
+        ref={editorRef}
         value={content}
         onChange={(html, text) => {
           setContent(html);
@@ -331,6 +357,7 @@ export default function CommentForm({
         uploadMaxSize={config.uploadMaxSize}
         enableEmoji={config.enableEmoji}
         onError={setError}
+        onUploadProgress={setImgUpload}
       />
 
       {/* 插件扩展字段 */}
@@ -433,7 +460,7 @@ export default function CommentForm({
             className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded bg-primary px-5 py-2.5 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover hover:shadow-md active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none md:min-h-0 md:px-4 md:py-2"
           >
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            {loading ? '提交中' : '发表评论'}
+            {loading ? (imgUpload !== null ? `上传图片 ${imgUpload}%` : '提交中') : '发表评论'}
           </button>
         </div>
       </div>

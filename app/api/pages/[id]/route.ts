@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { findPageMenuRefs } from '@/lib/menu-refs';
+import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -46,6 +47,12 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   try {
     const page = await db.page.update({ where: { id }, data: parsed.data });
+    // 内容变化清理：旧正文里被移除的附件永久删除（失败不影响保存结果）
+    try {
+      await cleanupRemovedUploads([existing.content], [page.content]);
+    } catch (err) {
+      console.error('[api/pages/id] 清理附件失败:', err);
+    }
     revalidatePath('/', 'layout');
     return NextResponse.json(page);
   } catch (err) {
@@ -77,6 +84,12 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
       : []),
     db.page.delete({ where: { id } }),
   ]);
+  // 删除后清理正文引用的附件（仍被其它内容引用时保留）
+  try {
+    await cleanupDeletedUploads([existing.content]);
+  } catch (err) {
+    console.error('[api/pages/id] 清理附件失败:', err);
+  }
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true, removedMenus: refs.length });
 }

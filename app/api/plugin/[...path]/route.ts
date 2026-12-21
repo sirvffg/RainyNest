@@ -18,6 +18,17 @@ async function dispatch(req: Request, { params }: Params): Promise<Response> {
   const [slug, ...rest] = segments;
   const subPath = '/' + rest.join('/');
 
+  // 统一上传入口：插件不得自建上传接口
+  // 所有媒体/附件上传必须走 /api/upload（评论图片走 /api/comments/upload），
+  // 由 lib/upload/service.ts 统一做鉴权、类型嗅探、存储提供者与落库回滚。
+  const contentType = req.headers.get('content-type') || '';
+  if (/^(multipart\/form-data|application\/octet-stream)/i.test(contentType)) {
+    return NextResponse.json(
+      { error: '插件不得自建上传接口，请使用统一上传接口 /api/upload' },
+      { status: 400 }
+    );
+  }
+
   await bootPlugins();
   const plugin = getLoadedPlugins().find((p) => p.slug === slug);
   if (!plugin || !plugin.handlers.customApi) {

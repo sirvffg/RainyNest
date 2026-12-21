@@ -25,7 +25,7 @@ import {
 import type { CommentView, PublicCommentConfig } from '@/lib/comment/types';
 import { commentPlainText } from '@/lib/comment/text';
 import CommentForm from './CommentForm';
-import CommentEditor from './CommentEditor';
+import CommentEditor, { type CommentEditorHandle } from './CommentEditor';
 import { copyText, formatDateTime, parseUa, timeAgo } from './utils';
 
 const UPVOTED_KEY = 'rn-comment-upvoted';
@@ -237,6 +237,7 @@ function CommentItem({
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [count, setCount] = useState(comment.upvotes);
+  const editEditorRef = useRef<CommentEditorHandle | null>(null);
 
   useEffect(() => setCount(comment.upvotes), [comment.upvotes]);
 
@@ -303,10 +304,16 @@ function CommentItem({
     if (!text) return;
     setSaving(true);
     try {
+      // 编辑时同样先上传待插入图片，避免 blob 预览地址被保存进评论
+      const finalHtml = (await editEditorRef.current?.flushPendingUploads()) ?? editHtml;
+      if (/src="blob:/i.test(finalHtml)) {
+        alert('图片上传未完成，请重试');
+        return;
+      }
       const res = await fetch(`/api/comments/${comment.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: editHtml, format: 'html' }),
+        body: JSON.stringify({ content: finalHtml, format: 'html' }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
@@ -404,6 +411,7 @@ function CommentItem({
                 </div>
               ) : (
                 <CommentEditor
+                  ref={editEditorRef}
                   value={editHtml}
                   onChange={(html, text) => {
                     setEditHtml(html);

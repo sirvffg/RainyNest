@@ -55,6 +55,14 @@ export async function register() {
       console.error('[Instrumentation] register link verify task failed:', err);
     }
 
+    // 附件生命周期：孤儿清理 / 回收站清理 / 删除失败重试
+    try {
+      const { startAttachmentScheduler } = await import('./lib/upload/scheduler');
+      startAttachmentScheduler();
+    } catch (err) {
+      console.error('[Instrumentation] startAttachmentScheduler failed:', err);
+    }
+
     // 用户名历史清理：按站点设置的保留天数删除超期旧用户名
     try {
       const { registerTask } = await import('./lib/scheduler');

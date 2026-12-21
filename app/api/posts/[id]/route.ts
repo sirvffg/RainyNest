@@ -7,6 +7,7 @@ import { requireSession, requirePermission, hasPermission, slugify } from '@/lib
 import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
+import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import type { Prisma } from '@prisma/client';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -196,6 +197,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     try {
       await fireExtensionPoint('afterSavePost', post as unknown as Record<string, unknown>);
     } catch { /* ignore */ }
+    // 内容变化清理：旧正文 / 封面里被移除的附件移入回收站（失败不影响保存结果）
+    try {
+      await cleanupRemovedUploads(
+        [existing.content, existing.coverImage],
+        [post.content, post.coverImage]
+      );
+    } catch (err) {
+      console.error('[api/posts/id] 清理附件失败:', err);
+    }
     revalidatePath('/', 'layout');
     return NextResponse.json(post);
   } catch (err) {
@@ -214,7 +224,10 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   if (check) return check;
 
   const { id } = await params;
-  const existing = await db.post.findUnique({ where: { id }, select: { id: true } });
+  const existing = await db.post.findUnique({
+    where: { id },
+    select: { id: true, content: true, coverImage: true },
+  });
   if (!existing) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
 
   try {
@@ -222,6 +235,12 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   } catch { /* 插件失败不阻塞删除 */ }
 
   await db.post.delete({ where: { id } });
+  // 删除后清理正文与封面引用的附件（仍被其它内容引用时保留）
+  try {
+    await cleanupDeletedUploads([existing.content, existing.coverImage]);
+  } catch (err) {
+    console.error('[api/posts/id] 清理附件失败:', err);
+  }
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true });
 }

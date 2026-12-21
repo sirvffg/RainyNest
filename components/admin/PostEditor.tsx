@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   CalendarClock,
+  FolderOpen,
   Inbox,
   Loader2,
   Save,
@@ -18,9 +19,11 @@ import {
 } from 'lucide-react';
 import { ScheduleTimePicker } from './ScheduleTimePicker';
 import { api, pickList, slugify } from '@/components/admin/utils';
+import { uploadFile } from '@/lib/upload/client';
 import MomarkEditor from '@/components/admin/MomarkEditor';
 import Select from '@/components/admin/Select';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
+import AttachmentPicker from '@/components/shared/AttachmentPicker';
 
 export interface PostEditorInitial {
   title: string;
@@ -184,6 +187,9 @@ function PostEditorInner({
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [slugTouched, setSlugTouched] = useState(mode === 'edit');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  // 附件选择器（封面从附件库挑选）
+  const [pickerOpen, setPickerOpen] = useState(false);
   // 定时发布时间（datetime-local 格式）
   const [scheduledAt, setScheduledAt] = useState(toLocalDateTime(initial?.scheduledAt));
   // datetime-local 的最小可选时间（当前时间 +1 分钟），抽屉打开期间定时刷新
@@ -280,15 +286,12 @@ function PostEditorInner({
     const file = e.target.files?.[0];
     if (!file || uploading) return;
     setUploading(true);
+    setUploadProgress(0);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (res.ok && data?.url) setCoverImage(data.url);
-      else toast(data?.message || '图片上传失败 请重试', 'error');
-    } catch {
-      toast('图片上传失败 请重试', 'error');
+      const data = await uploadFile(file, { onProgress: setUploadProgress });
+      setCoverImage(data.url);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '图片上传失败 请重试', 'error');
     }
     setUploading(false);
     if (fileRef.current) fileRef.current.value = '';
@@ -611,9 +614,17 @@ function PostEditorInner({
                 />
                 <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95">
                   {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  上传
+                  {uploading ? `${uploadProgress}%` : '上传'}
                   <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
                 </label>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  从附件库选择
+                </button>
               </div>
               {coverImage && (
                 <div className="anim-scale-in relative mt-2">
@@ -735,6 +746,17 @@ function PostEditorInner({
         </div>,
           document.body
         )}
+
+      {/* 封面选择：复用统一附件选择器（仅列正常状态的附件） */}
+      <AttachmentPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="选择封面图片"
+        onSelect={(url) => {
+          setCoverImage(url);
+          toast('已设为封面');
+        }}
+      />
     </div>
   );
 }

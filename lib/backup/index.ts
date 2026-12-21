@@ -10,9 +10,12 @@ import AdmZip from 'adm-zip';
 import { db } from '../prisma';
 import { analytics } from '../analytics';
 import { getSiteSetting } from '../site';
+import { collectZipEntries, createZipStream } from './zip';
 
 export const DB_DIR = path.join(process.cwd(), 'db');
 export const BACKUP_DIR = path.join(DB_DIR, 'backups');
+/** 站点上传目录：打包备份时一并塞进 zip，恢复时逐条写回 */
+export const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
 
 // SQLite 文件头（含末尾的 \0）
 const SQLITE_HEADER = 'SQLite format 3\u0000';
@@ -26,6 +29,8 @@ export interface BackupMeta {
   size: number;
   files: string[];
   version: number;
+  /** 下载用的 zip 里是否包含 public/uploads（可选，老备份没有该字段） */
+  includesUploads?: boolean;
 }
 
 function pad(n: number): string {
@@ -140,6 +145,8 @@ export async function createBackup(
     size: await dirSize(dir),
     files,
     version: 1,
+    // 上传文件不进备份目录（体积大），但下载打包时会一起塞进 zip
+    includesUploads: fs.existsSync(UPLOADS_DIR),
   };
   await fsp.writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
 
@@ -229,13 +236,22 @@ export async function deleteBackup(name: string): Promise<void> {
 }
 
 // 把备份目录打包成 zip（用于下载）
-export async function zipBackup(name: string): Promise<Buffer> {
+// public/uploads 一并加入 zip 的 uploads/ 目录：直接读原目录写入，不复制副本。
+// 采用流式打包：内存占用与备份体积无关，大站点也不会把进程打爆。
+export async function zipBackupStream(name: string): Promise<{
+  stream: ReadableStream<Uint8Array>;
+  size: number;
+}> {
   const dir = safeBackupDir(name);
   const stat = await fsp.stat(dir).catch(() => null);
   if (!stat?.isDirectory()) throw new Error('备份不存在');
-  const zip = new AdmZip();
-  zip.addLocalFolder(dir);
-  return zip.toBuffer();
+
+  const entries = await collectZipEntries(dir);
+  if (fs.existsSync(UPLOADS_DIR)) {
+    entries.push(...(await collectZipEntries(UPLOADS_DIR, 'uploads')));
+  }
+  if (entries.length === 0) throw new Error('备份目录为空');
+  return createZipStream(entries);
 }
 
 // 断开 Prisma 连接，避免恢复时文件被占用
@@ -281,43 +297,91 @@ export interface RestoreResult {
   restored: string[];
 }
 
-// 从上传的 .db / 备份 zip 恢复
+/**
+ * 解析 zip 里 uploads/ 下的相对路径。
+ * 路径穿越防护：含 .. 段、空路径、解析后跑出 uploads 根目录的一律返回 null（该条目直接丢弃）。
+ */
+function resolveUploadEntry(rel: string): string | null {
+  const segments = rel.split('/').filter((seg) => seg && seg !== '.');
+  if (segments.length === 0) return null;
+  // 含 .. / 冒号（Windows 盘符）/ 空字节的段一律拒绝
+  if (segments.some((seg) => seg === '..' || seg.includes(':') || seg.includes('\0'))) return null;
+  const dest = path.resolve(UPLOADS_DIR, ...segments);
+  if (!dest.startsWith(UPLOADS_DIR + path.sep)) return null;
+  return dest;
+}
+
+// 从上传的 .db / 备份 zip 恢复（Buffer 入口，供小文件与旧调用使用）
 export async function restoreFromUpload(buffer: Buffer, filename: string): Promise<RestoreResult> {
   const lower = filename.toLowerCase();
+  if (lower.endsWith('.zip')) return restoreFromZip(new AdmZip(buffer));
+  return restoreFromDbBuffer(buffer, lower);
+}
+
+/**
+ * 从磁盘上的文件恢复：大备份先流式落临时文件再解析，
+ * 不再受固定 200MB 限制，也不会在请求体上多留一份内存副本。
+ */
+export async function restoreFromFile(filePath: string, filename: string): Promise<RestoreResult> {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.zip')) return restoreFromZip(new AdmZip(filePath));
+  return restoreFromDbBuffer(await fsp.readFile(filePath), lower);
+}
+
+/** zip 包恢复：条目先分流到「数据库」与「uploads」，再统一落盘 */
+async function restoreFromZip(zip: AdmZip): Promise<RestoreResult> {
   const targets: { dest: string; data: Buffer }[] = [];
+  // 上传文件单独收集：只写磁盘，不进数据库恢复流程
+  const uploadTargets: { dest: string; data: Buffer }[] = [];
 
-  if (lower.endsWith('.zip')) {
-    const zip = new AdmZip(buffer);
-    for (const entry of zip.getEntries()) {
-      if (entry.isDirectory) continue;
-      const entryName = entry.entryName.replace(/\\/g, '/');
-      const base = path.posix.basename(entryName);
-      const data = entry.getData();
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue;
+    const entryName = entry.entryName.replace(/\\/g, '/').replace(/^\.\//, '');
+    const base = path.posix.basename(entryName);
+    const data = entry.getData();
 
-      if (base === 'blog.db' || base === 'analytics.db') {
-        if (!isSqliteFile(data)) throw new Error(`${base} 不是合法的 SQLite 文件`);
-        targets.push({ dest: path.join(DB_DIR, base), data });
-        continue;
-      }
-      const pluginDb = entryName.match(/(?:^|\/)plugins-db\/([^/]+\.db)$/);
-      if (pluginDb) {
-        if (!isSqliteFile(data)) throw new Error(`${pluginDb[1]} 不是合法的 SQLite 文件`);
-        targets.push({ dest: path.join(DB_DIR, 'plugins-db', pluginDb[1]), data });
-        continue;
-      }
-      const pluginJson = entryName.match(/(?:^|\/)plugins-json\/([^/]+)$/);
-      if (pluginJson) {
-        targets.push({ dest: path.join(DB_DIR, 'plugins-json', pluginJson[1]), data });
-      }
+    // uploads/ 分支必须先处理：否则 uploads/blog.db 之类会被当成数据库覆盖主库
+    const uploadEntry = entryName.match(/^uploads\/(.+)$/);
+    if (uploadEntry) {
+      const dest = resolveUploadEntry(uploadEntry[1]);
+      if (dest) uploadTargets.push({ dest, data });
+      else console.warn('[Backup] 跳过越界的上传文件条目:', entryName);
+      continue;
     }
-    if (targets.length === 0) throw new Error('压缩包中没有找到可恢复的数据库文件');
-  } else {
-    if (!isSqliteFile(buffer)) throw new Error('文件不是合法的 SQLite 数据库');
-    // 依据文件名判断目标库，默认恢复主库
-    const target = lower.includes('analytics') ? 'analytics.db' : 'blog.db';
-    targets.push({ dest: path.join(DB_DIR, target), data: buffer });
+
+    if (base === 'blog.db' || base === 'analytics.db') {
+      if (!isSqliteFile(data)) throw new Error(`${base} 不是合法的 SQLite 文件`);
+      targets.push({ dest: path.join(DB_DIR, base), data });
+      continue;
+    }
+    const pluginDb = entryName.match(/(?:^|\/)plugins-db\/([^/]+\.db)$/);
+    if (pluginDb) {
+      if (!isSqliteFile(data)) throw new Error(`${pluginDb[1]} 不是合法的 SQLite 文件`);
+      targets.push({ dest: path.join(DB_DIR, 'plugins-db', pluginDb[1]), data });
+      continue;
+    }
+    const pluginJson = entryName.match(/(?:^|\/)plugins-json\/([^/]+)$/);
+    if (pluginJson) {
+      targets.push({ dest: path.join(DB_DIR, 'plugins-json', pluginJson[1]), data });
+    }
   }
 
+  if (targets.length === 0) throw new Error('压缩包中没有找到可恢复的数据库文件');
+  return applyRestore(targets, uploadTargets);
+}
+
+/** 单库文件恢复：依据文件名判断目标库，默认恢复主库 */
+async function restoreFromDbBuffer(buffer: Buffer, lower: string): Promise<RestoreResult> {
+  if (!isSqliteFile(buffer)) throw new Error('文件不是合法的 SQLite 数据库');
+  const target = lower.includes('analytics') ? 'analytics.db' : 'blog.db';
+  return applyRestore([{ dest: path.join(DB_DIR, target), data: buffer }], []);
+}
+
+/** 实际写入：先自动备份当前库，再断开连接、覆盖数据库与上传文件 */
+async function applyRestore(
+  targets: { dest: string; data: Buffer }[],
+  uploadTargets: { dest: string; data: Buffer }[]
+): Promise<RestoreResult> {
   // 恢复前先自动备份当前库
   const pre = await createBackup({ type: 'manual' });
 
@@ -343,8 +407,27 @@ export async function restoreFromUpload(buffer: Buffer, filename: string): Promi
   clearGeneratedRequireCache();
   await connectPrisma();
 
+  // 上传文件写回 public/uploads：目录按需创建，单个文件失败只记日志，不中断数据库恢复
+  let restoredUploads = 0;
+  for (const { dest, data } of uploadTargets) {
+    try {
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.writeFile(dest, data);
+      restoredUploads += 1;
+    } catch (err) {
+      console.error('[Backup] 恢复上传文件失败:', path.relative(UPLOADS_DIR, dest), err);
+    }
+  }
+  if (restoredUploads > 0) {
+    console.log(`[Backup] 已恢复上传文件 ${restoredUploads} / ${uploadTargets.length} 个`);
+  }
+
+  const restored = targets.map((t) => path.relative(DB_DIR, t.dest).replace(/\\/g, '/'));
+  // 上传文件数量可能很多，只回一条汇总，避免返回体过大
+  if (restoredUploads > 0) restored.push(`public/uploads（${restoredUploads} 个文件）`);
+
   return {
     preBackup: pre.name,
-    restored: targets.map((t) => path.relative(DB_DIR, t.dest).replace(/\\/g, '/')),
+    restored,
   };
 }

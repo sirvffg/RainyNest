@@ -1,13 +1,18 @@
-// middleware.ts — 保护 /console/* 路由（Edge Runtime）
-// ⚠️ 只能 import auth.config.ts（无 Node-only 依赖），不能 import Prisma
+// middleware.ts — 保护 /console/* /uc/* 路由，并为 /uploads/* 做防盗链、私有附件签名与安全响应头
+// Node.js Runtime：防盗链配置存在数据库，需要读取站点设置（Next 15.5 起中间件支持 nodejs 运行时）
 
 import NextAuth from 'next-auth';
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import { authConfig } from '@/lib/auth.config';
+import { getSiteSetting } from '@/lib/site';
+import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
+import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
+
+export const config = { runtime: 'nodejs' };
 
 const { auth } = NextAuth(authConfig);
 
-export default auth((req) => {
+const authMiddleware = auth((req) => {
   const { pathname } = req.nextUrl;
 
   // ① 保护后台 /console/* 与个人中心 /uc/* 路由
@@ -47,6 +52,144 @@ export default auth((req) => {
   return NextResponse.next();
 });
 
-export const config = {
-  matcher: ['/console/:path*', '/uc/:path*'],
-};
+const runAuth = authMiddleware as unknown as (
+  req: NextRequest,
+  event: NextFetchEvent
+) => Response | undefined | Promise<Response | undefined>;
+
+/**
+ * 把域名 / URL 归一化成「可比较的键」：小写、去端口、去开头的 www.
+ * 反代场景下 Host / X-Forwarded-Host / 站点配置的正式地址可能写法不同，统一后比较。
+ */
+function hostKey(value: string | null | undefined): string | null {
+  const input = (value || '').trim();
+  if (!input) return null;
+  try {
+    const url = new URL(input.includes('://') ? input : `https://${input}`);
+    return url.hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
+/** 豁免列表匹配：支持 example.com 与 *.example.com（端口、www 都不影响） */
+function matchesAllowlist(host: string | null, allowlist: string | null): boolean {
+  if (!host || !allowlist) return false;
+  for (const raw of allowlist.split(/[\r\n,]+/)) {
+    const rule = hostKey(raw);
+    if (!rule) continue;
+    if (raw.trim().startsWith('*.')) {
+      const base = rule;
+      if (host === base || host.endsWith(`.${base}`)) return true;
+    } else if (host === rule) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 判断某个设置里的资源地址是否就是当前请求的文件（用于 logo / favicon 豁免） */
+function isSameUpload(value: string | null | undefined, origin: string, pathname: string): boolean {
+  if (!value) return false;
+  try {
+    return new URL(value, origin).pathname === pathname;
+  } catch {
+    return false;
+  }
+}
+
+/** 防盗链判定：返回 true 表示拒绝。无 Referer 的请求不会读设置（直链 / RSS 一律放行） */
+async function isHotlinkBlocked(req: NextRequest, pathname: string): Promise<boolean> {
+  const referer = req.headers.get('referer');
+  // 无 Referer：直链、RSS 阅读器、邮件客户端等一律放行，同时省掉一次设置读取
+  if (!referer) return false;
+
+  const site = await getSiteSetting();
+  // 环境变量优先：设置后强制开启，后台开关仅作展示
+  const enabled =
+    process.env.UPLOAD_HOTLINK_PROTECTION === '1' || site.hotlinkProtectionEnabled === true;
+  if (!enabled) return false;
+
+  // 站点 logo 与 favicon 始终豁免
+  if (
+    isSameUpload(site.logo, req.nextUrl.origin, pathname) ||
+    isSameUpload(site.favicon, req.nextUrl.origin, pathname)
+  ) {
+    return false;
+  }
+
+  const refHost = hostKey(referer);
+  if (!refHost) return true;
+
+  // 同站引用放行：请求 Host / 反代 X-Forwarded-Host / 后台配置的站点地址，去掉 www 与端口后比较
+  const selfHosts = new Set<string>();
+  for (const candidate of [
+    req.nextUrl.hostname,
+    req.headers.get('host'),
+    req.headers.get('x-forwarded-host'),
+    site.url,
+  ]) {
+    const key = hostKey(candidate);
+    if (key) selfHosts.add(key);
+  }
+  if (selfHosts.has(refHost)) return false;
+
+  if (matchesAllowlist(refHost, site.hotlinkAllowlist)) return false;
+
+  return true;
+}
+
+/**
+ * 私有附件判定缓存：与业务代码共享（globalThis），
+ * 可见性变更 / 删除附件时由 service 主动失效，避免旧状态残留。
+ * 未命中时最多一次索引查询。
+ */
+async function needsSignature(pathname: string): Promise<boolean> {
+  const cached = readPrivateCache(pathname);
+  if (cached !== null) return cached;
+
+  const isPrivate = await isPrivateUploadPath(pathname);
+  writePrivateCache(pathname, isPrivate);
+  return isPrivate;
+}
+
+/** 私有附件必须带有效签名，否则 403 */
+async function isSignatureInvalid(req: NextRequest, pathname: string): Promise<boolean> {
+  if (!(await needsSignature(pathname))) return false;
+  const secret = await getSignSecret();
+  return !verifySignature(
+    secret,
+    pathname,
+    req.nextUrl.searchParams.get('exp'),
+    req.nextUrl.searchParams.get('sig')
+  );
+}
+
+export default async function middleware(req: NextRequest, event: NextFetchEvent) {
+  const { pathname } = req.nextUrl;
+
+  // ⓪ 上传文件安全响应头：禁止 MIME 嗅探，SVG 加沙箱 CSP，压缩包强制下载
+  // 不经过 auth 包装，避免每个静态资源请求都下发会话 Cookie、影响缓存
+  if (pathname.startsWith('/uploads/')) {
+    if (await isSignatureInvalid(req, pathname)) {
+      return new NextResponse('Forbidden', { status: 403 });
+    }
+    if (await isHotlinkBlocked(req, pathname)) {
+      return new NextResponse('Forbidden', { status: 403 });
+    }
+    const res = NextResponse.next();
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    if (/\.svg$/i.test(pathname)) {
+      res.headers.set(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+      );
+    } else if (/\.(zip|7z|rar)$/i.test(pathname)) {
+      res.headers.set('Content-Disposition', 'attachment');
+    }
+    return res;
+  }
+
+  return runAuth(req, event);
+}

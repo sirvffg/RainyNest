@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
+import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -45,6 +46,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     data,
     include: { user: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });
+  // 内容变化清理：被移除的正文图片与 images 图片永久删除（失败不影响保存结果）
+  try {
+    await cleanupRemovedUploads(
+      [existing.content, existing.images],
+      [moment.content, moment.images]
+    );
+  } catch (err) {
+    console.error('[api/moments/id] 清理附件失败:', err);
+  }
   revalidatePath('/', 'layout');
   return NextResponse.json(moment);
 }
@@ -58,6 +68,12 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   if (!existing) return NextResponse.json({ error: '说说不存在' }, { status: 404 });
 
   await db.moment.delete({ where: { id } });
+  // 删除后清理正文与 images 引用的附件（仍被其它内容引用时保留）
+  try {
+    await cleanupDeletedUploads([existing.content, existing.images]);
+  } catch (err) {
+    console.error('[api/moments/id] 清理附件失败:', err);
+  }
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true });
 }

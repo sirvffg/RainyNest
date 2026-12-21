@@ -14,6 +14,7 @@ import { renderCommentHtml, renderCommentMarkdown } from '@/lib/markdown/comment
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
 import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
+import { cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -131,6 +132,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     { postId: comment.postId, pageId: comment.pageId, targetKey: comment.targetKey },
     { type: 'updated', commentId: comment.id }
   );
+
+  // 编辑正文后清理被移除的图片（仍被其它内容引用时保留，失败不影响编辑结果）
+  if (content !== undefined) {
+    try {
+      await cleanupRemovedUploads([existing.content], [comment.content]);
+    } catch (err) {
+      console.error('[api/comments/id] 清理附件失败:', err);
+    }
+  }
 
   // 首次审核通过时通知评论作者（匿名评论用 guestEmail）
   if (status === 'APPROVED' && existing.status !== 'APPROVED') {

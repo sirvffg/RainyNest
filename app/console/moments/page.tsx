@@ -3,9 +3,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ImagePlus, Images, Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { FolderOpen, ImagePlus, Images, Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { api, formatDate, pickList, timeAgo } from '@/components/admin/utils';
+import AttachmentPicker from '@/components/shared/AttachmentPicker';
+import { uploadFile } from '@/lib/upload/client';
 
 interface MomentItem {
   id: string;
@@ -34,8 +36,11 @@ export default function MomentsPage() {
   const [images, setImages] = useState<string[]>([]);
   const [imageInput, setImageInput] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
+  // 附件选择器（配图从附件库挑选）
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<MomentItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -66,16 +71,13 @@ export default function MomentsPage() {
     const file = e.target.files?.[0];
     if (!file || uploading) return;
     setUploading(true);
+    setUploadProgress(0);
     setError('');
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (res.ok && data?.url) setImages((prev) => [...prev, data.url]);
-      else setError(data?.message || '图片上传失败 请重试');
-    } catch {
-      setError('图片上传失败 请重试');
+      const data = await uploadFile(file, { onProgress: setUploadProgress });
+      setImages((prev) => [...prev, data.url]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '图片上传失败 请重试');
     }
     setUploading(false);
     if (fileRef.current) fileRef.current.value = '';
@@ -180,9 +182,17 @@ export default function MomentsPage() {
           </button>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95">
             {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
-            上传
+            {uploading ? `${uploadProgress}%` : '上传'}
             <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
           </label>
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+          >
+            <FolderOpen className="h-4 w-4" />
+            从附件库选择
+          </button>
           <button
             type="button"
             onClick={handlePublish}
@@ -251,6 +261,14 @@ export default function MomentsPage() {
         loading={deleting}
         onConfirm={handleDelete}
         onCancel={() => setConfirmTarget(null)}
+      />
+
+      {/* 配图选择：复用统一附件选择器（仅列正常状态的附件） */}
+      <AttachmentPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="选择说说配图"
+        onSelect={(url) => setImages((prev) => (prev.includes(url) ? prev : [...prev, url]))}
       />
     </div>
   );

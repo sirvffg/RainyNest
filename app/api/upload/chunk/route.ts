@@ -1,0 +1,127 @@
+// app/api/upload/chunk/route.ts — 大文件分片上传（统一入口的补充通道）
+// 前端在文件超过阈值时自动切片；这里只负责收片，最后一片到齐后拼接收口，
+// 之后仍走 lib/upload/accept.ts → lib/upload/service.ts（校验 / 配额 / 策略 / 落库 / 审计）。
+import { NextResponse, type NextRequest } from 'next/server';
+import { revalidatePath } from 'next/cache';
+import { requirePermission } from '@/lib/api-auth';
+import { auth } from '@/lib/auth';
+import { acceptUpload } from '@/lib/upload/accept';
+import {
+  assembleChunks,
+  discardChunkSession,
+  isComplete,
+  readChunkSession,
+  saveChunk,
+} from '@/lib/upload/chunk';
+
+export const runtime = 'nodejs';
+
+/** 单次请求体上限：分片大小 + 表单额外开销，防止有人拿分片接口当大文件直传绕过分片 */
+const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
+/** 分片总数上限：按 8MB 一片可支持约 4GB */
+const MAX_TOTAL_CHUNKS = 512;
+
+export async function POST(req: NextRequest) {
+  // 分片上传只面向后台附件场景，评论图片体积小走普通接口
+  const check = await requirePermission('photo:upload');
+  if (check) return check;
+
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    return NextResponse.json({ error: '请求必须是 multipart/form-data' }, { status: 400 });
+  }
+
+  const uploadId = String(form.get('uploadId') ?? '');
+  if (!uploadId) return NextResponse.json({ error: '缺少 uploadId' }, { status: 400 });
+
+  // 主动取消：丢掉已上传的分片
+  if (String(form.get('abort') ?? '') === '1') {
+    await discardChunkSession(uploadId);
+    return NextResponse.json({ ok: true, aborted: true });
+  }
+
+  const index = Number(form.get('index'));
+  const total = Number(form.get('total'));
+  if (!Number.isInteger(index) || !Number.isInteger(total) || total < 1 || total > MAX_TOTAL_CHUNKS) {
+    return NextResponse.json({ error: '分片参数不合法' }, { status: 400 });
+  }
+  if (index < 0 || index >= total) {
+    return NextResponse.json({ error: '分片序号超出范围' }, { status: 400 });
+  }
+
+  const chunk = form.get('chunk');
+  if (!(chunk instanceof File)) {
+    return NextResponse.json({ error: '缺少 chunk 字段' }, { status: 400 });
+  }
+  if (chunk.size > MAX_CHUNK_BYTES) {
+    return NextResponse.json({ error: '单个分片过大' }, { status: 400 });
+  }
+
+  const filename = String(form.get('filename') ?? '') || undefined;
+  const mimeType = String(form.get('mimeType') ?? '') || undefined;
+  const size = Number(form.get('size') ?? 0) || 0;
+  const visibility = String(form.get('visibility') ?? '') === 'private' ? 'private' : 'public';
+
+  try {
+    const meta = await saveChunk({
+      uploadId,
+      index,
+      total,
+      buffer: Buffer.from(await chunk.arrayBuffer()),
+      filename,
+      mimeType,
+      size,
+      scene: 'attachment',
+      visibility,
+    });
+
+    if (!isComplete(meta)) {
+      return NextResponse.json({
+        ok: true,
+        uploadId,
+        received: meta.received.length,
+        total: meta.total,
+        done: false,
+      });
+    }
+
+    // 全部分片到齐：拼接后走统一校验与落库
+    const buffer = await assembleChunks(meta);
+    const session = await auth();
+    const result = await acceptUpload({
+      buffer,
+      filename: meta.filename,
+      declaredMime: meta.mimeType,
+      scene: 'attachment',
+      uploaderId: session?.user?.id ?? null,
+      visibility: meta.visibility,
+    });
+    await discardChunkSession(uploadId);
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+    revalidatePath('/console/attachments');
+    return NextResponse.json(
+      {
+        ok: true,
+        done: true,
+        url: result.url,
+        storage: result.storage,
+        width: result.width,
+        height: result.height,
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    console.error('[api/upload/chunk] failed:', err);
+    // 会话状态异常时清掉，避免用户反复卡在同一份坏数据上
+    const session = await readChunkSession(uploadId);
+    if (!session) await discardChunkSession(uploadId);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : '分片上传失败' },
+      { status: 500 }
+    );
+  }
+}

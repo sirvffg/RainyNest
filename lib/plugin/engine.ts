@@ -10,6 +10,7 @@ import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
 import { createPluginEmojiApi } from './emoji-api';
 import { createPluginIpApi } from './ip-api';
+import { createPluginUploadApi } from './upload-api';
 import { registerPluginPageWidget, unregisterPluginPageWidgets } from '../widgets/page-widgets';
 import {
   registerPluginCaptchaScene,
@@ -222,6 +223,8 @@ export async function bootPlugins(): Promise<void> {
               register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
                 registerPluginPageWidget(dir, def),
             },
+            // 服务端统一上传：与 /api/upload 同一条校验 / 存储 / 落库链路
+            upload: createPluginUploadApi(),
             // 通知：登记自定义邮件模板（后台通知记录里可编辑）+ 走统一接口发送
             notify: {
               registerTemplate: (meta: {
@@ -295,6 +298,7 @@ export async function bootPlugins(): Promise<void> {
               register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
                 registerPluginPageWidget(p.slug, def),
             },
+            upload: createPluginUploadApi(),
             notify: {
               registerTemplate: (meta: {
                 scene: string;
@@ -535,17 +539,30 @@ export async function runApiMiddlewares(req: Request): Promise<Response | null> 
   return result.status === 204 ? null : result;
 }
 
-// 附件存储提供者（第一个提供的插件生效）
-export async function getAttachmentStorageProvider(): Promise<
-  (import('./types').AttachmentStorageProvider & { pluginSlug: string }) | null
-> {
+/** 插件提供的附件存储提供者（带来源插件 slug，便于日志与冷却定位） */
+export type PluginAttachmentStorage = import('./types').AttachmentStorageProvider & {
+  pluginSlug: string;
+};
+
+/**
+ * 附件存储提供者列表：按插件加载顺序返回全部提供者。
+ * 上传时依次尝试（前一个超时/失败换下一个），删除时按记录里的 storage 名称回查。
+ */
+export async function getAttachmentStorageProviders(): Promise<PluginAttachmentStorage[]> {
   if (!g.__rnPlugins) await bootPlugins();
+  const providers: PluginAttachmentStorage[] = [];
   for (const plugin of g.__rnPlugins || []) {
-    if (plugin.handlers.attachmentStorage) {
-      return { ...plugin.handlers.attachmentStorage, pluginSlug: plugin.slug };
-    }
+    const provider = plugin.handlers.attachmentStorage;
+    if (provider) providers.push({ ...provider, pluginSlug: plugin.slug });
   }
-  return null;
+  return providers;
+}
+
+// 附件存储提供者（第一个提供的插件生效）
+// 上传链路请用 getAttachmentStorageProviders 做多提供者兜底，这里保留给只需要「当前主存储」的场景
+export async function getAttachmentStorageProvider(): Promise<PluginAttachmentStorage | null> {
+  const providers = await getAttachmentStorageProviders();
+  return providers[0] ?? null;
 }
 
 // 通知器提供者（第一个提供的插件生效；未提供则回退内置 SMTP）

@@ -22,6 +22,8 @@ const SECRET_FIELDS = [
   'oauthGoogleSecret',
   'oauthWechatSecret',
   'ldapBindPassword',
+  // 私有附件签名密钥：由系统自动生成，不允许后台直接读写
+  'uploadSignSecret',
 ] as const;
 
 /** 返回给前端的设置：密钥字段置空，仅暴露是否已设置 */
@@ -32,6 +34,20 @@ function maskSecrets(site: SiteSetting) {
     payload[key] = '';
   }
   return payload;
+}
+
+/** 附件相关的运行时信息：存储用量与提供者状态，供「附件」页展示 */
+async function uploadExtras() {
+  const [{ getStorageUsage, getStorageProviderStatuses }, { listStoragePolicies }] = await Promise.all([
+    import('@/lib/upload/service'),
+    import('@/lib/upload/storage-policy'),
+  ]);
+  const [usage, providers, policies] = await Promise.all([
+    getStorageUsage().catch(() => ({ usedBytes: 0, quotaMb: 0 })),
+    getStorageProviderStatuses().catch(() => []),
+    listStoragePolicies().catch(() => []),
+  ]);
+  return { storageUsage: usage, storageProviders: providers, storagePolicies: policies };
 }
 
 // GET（需访问设置界面权限 settings:view），附带 canEdit 标记供前端做只读渲染
@@ -46,6 +62,9 @@ export async function GET() {
     // 评论配置以对象返回，Turnstile 密钥脱敏
     commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
     canEdit,
+    // 环境变量强制开启防盗链时，前端开关置灰并提示
+    hotlinkEnvForced: process.env.UPLOAD_HOTLINK_PROTECTION === '1',
+    ...(await uploadExtras()),
   });
 }
 
@@ -104,6 +123,22 @@ const settingSchema = z
     linkApplyCaptchaEnabled: z.boolean().optional(),
     turnstileSiteKey: z.string().max(200).optional().nullable(),
     turnstileSecretKey: z.string().max(300).optional().nullable(),
+    // 附件设置：上传大小上限 / 秒传去重 / 回收站与孤儿附件保留时长
+    uploadMaxSizeMb: z.number().int().min(1).max(512).optional(),
+    // 全站附件存储配额（MB，0 表示不限制）
+    storageQuotaMb: z.number().int().min(0).max(1048576).optional(),
+    uploadDedupeEnabled: z.boolean().optional(),
+    attachmentTrashRetentionHours: z.number().int().min(1).max(720).optional(),
+    attachmentOrphanRetentionHours: z.number().int().min(1).max(720).optional(),
+    // 防盗链：后台开关 + 换行分隔的豁免域名
+    hotlinkProtectionEnabled: z.boolean().optional(),
+    hotlinkAllowlist: z.string().max(2000).optional().nullable(),
+    // 上传病毒扫描（ClamAV）
+    virusScanEnabled: z.boolean().optional(),
+    virusScanHost: z.string().max(200).optional().nullable(),
+    virusScanPort: z.number().int().min(1).max(65535).optional(),
+    virusScanRequired: z.boolean().optional(),
+    virusScanTimeoutMs: z.number().int().min(1000).max(60000).optional(),
     linkApplyLogoField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyEmailField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyDescriptionField: z.enum(['hidden', 'optional', 'required']).optional(),
@@ -247,6 +282,8 @@ export async function PUT(req: NextRequest) {
       ...maskSecrets(site),
       commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
       canEdit: true,
+      hotlinkEnvForced: process.env.UPLOAD_HOTLINK_PROTECTION === '1',
+      ...(await uploadExtras()),
     });
   } catch (err) {
     console.error('[api/console/settings] save failed:', err);
