@@ -10,6 +10,7 @@ import {
   assembleChunks,
   discardChunkSession,
   isComplete,
+  isValidUploadId,
   readChunkSession,
   saveChunk,
 } from '@/lib/upload/chunk';
@@ -35,6 +36,10 @@ export async function POST(req: NextRequest) {
 
   const uploadId = String(form.get('uploadId') ?? '');
   if (!uploadId) return NextResponse.json({ error: '缺少 uploadId' }, { status: 400 });
+  // 格式非法属于客户端输入问题：提前按 400 返回，不要等到 saveChunk 抛错变 500
+  if (!isValidUploadId(uploadId)) {
+    return NextResponse.json({ error: 'uploadId 不合法' }, { status: 400 });
+  }
 
   // 主动取消：丢掉已上传的分片
   if (String(form.get('abort') ?? '') === '1') {

@@ -15,7 +15,7 @@ import { uploadsDir } from '@/lib/paths';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
 import { getStorageQuotaMb } from '@/lib/upload/policy';
 import { LOCAL_PROVIDER, resolveUploadAttempts } from '@/lib/upload/storage-policy';
-import { UploadQuotaError } from '@/lib/upload/errors';
+import { UploadQuotaError, UploadSizeLimitError } from '@/lib/upload/errors';
 import {
   isCoolingDownKey,
   loadProviderStates,
@@ -420,6 +420,16 @@ async function assertQuota(incomingBytes: number): Promise<void> {
   await assertDiskSpace(incomingBytes);
 }
 
+/** 策略上限展示：把字节数转成便于阅读的 MB / KB */
+function formatLimitSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / 1024 / 1024;
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)}MB`;
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)}KB`;
+  return `${bytes}B`;
+}
+
 /**
  * 统一落库存储：
  * 1. 同内容同大小的已有附件直接复用（内容哈希去重，可用后台开关关闭）；
@@ -514,6 +524,8 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let storage = LOCAL_PROVIDER;
   let usedProvider: StorageProvider | null = null;
   let policyId: string | null = null;
+  /** 本地策略声明了单文件上限且本次文件超过：没有其它后端接手时直接拒绝 */
+  let localRejectedMaxSize = 0;
 
   // 策略表为空时按插件注册顺序兜底（兼容未初始化策略的历史库）
   if (attempts.length === 0) {
@@ -525,6 +537,12 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
 
   for (const attempt of attempts) {
     if (attempt.providerName === LOCAL_PROVIDER) {
+      // 本地策略的单文件上限同样要生效：超限时先跳过本地，
+      // 若没有其它后端接手，在循环结束后明确拒绝，不能「配了上限仍然写盘」
+      if (attempt.maxSize > 0 && buffer.length > attempt.maxSize) {
+        localRejectedMaxSize = attempt.maxSize;
+        continue;
+      }
       // 落到本地兜底：同样记下策略 ID，便于附件库追溯写入来源
       policyId = attempt.policyId;
       break;
@@ -581,6 +599,14 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let localPath: string | null = null;
   let relativePath: string | null = null;
   if (!url) {
+    // 本地策略放不下且没有插件后端接手：清掉 pending 记录并明确拒绝，
+    // 不再像以前那样忽略上限直接写盘
+    if (localRejectedMaxSize > 0) {
+      await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
+      throw new UploadSizeLimitError(
+        `文件超过当前存储策略的单文件上限（${formatLimitSize(localRejectedMaxSize)}） 请在「设置 → 附件」的存储策略中调整上限`
+      );
+    }
     const dir = path.join(uploadsRoot(), ...segments);
     try {
       await mkdir(dir, { recursive: true });

@@ -15,10 +15,22 @@ export interface StorageAuditResult {
   records: { total: number; local: number; remote: number; pending: number };
   missingFiles: Array<{ id: string; url: string; size: number }>;
   untrackedFiles: Array<{ url: string; size: number }>;
+  /** 记录与磁盘文件都存在但大小不一致：配额按记录 size 统计，会与真实占用产生偏差 */
+  sizeMismatches: Array<{
+    id: string;
+    url: string;
+    recordSize: number;
+    diskSize: number;
+    /** 磁盘 - 记录（正数表示记录少算） */
+    diff: number;
+  }>;
   summary: {
     missingCount: number;
     untrackedCount: number;
     untrackedBytes: number;
+    sizeMismatchCount: number;
+    /** 大小不一致的净差额（正数表示记录总量少于磁盘实际占用） */
+    sizeMismatchBytes: number;
     /** 磁盘与记录的大小差（正数表示磁盘更多） */
     bytesDiff: number;
   };
@@ -62,10 +74,15 @@ export async function auditStorage(limit = 50): Promise<StorageAuditResult> {
   const recordUrls = new Set(records.map((item) => item.url).filter(Boolean));
 
   const missingFiles: StorageAuditResult['missingFiles'] = [];
+  const sizeMismatches: StorageAuditResult['sizeMismatches'] = [];
   let localRecords = 0;
   let remoteRecords = 0;
   let pendingRecords = 0;
   let localRecordBytes = 0;
+  // 计数与列表分开：列表按 limit 截断，计数必须是全量，否则大站点会少报
+  let totalMissing = 0;
+  let mismatchCount = 0;
+  let mismatchBytes = 0;
   for (const record of records) {
     // pending 是上传中途的中间态，由清理任务处理，不参与丢失判定
     if (record.status === 'pending') {
@@ -75,9 +92,28 @@ export async function auditStorage(limit = 50): Promise<StorageAuditResult> {
     if (record.storage === LOCAL_PROVIDER && record.url.startsWith('/uploads/')) {
       localRecords += 1;
       localRecordBytes += record.size;
+      const diskSize = diskMap.get(record.url);
       // 本地记录但磁盘没有文件：恢复/引用时会变成死链
-      if (!diskMap.has(record.url) && missingFiles.length < limit) {
-        missingFiles.push({ id: record.id, url: record.url, size: record.size });
+      if (diskSize === undefined) {
+        totalMissing += 1;
+        if (missingFiles.length < limit) {
+          missingFiles.push({ id: record.id, url: record.url, size: record.size });
+        }
+        continue;
+      }
+      // 文件存在但大小不一致：配额按记录 size 统计，真实占用以磁盘为准
+      if (diskSize !== record.size) {
+        mismatchCount += 1;
+        mismatchBytes += diskSize - record.size;
+        if (sizeMismatches.length < limit) {
+          sizeMismatches.push({
+            id: record.id,
+            url: record.url,
+            recordSize: record.size,
+            diskSize,
+            diff: diskSize - record.size,
+          });
+        }
       }
     } else {
       remoteRecords += 1;
@@ -93,10 +129,13 @@ export async function auditStorage(limit = 50): Promise<StorageAuditResult> {
     records: { total: records.length, local: localRecords, remote: remoteRecords, pending: pendingRecords },
     missingFiles,
     untrackedFiles: untracked.slice(0, limit),
+    sizeMismatches,
     summary: {
-      missingCount: missingFiles.length,
+      missingCount: totalMissing,
       untrackedCount: untracked.length,
       untrackedBytes,
+      sizeMismatchCount: mismatchCount,
+      sizeMismatchBytes: mismatchBytes,
       bytesDiff: diskBytes - localRecordBytes,
     },
   };

@@ -8,7 +8,14 @@ import { getSiteSetting } from '@/lib/site';
 import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
 
-export const config = { runtime: 'nodejs' };
+export const config = {
+  runtime: 'nodejs',
+  // 上传接口不经过中间件：Next 对经过 middleware 的请求体有 10MB 代理上限
+  // （experimental.proxyClientMaxBodySize 默认值），超过后 multipart 解析失败，
+  // 表现为「请求必须是 multipart/form-data」，导致 32MB 分片与 50MB 单文件上限形同虚设。
+  // 这两个接口在路由内部自行校验权限（photo:upload / 评论配置），不依赖中间件。
+  matcher: ['/((?!api/upload|api/comments/upload).*)'],
+};
 
 const { auth } = NextAuth(authConfig);
 

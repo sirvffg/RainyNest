@@ -75,6 +75,12 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
   let mimeType = input.declaredMime;
   let isImageUpload = input.declaredMime.startsWith('image/') || IMAGE_FILE_EXTS.has(ext);
 
+  // 评论场景服务端强制「仅图片」：先按声明类型 / 扩展名挡掉文档、压缩包、音视频，
+  // 再靠下面的内容嗅探确认不是伪装成图片的其它文件
+  if (scene === 'comment' && !isImageUpload) {
+    return { ok: false, status: 400, error: '评论图片仅支持 JPEG / PNG / GIF / WebP / AVIF' };
+  }
+
   if (isImageUpload) {
     const sniffed = sniffImage(buffer);
     if (!sniffed) {
@@ -153,6 +159,14 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
     // 用错误码判断配额超限：跨模块引用类本身在打包后可能取不到，不依赖 instanceof
     if ((err as { code?: string } | null)?.code === 'UPLOAD_QUOTA') {
       return { ok: false, status: 413, error: err instanceof Error ? err.message : '存储配额已满' };
+    }
+    // 存储策略单文件上限：属于用户可修正的输入问题，按 400 返回而不是 500
+    if ((err as { code?: string } | null)?.code === 'UPLOAD_SIZE_LIMIT') {
+      return {
+        ok: false,
+        status: 400,
+        error: err instanceof Error ? err.message : '文件超过存储策略上限',
+      };
     }
     console.error('[upload] store failed:', err);
     return {

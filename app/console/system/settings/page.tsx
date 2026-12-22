@@ -497,12 +497,14 @@ function SettingsContent() {
       const res = await fetch('/api/console/storage?limit=20');
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || '对账失败');
-      const missing = data.missingFiles?.length ?? 0;
+      const missing = data.summary?.missingCount ?? data.missingFiles?.length ?? 0;
       const untracked = data.summary?.untrackedCount ?? 0;
+      const mismatch = data.summary?.sizeMismatchCount ?? 0;
       setStorageReport(
         `磁盘 ${data.disk?.files ?? 0} 个文件 / ${formatBytes(data.disk?.bytes ?? 0)}；` +
           `记录 ${data.records?.total ?? 0} 条（本地 ${data.records?.local ?? 0}，远端 ${data.records?.remote ?? 0}）；` +
-          `记录在但文件缺失 ${missing} 个；文件在但无记录 ${untracked} 个 / ${formatBytes(data.summary?.untrackedBytes ?? 0)}`
+          `记录在但文件缺失 ${missing} 个；文件在但无记录 ${untracked} 个 / ${formatBytes(data.summary?.untrackedBytes ?? 0)}；` +
+          `大小不一致 ${mismatch} 个 / ${formatBytes(Math.abs(data.summary?.sizeMismatchBytes ?? 0))}`
       );
     } catch (err) {
       setStorageReport(err instanceof Error ? err.message : '对账失败');

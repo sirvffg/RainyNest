@@ -179,6 +179,8 @@ export function startAttachmentScheduler(): void {
     name: '存储用量校准',
     description: '每日按附件记录重算已用存储量，纠正计数器偏差',
     intervalSeconds: 24 * 60 * 60,
+    // 启动即校准一次：首次部署 / 计数器缺失时不用等到次日
+    runOnStart: true,
     source: 'system',
     handler: async () => recalibrateStorageUsage(),
   });
