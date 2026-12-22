@@ -5,9 +5,11 @@ import type { Prisma } from '@prisma/client';
 import { requirePermission, requireSession, hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import {
+  backfillImageDimensions,
   deleteAttachment,
   findReferencedUrls,
   getStorageUsage,
+  setAttachmentCleanupExempt,
   setAttachmentVisibility,
 } from '@/lib/upload/service';
 
@@ -104,6 +106,13 @@ export async function GET(req: NextRequest) {
       getStorageUsage(),
       db.attachment.groupBy({ by: ['storage'], _count: { _all: true } }),
     ]);
+
+    // 补齐历史图片宽高：老记录没有尺寸时按磁盘文件补算并写回
+    try {
+      await backfillImageDimensions(rows);
+    } catch (err) {
+      console.error('[api/console/attachments] 宽高补齐失败:', err);
+    }
 
     // 「使用中」标记：整页只发一轮批量引用检查，避免逐条查询
     let inUse: string[] = [];
@@ -223,7 +232,13 @@ export async function PATCH(req: NextRequest) {
   if (check) return check;
   const session = await requireSession();
 
-  let body: { id?: string; ids?: string[]; visibility?: string; force?: boolean };
+  let body: {
+    id?: string;
+    ids?: string[];
+    visibility?: string;
+    force?: boolean;
+    cleanupExempt?: boolean;
+  };
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -233,6 +248,27 @@ export async function PATCH(req: NextRequest) {
     .filter(Boolean)
     .slice(0, 100);
   if (ids.length === 0) return NextResponse.json({ error: '缺少 id' }, { status: 400 });
+
+  // 豁免自动清理：只改标记，不动可见性；豁免后不会被孤儿清理与回收站过期清理处理
+  if (typeof body.cleanupExempt === 'boolean') {
+    const results: Array<{ id: string; ok: boolean; error?: string }> = [];
+    for (const id of ids) {
+      const result = await setAttachmentCleanupExempt(id, body.cleanupExempt, session?.user?.id);
+      results.push(result.ok ? { id, ok: true } : { id, ok: false, error: result.error });
+    }
+    if (ids.length === 1 && !results[0].ok) {
+      return NextResponse.json({ error: results[0].error }, { status: 400 });
+    }
+    revalidatePath('/console/attachments');
+    const failed = results.filter((item) => !item.ok);
+    return NextResponse.json({
+      ok: failed.length === 0,
+      cleanupExempt: body.cleanupExempt,
+      updated: results.length - failed.length,
+      skipped: failed.length,
+      results,
+    });
+  }
 
   const visibility = body.visibility === 'private' ? 'private' : 'public';
   const force = body.force === true;

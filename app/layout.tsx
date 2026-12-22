@@ -6,6 +6,7 @@ import { getSiteSetting } from '@/lib/site';
 import { getActiveTheme } from '@/lib/theme';
 import AnalyticsBeacon from '@/components/analytics/AnalyticsBeacon';
 import PluginHead from '@/components/layout/PluginHead';
+import GlobalTooltip from '@/components/shared/GlobalTooltip';
 import { Suspense } from 'react';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -72,6 +73,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen antialiased">
         {children}
+        {/* 全站统一悬浮提示：接管所有 title 原生提示 */}
+        <GlobalTooltip />
         <Suspense fallback={null}>
           <AnalyticsBeacon />
         </Suspense>

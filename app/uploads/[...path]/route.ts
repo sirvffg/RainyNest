@@ -7,6 +7,8 @@ import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { ALLOWED_TYPES } from '@/lib/upload/policy';
 import { resolveLocalUploadPath } from '@/lib/upload/service';
+import { isAllowedVariantWidth, isBitmapUrl } from '@/lib/upload/variant-url';
+import { renderVariant } from '@/lib/upload/variants';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -82,6 +84,33 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
   // 私有附件走签名地址：签名只代表「本次可访问」，响应不允许任何中间层缓存
   const isSigned = req.nextUrl.searchParams.has('sig');
   headers['Cache-Control'] = isSigned ? 'private, no-store' : 'public, max-age=604800';
+
+  // 尺寸变体：只接受白名单宽度（防止任意 ?w= 把 CDN 缓存打散），按需缩放并缓存
+  const widthParam = req.nextUrl.searchParams.get('w');
+  if (widthParam !== null) {
+    if (!isAllowedVariantWidth(widthParam)) {
+      return new Response('宽度不在允许范围（320 / 640 / 960 / 1280 / 1920）', {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
+    if (!isBitmapUrl(file)) {
+      return new Response('该文件不支持尺寸变体', {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
+    const variant = await renderVariant(file, Number(widthParam));
+    if (variant) {
+      headers['Content-Type'] = variant.contentType;
+      headers['Content-Length'] = String(variant.buffer.length);
+      headers['Cache-Control'] = isSigned
+        ? 'private, no-store'
+        : 'public, max-age=31536000, immutable';
+      return new Response(new Uint8Array(variant.buffer), { status: 200, headers });
+    }
+    // sharp 不可用或生成失败：回退原图，保证不 404
+  }
 
   const range = parseRange(req.headers.get('range'), info.size);
   if (range) {

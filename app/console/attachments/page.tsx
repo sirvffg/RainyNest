@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
   Database,
   FileQuestion,
   Image as ImageIcon,
@@ -13,15 +12,19 @@ import {
   LockOpen,
   Plus,
   Search,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import CopyButton from '@/components/markdown/CopyButton';
 import { api, formatDate } from '@/components/admin/utils';
 import { uploadFile } from '@/lib/upload/client';
+import { VARIANT_WIDTHS, isBitmapUrl, variantUrl } from '@/lib/upload/variant-url';
 
 interface AttachmentItem {
   id: string;
@@ -32,6 +35,8 @@ interface AttachmentItem {
   storage: string;
   scene?: string;
   visibility?: string;
+  /** 豁免自动清理：不再被孤儿清理与回收站过期清理处理 */
+  cleanupExempt?: boolean;
   width?: number | null;
   height?: number | null;
   createdAt: string;
@@ -64,6 +69,42 @@ function isImage(mime: string | null): boolean {
   return !!mime && mime.startsWith('image/');
 }
 
+/** 表格视图的「类型」列：大类 + 简短后缀，例如 图片 · PNG */
+function mimeLabel(mime: string | null): string {
+  if (!mime) return '未知';
+  const [major, rawSub = ''] = mime.split('/');
+  const sub = rawSub.toLowerCase();
+  const kind =
+    major === 'image'
+      ? '图片'
+      : major === 'video'
+        ? '视频'
+        : major === 'audio'
+          ? '音频'
+          : /zip|rar|7z|tar|gzip/.test(sub)
+            ? '压缩包'
+            : /pdf|word|excel|presentation|spreadsheet|msword|ms-|officedocument|^text$/.test(sub) || major === 'text'
+              ? '文档'
+              : '其他';
+  const ext = sub.split(/[+.]/)[0].toUpperCase();
+  return ext ? `${kind} · ${ext}` : kind;
+}
+
+/** 表格视图的「存储」列 */
+function storageLabel(storage: string): string {
+  return storage === 'local' ? '本地' : storage;
+}
+
+/** 详情弹窗里的一行信息 */
+function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 border-b border-line/60 pb-2 last:border-0 last:pb-0">
+      <dt className="shrink-0 text-fg-muted">{label}</dt>
+      <dd className="min-w-0 break-all text-right">{value}</dd>
+    </div>
+  );
+}
+
 export default function AttachmentsPage() {
   return (
     <ToastProvider>
@@ -88,6 +129,16 @@ function AttachmentsPageInner() {
   const [usageFilter, setUsageFilter] = useState<'' | 'used' | 'unused'>('');
   const [counts, setCounts] = useState({ active: 0, trashed: 0 });
   const [inUse, setInUse] = useState<string[]>([]);
+  /** 点击文件单元格查看详情的附件 */
+  const [detail, setDetail] = useState<AttachmentItem | null>(null);
+  /** 详情弹窗视图：sizes 尺寸预览 | info 详细信息 */
+  const [detailTab, setDetailTab] = useState<'sizes' | 'info'>('sizes');
+  /** 尺寸预览里当前选中的宽度：null 表示原图 */
+  const [detailSize, setDetailSize] = useState<number | null>(null);
+  /** 各尺寸的真实体积（服务端生成后统计，用于直观对比） */
+  const [variantMeta, setVariantMeta] = useState<
+    Record<number, { width: number; height: number | null; bytes: number }>
+  >({});
   const [usage, setUsage] = useState({ usedBytes: 0, quotaMb: 0 });
   const [storages, setStorages] = useState<{ storage: string; count: number }[]>([]);
   const [error, setError] = useState('');
@@ -125,6 +176,8 @@ function AttachmentsPageInner() {
   const [policyBusy, setPolicyBusy] = useState(false);
 
   const inUseSet = useMemo(() => new Set(inUse), [inUse]);
+  // 请求序号：快速切筛选时丢弃过期响应，避免旧列表覆盖新结果
+  const loadSeq = useRef(0);
 
   const load = useCallback(
     async (
@@ -135,6 +188,7 @@ function AttachmentsPageInner() {
       targetStorage: string,
       targetUsage: string
     ) => {
+      const seq = ++loadSeq.current;
       setLoading(true);
       setError('');
       try {
@@ -158,6 +212,7 @@ function AttachmentsPageInner() {
           storageUsage?: { usedBytes: number; quotaMb: number };
           storages?: { storage: string; count: number }[];
         }>(`/api/console/attachments?${params.toString()}`);
+        if (seq !== loadSeq.current) return;
         setList(data.list ?? []);
         setTotal(data.total ?? 0);
         setPages(data.pages || 1);
@@ -171,9 +226,10 @@ function AttachmentsPageInner() {
         setPluginTabs(Array.isArray(data.tabs) ? data.tabs : []);
         setPluginOps(Array.isArray(data.operations) ? data.operations : []);
       } catch (e) {
+        if (seq !== loadSeq.current) return;
         setError(e instanceof Error ? e.message : '加载附件失败');
       }
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     },
     []
   );
@@ -246,8 +302,8 @@ function AttachmentsPageInner() {
         body: JSON.stringify({ id: item.id }),
       });
       toast('已恢复到附件库', 'success');
+      removeLocal([item.id]);
       if (list.length === 1 && page > 1) setPage((p) => p - 1);
-      else setTick((n) => n + 1);
     } catch (e) {
       toast(e instanceof Error ? e.message : '恢复失败', 'error');
     }
@@ -256,6 +312,7 @@ function AttachmentsPageInner() {
 
   async function handleDelete() {
     if (!confirmTarget) return;
+    const targetId = confirmTarget.id;
     setDeleting(true);
     setError('');
     try {
@@ -286,9 +343,10 @@ function AttachmentsPageInner() {
       setConfirmTarget(null);
       setReferences([]);
       toast(permanent ? '附件已彻底删除' : '已移入回收站', 'success');
+      // 本地移除已删条目，不重新拉整页列表
+      removeLocal([targetId]);
       // 删除后若当前页已空则回退一页
       if (list.length === 1 && page > 1) setPage((p) => p - 1);
-      else setTick((n) => n + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除失败');
     } finally {
@@ -309,7 +367,11 @@ function AttachmentsPageInner() {
       }
       const res = await fetch(`/api/console/attachments?${query.toString()}`, { method: 'DELETE' });
       const data = (await res.json().catch(() => null)) as
-        | { deleted?: number; failed?: number; results?: { error?: string }[] }
+        | {
+            deleted?: number;
+            failed?: number;
+            results?: { id: string; ok: boolean; error?: string }[];
+          }
         | null;
       if (!res.ok) throw new Error(data?.results?.[0]?.error || `批量删除失败 (${res.status})`);
       const failed = data?.failed ?? 0;
@@ -320,7 +382,9 @@ function AttachmentsPageInner() {
       );
       setSelected([]);
       setBatchConfirm(false);
-      setTick((n) => n + 1);
+      // 只摘掉成功的条目，失败项留在列表里
+      const doneIds = (data?.results ?? []).filter((item) => item.ok).map((item) => item.id);
+      removeLocal(doneIds.length > 0 ? doneIds : failed === 0 ? selected : []);
     } catch (e) {
       setError(e instanceof Error ? e.message : '批量删除失败');
     } finally {
@@ -352,7 +416,7 @@ function AttachmentsPageInner() {
         throw new Error(data?.error || `修改失败 (${res.status})`);
       }
       toast(next === 'private' ? '已设为私有 需使用签名地址访问' : '已设为公开', 'success');
-      setTick((n) => n + 1);
+      patchLocalByUrl([item.url], { visibility: next });
     } catch (e) {
       toast(e instanceof Error ? e.message : '修改可见性失败', 'error');
     }
@@ -367,6 +431,29 @@ function AttachmentsPageInner() {
     setPrivateConflict(null);
   }
 
+  /** 切换豁免自动清理：豁免后孤儿清理与回收站过期清理都会跳过，手动删除不受影响 */
+  async function handleToggleExempt(item: AttachmentItem) {
+    const next = !item.cleanupExempt;
+    try {
+      const res = await fetch('/api/console/attachments', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, cleanupExempt: next }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error || `修改失败 (${res.status})`);
+      }
+      toast(
+        next ? '已豁免自动清理 不会被孤儿清理与过期删除' : '已取消豁免 恢复自动清理',
+        'success'
+      );
+      patchLocalByUrl([item.url], { cleanupExempt: next });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '修改豁免清理失败', 'error');
+    }
+  }
+
   /** 批量恢复：回收站里的附件一次恢复 */
   async function handleBatchRestore() {
     if (selected.length === 0 || batchBusy) return;
@@ -379,7 +466,11 @@ function AttachmentsPageInner() {
         body: JSON.stringify({ ids: selected }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { restored?: number; failed?: number; results?: { error?: string }[] }
+        | {
+            restored?: number;
+            failed?: number;
+            results?: { id: string; ok: boolean; error?: string }[];
+          }
         | null;
       if (!res.ok) throw new Error(data?.results?.[0]?.error || `恢复失败 (${res.status})`);
       const failed = data?.failed ?? 0;
@@ -390,7 +481,9 @@ function AttachmentsPageInner() {
         failed === 0 ? 'success' : 'error'
       );
       setSelected([]);
-      setTick((n) => n + 1);
+      // 恢复成功的从回收站列表里本地摘除
+      const doneIds = (data?.results ?? []).filter((item) => item.ok).map((item) => item.id);
+      removeLocal(doneIds.length > 0 ? doneIds : failed === 0 ? selected : []);
     } catch (e) {
       setError(e instanceof Error ? e.message : '批量恢复失败');
     } finally {
@@ -410,7 +503,11 @@ function AttachmentsPageInner() {
         body: JSON.stringify({ ids: selected, visibility: 'private' }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { updated?: number; skipped?: number }
+        | {
+            updated?: number;
+            skipped?: number;
+            results?: { id: string; ok: boolean; error?: string }[];
+          }
         | null;
       if (!res.ok) throw new Error('批量设为私密失败');
       const skipped = data?.skipped ?? 0;
@@ -421,7 +518,17 @@ function AttachmentsPageInner() {
         skipped === 0 ? 'success' : 'error'
       );
       setSelected([]);
-      setTick((n) => n + 1);
+      // 只本地改写成功设为私密的记录，跳过的保持原样
+      const okIds = new Set(
+        (data?.results ?? []).filter((item) => item.ok).map((item) => item.id)
+      );
+      const urls =
+        okIds.size > 0
+          ? list.filter((item) => okIds.has(item.id)).map((item) => item.url)
+          : skipped === 0
+            ? list.filter((item) => selected.includes(item.id)).map((item) => item.url)
+            : [];
+      patchLocalByUrl(urls, { visibility: 'private' });
     } catch (e) {
       setError(e instanceof Error ? e.message : '批量设为私密失败');
     } finally {
@@ -467,7 +574,6 @@ function AttachmentsPageInner() {
       toast('存储策略已创建 可在系统设置 附件 里调整优先级', 'success');
       setPolicyFormOpen(false);
       setPolicyForm({ provider: 'local', displayName: '', maxSize: '' });
-      setTick((n) => n + 1);
     } catch (e) {
       toast(e instanceof Error ? e.message : '新建存储策略失败', 'error');
     } finally {
@@ -488,11 +594,108 @@ function AttachmentsPageInner() {
     }
   }
 
+  // 详情弹窗：Esc 关闭
+  useEffect(() => {
+    if (!detail) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDetail(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [detail]);
+
   function toggleSelect(id: string) {
     setSelected((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   }
 
+  /** 本地摘除若干条：不再整页重新拉取，避免点击后列表闪一下 */
+  function removeLocal(ids: string[]) {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+    const removed = list.filter((item) => idSet.has(item.id)).length;
+    if (removed === 0) return;
+    setList((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setSelected((prev) => prev.filter((id) => !idSet.has(id)));
+    setTotal((n) => Math.max(0, n - removed));
+    setCounts((prev) => ({
+      active: view === 'active' ? Math.max(0, prev.active - removed) : prev.active,
+      trashed: view === 'trashed' ? Math.max(0, prev.trashed - removed) : prev.trashed,
+    }));
+  }
+
+  /** 本地改写同地址记录：可见性 / 豁免清理都按 URL 生效 */
+  function patchLocalByUrl(urls: string[], patch: Partial<AttachmentItem>) {
+    const urlSet = new Set(urls.filter(Boolean));
+    if (urlSet.size === 0) return;
+    setList((prev) => prev.map((item) => (urlSet.has(item.url) ? { ...item, ...patch } : item)));
+  }
+
   const allSelected = list.length > 0 && selected.length === list.length;
+
+  // 私有附件与回收站文件直链不可读，详情里只显示占位
+  const detailPreviewable =
+    !!detail && isImage(detail.mimeType) && detail.visibility !== 'private' && !detail.deletedAt;
+
+  // 可在详情里直接复制的尺寸档位：只保留小于原图宽度的档位
+  const detailVariantWidths =
+    detail && detailPreviewable && isBitmapUrl(detail.url)
+      ? VARIANT_WIDTHS.filter((width) => !detail.width || width < detail.width)
+      : [];
+
+  // 各尺寸体积：打开详情后按需生成一次，和 ?w= 共用同一份缓存
+  const detailWidthKey = detailVariantWidths.join(',');
+  useEffect(() => {
+    if (!detail || detailVariantWidths.length === 0) {
+      setVariantMeta({});
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({ url: detail.url, widths: detailWidthKey });
+    fetch(`/api/console/attachments/variant-meta?${params.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data:
+            | { items?: Array<{ width: number; height: number | null; bytes: number }> }
+            | null
+        ) => {
+          if (cancelled || !data?.items) return;
+          setVariantMeta(
+            Object.fromEntries(data.items.map((item) => [item.width, item])) as Record<
+              number,
+              { width: number; height: number | null; bytes: number }
+            >
+          );
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // detailVariantWidths 由 detail 推导，用拼接后的字符串做依赖避免每次渲染重跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.url, detailWidthKey]);
+
+  // 尺寸预览当前选中的地址与说明（null 表示原图）
+  const detailVariantActive =
+    detail && detailSize ? variantUrl(detail.url, detailSize) : null;
+  const detailActiveUrl = detailVariantActive ?? detail?.url ?? '';
+  const detailActiveHeight =
+    detail && detailSize && detail.width && detail.height
+      ? Math.round((detail.height * detailSize) / detail.width)
+      : null;
+  const detailActiveBytes = detail
+    ? detailSize
+      ? (variantMeta[detailSize]?.bytes ?? null)
+      : detail.size
+    : null;
+  const detailActiveLabel = detail
+    ? detailSize
+      ? `${detailSize}${detailActiveHeight ? ` × ${detailActiveHeight}` : ''} · ${
+          detailActiveBytes ? formatSize(detailActiveBytes) : 'WebP'
+        }`
+      : `原图${detail.width && detail.height ? ` ${detail.width}×${detail.height}` : ''} · ${formatSize(detail.size)}`
+    : '';
 
   const confirmMessage = !confirmTarget
     ? ''
@@ -813,8 +1016,8 @@ function AttachmentsPageInner() {
         </div>
       )}
 
-      {/* 列表 */}
-      {loading ? (
+      {/* 列表：首次加载才占位转圈，切换筛选时保持已有列表并淡化，避免整页闪一下 */}
+      {loading && list.length === 0 ? (
         <div className="flex items-center justify-center py-16 text-fg-muted">
           <Loader2 className="mr-2 h-5 w-5 animate-spin" />
           加载中
@@ -827,150 +1030,252 @@ function AttachmentsPageInner() {
           </span>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {list.map((item) => {
-            const picked = selected.includes(item.id);
-            const used = inUseSet.has(item.url);
-            const isPrivate = item.visibility === 'private';
-            return (
-              <div
-                key={item.id}
-                className={`anim-fade-in group overflow-hidden rounded-lg border bg-bg transition-all duration-300 hover:shadow-md ${
-                  picked ? 'border-primary ring-2 ring-primary/20' : 'border-line hover:border-primary/40'
-                }`}
-              >
-                <div className="relative aspect-square overflow-hidden bg-bg-secondary">
-                  {isImage(item.mimeType) ? (
-                    <img
-                      src={item.url}
-                      alt={item.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+        <div
+          aria-busy={loading}
+          className={`anim-fade-in overflow-hidden rounded-lg border border-line bg-bg transition-opacity duration-200 ${
+            loading ? 'pointer-events-none opacity-60' : 'opacity-100'
+          }`}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-line bg-bg-secondary/60 text-left text-xs text-fg-muted">
+                  <th className="w-10 px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={() => setSelected(allSelected ? [] : list.map((item) => item.id))}
+                      aria-label="全选本页"
+                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--primary,#3b82f6)]"
                     />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-fg-muted/50">
-                      <FileQuestion className="h-8 w-8" />
-                    </div>
-                  )}
-                  {/* 多选：常驻低透明度，避免用户找不到批量入口 */}
-                  <button
-                    type="button"
-                    onClick={() => toggleSelect(item.id)}
-                    title={picked ? '取消选择' : '选择'}
-                    className={`absolute left-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md border transition-all duration-200 active:scale-90 ${
-                      picked
-                        ? 'border-primary bg-primary text-white opacity-100'
-                        : 'border-white/70 bg-black/30 text-white/80 opacity-60 group-hover:opacity-100'
-                    }`}
-                  >
-                    {picked && <Check className="h-3.5 w-3.5" />}
-                  </button>
-                  {/* 状态角标 */}
-                  <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
-                    {used && (
-                      <span className="rounded bg-primary/90 px-1.5 py-0.5 text-[10px] text-white">使用中</span>
-                    )}
-                    {isPrivate && (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-white">
-                        <Lock className="h-2.5 w-2.5" />
-                        私密
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="space-y-1 p-3">
-                  <p className="truncate text-xs font-medium" title={item.name}>
-                    {item.name}
-                  </p>
-                  <p className="text-[11px] text-fg-muted">
-                    {formatSize(item.size)}
-                    {item.width && item.height ? ` · ${item.width}×${item.height}` : ''} ·{' '}
-                    {view === 'trashed'
-                      ? `删除于 ${formatDate(item.deletedAt ?? item.createdAt)}`
-                      : formatDate(item.createdAt)}
-                  </p>
-                  {view === 'active' ? (
-                    <div className="flex items-center justify-between pt-0.5">
-                      <CopyButton
-                        text={item.url}
-                        label="URL"
-                        className="text-fg-muted hover:bg-bg-secondary hover:text-primary"
-                      />
-                      {pluginOps.map((op) => (
-                        <a
-                          key={op.label}
-                          href={op.hrefTemplate.replace('{id}', item.id).replace('{url}', encodeURIComponent(item.url))}
-                          className="rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
-                        >
-                          {op.label}
-                        </a>
-                      ))}
-                      {/* 私有附件：复制签名地址 */}
-                      {isPrivate && (
+                  </th>
+                  <th className="px-3 py-2.5 font-medium">文件</th>
+                  <th className="hidden px-3 py-2.5 font-medium md:table-cell">类型</th>
+                  <th className="px-3 py-2.5 font-medium">大小</th>
+                  <th className="hidden px-3 py-2.5 font-medium xl:table-cell">尺寸</th>
+                  <th className="hidden px-3 py-2.5 font-medium xl:table-cell">存储</th>
+                  <th className="hidden px-3 py-2.5 font-medium md:table-cell">上传者</th>
+                  <th className="px-3 py-2.5 font-medium">状态</th>
+                  <th className="hidden px-3 py-2.5 font-medium xl:table-cell">
+                    {view === 'trashed' ? '删除时间' : '上传时间'}
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((item) => {
+                  const picked = selected.includes(item.id);
+                  const used = inUseSet.has(item.url);
+                  const isPrivate = item.visibility === 'private';
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`anim-fade-in border-b border-line/60 transition-colors duration-200 last:border-0 ${
+                        picked ? 'bg-bg-secondary' : 'hover:bg-bg-secondary'
+                      }`}
+                    >
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={picked}
+                          onChange={() => toggleSelect(item.id)}
+                          aria-label={`选择 ${item.name}`}
+                          className="h-3.5 w-3.5 cursor-pointer accent-[var(--primary,#3b82f6)]"
+                        />
+                      </td>
+                      <td className="max-w-[280px] px-3 py-2">
                         <button
                           type="button"
-                          onClick={() => handleCopySigned(item)}
-                          title="复制签名地址（1 小时有效）"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                          onClick={() => {
+                            setDetailTab('sizes');
+                            setDetailSize(null);
+                            setDetail(item);
+                          }}
+                          title="查看附件详情"
+                          className="group flex w-full items-center gap-2.5 rounded text-left"
                         >
-                          <Link2 className="h-3.5 w-3.5" />
+                          <div className="h-9 w-9 shrink-0 overflow-hidden rounded border border-line bg-bg-secondary transition-colors duration-200 group-hover:border-primary/40">
+                            {isImage(item.mimeType) ? (
+                              <img
+                                src={item.url}
+                                alt={item.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                              />
+                            ) : (
+                              <span className="flex h-full items-center justify-center text-fg-muted/50 transition-colors duration-200 group-hover:text-primary">
+                                <FileQuestion className="h-4 w-4" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p
+                              className="truncate text-xs font-medium transition-colors duration-200 group-hover:text-primary"
+                              title={item.name}
+                            >
+                              {item.name}
+                            </p>
+                            <p className="truncate text-[11px] text-fg-muted" title={item.url}>
+                              {item.url}
+                            </p>
+                          </div>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleToggleVisibility(item)}
-                        title={isPrivate ? '改为公开' : '改为私有（需签名地址）'}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
-                      >
-                        {isPrivate ? <LockOpen className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                      </button>
-                      <button
-                        onClick={() => {
-                          setReferences([]);
-                          setConfirmMode('trash');
-                          setConfirmTarget(item);
-                        }}
-                        title="移入回收站"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between gap-1 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => handleRestore(item)}
-                        disabled={restoringId === item.id}
-                        title="恢复到附件库"
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-all duration-200 hover:bg-primary/10 hover:text-primary active:scale-90 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {restoringId === item.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Undo2 className="h-3 w-3" />
-                        )}
-                        恢复
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReferences([]);
-                          setConfirmMode('purge');
-                          setConfirmTarget(item);
-                        }}
-                        title="彻底删除"
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        彻底删除
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-fg-muted md:table-cell">
+                        {mimeLabel(item.mimeType)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-xs text-fg-muted">
+                        {formatSize(item.size)}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-fg-muted xl:table-cell">
+                        {item.width && item.height ? `${item.width}×${item.height}` : '—'}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-fg-muted xl:table-cell">
+                        {storageLabel(item.storage)}
+                      </td>
+                      <td className="hidden max-w-[120px] truncate px-3 py-2 text-xs text-fg-muted md:table-cell">
+                        {item.uploader?.displayName || item.uploader?.username || '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {used && (
+                            <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white">
+                              使用中
+                            </span>
+                          )}
+                          {isPrivate && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
+                              <Lock className="h-2.5 w-2.5" />
+                              私密
+                            </span>
+                          )}
+                          {!used && !isPrivate && (
+                            <span className="rounded border border-line px-1.5 py-0.5 text-[10px] text-fg-muted">
+                              公开
+                            </span>
+                          )}
+                          {item.cleanupExempt && (
+                            <span
+                              className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700"
+                              title="已豁免自动清理 不会被孤儿清理与回收站过期删除"
+                            >
+                              <ShieldCheck className="h-2.5 w-2.5" />
+                              豁免
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-fg-muted xl:table-cell">
+                        {formatDate(view === 'trashed' ? item.deletedAt ?? item.createdAt : item.createdAt)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex items-center justify-end gap-0.5">
+                          {view === 'active' ? (
+                            <>
+                              <CopyButton
+                                text={item.url}
+                                label="URL"
+                                className="text-fg-muted hover:bg-bg-secondary hover:text-primary"
+                              />
+                              {pluginOps.map((op) => (
+                                <a
+                                  key={op.label}
+                                  href={op.hrefTemplate
+                                    .replace('{id}', item.id)
+                                    .replace('{url}', encodeURIComponent(item.url))}
+                                  className="rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
+                                >
+                                  {op.label}
+                                </a>
+                              ))}
+                              {isPrivate && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopySigned(item)}
+                                  title="复制签名地址（1 小时有效）"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                                >
+                                  <Link2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleExempt(item)}
+                                title={
+                                  item.cleanupExempt
+                                    ? '取消豁免自动清理'
+                                    : '豁免自动清理（不会被孤儿清理与回收站过期删除）'
+                                }
+                                className={`inline-flex h-7 w-7 items-center justify-center rounded transition-all duration-200 hover:bg-bg-secondary active:scale-90 ${
+                                  item.cleanupExempt ? 'text-amber-600' : 'text-fg-muted hover:text-primary'
+                                }`}
+                              >
+                                {item.cleanupExempt ? (
+                                  <ShieldCheck className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ShieldOff className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleVisibility(item)}
+                                title={isPrivate ? '改为公开' : '改为私有（需签名地址）'}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
+                              >
+                                {isPrivate ? <LockOpen className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReferences([]);
+                                  setConfirmMode('trash');
+                                  setConfirmTarget(item);
+                                }}
+                                title="移入回收站"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRestore(item)}
+                                disabled={restoringId === item.id}
+                                title="恢复到附件库"
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-all duration-200 hover:bg-primary/10 hover:text-primary active:scale-90 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {restoringId === item.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Undo2 className="h-3 w-3" />
+                                )}
+                                恢复
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReferences([]);
+                                  setConfirmMode('purge');
+                                  setConfirmTarget(item);
+                                }}
+                                title="彻底删除"
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                彻底删除
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -994,6 +1299,218 @@ function AttachmentsPageInner() {
           >
             下一页
           </button>
+        </div>
+      )}
+
+      {/* 附件详情：点击文件单元格打开 */}
+      {detail && (
+        <div
+          className="anim-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setDetail(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="附件详情"
+            className="anim-dialog-in flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line bg-bg shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium" title={detail.name}>
+                  {detail.name}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-fg-muted">
+                  {mimeLabel(detail.mimeType)} · {formatSize(detail.size)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetail(null)}
+                aria-label="关闭"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-fg active:scale-90"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto">
+              {detailVariantWidths.length > 0 && (
+                <div className="flex items-center gap-1.5 border-b border-line px-5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('sizes')}
+                    className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                      detailTab === 'sizes'
+                        ? 'bg-primary text-white'
+                        : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                    }`}
+                  >
+                    尺寸预览
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('info')}
+                    className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                      detailTab === 'info'
+                        ? 'bg-primary text-white'
+                        : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                    }`}
+                  >
+                    详情
+                  </button>
+                </div>
+              )}
+              <div
+                className={`gap-5 p-5 sm:grid-cols-[220px_minmax(0,1fr)] ${
+                  detailVariantWidths.length > 0 && detailTab === 'sizes'
+                    ? 'hidden'
+                    : 'anim-fade-in grid'
+                }`}
+              >
+              <div className="flex h-40 items-center justify-center overflow-hidden rounded-lg border border-line bg-bg-secondary">
+                {detailPreviewable ? (
+                  <img src={detail.url} alt={detail.name} className="h-full w-full object-contain" />
+                ) : (
+                  <span className="flex flex-col items-center gap-2 px-3 text-center text-xs text-fg-muted">
+                    {detail.visibility === 'private' ? (
+                      <Lock className="h-5 w-5" />
+                    ) : (
+                      <FileQuestion className="h-5 w-5" />
+                    )}
+                    {detail.visibility === 'private'
+                      ? '私有附件 需签名地址预览'
+                      : detail.deletedAt
+                        ? '回收站中的文件不提供预览'
+                        : '该类型不支持预览'}
+                  </span>
+                )}
+              </div>
+
+              <dl className="space-y-2 text-xs">
+                <DetailRow label="类型" value={`${mimeLabel(detail.mimeType)}${detail.mimeType ? ` · ${detail.mimeType}` : ''}`} />
+                <DetailRow label="大小" value={formatSize(detail.size)} />
+                <DetailRow
+                  label="尺寸"
+                  value={detail.width && detail.height ? `${detail.width}×${detail.height}` : '—'}
+                />
+                <DetailRow label="存储" value={storageLabel(detail.storage)} />
+                <DetailRow
+                  label="上传者"
+                  value={detail.uploader?.displayName || detail.uploader?.username || '—'}
+                />
+                <DetailRow
+                  label="可见性"
+                  value={detail.visibility === 'private' ? '私密 需签名地址访问' : '公开'}
+                />
+                <DetailRow label="引用" value={inUseSet.has(detail.url) ? '已被内容引用' : '未被引用'} />
+                <DetailRow label="自动清理" value={detail.cleanupExempt ? '已豁免' : '正常'} />
+                <DetailRow label="状态" value={detail.deletedAt ? '回收站' : '正常'} />
+                {detail.scene && <DetailRow label="场景" value={detail.scene} />}
+                <DetailRow label="上传时间" value={formatDate(detail.createdAt)} />
+                {detail.deletedAt && <DetailRow label="删除时间" value={formatDate(detail.deletedAt)} />}
+                <DetailRow label="ID" value={<span className="font-mono text-[11px]">{detail.id}</span>} />
+              </dl>
+              </div>
+
+              {detailVariantWidths.length > 0 && (
+                <div className={`${detailTab === 'sizes' ? 'anim-fade-in block' : 'hidden'}`}>
+                  <div className="p-5">
+                    <div className="flex h-80 items-center justify-center overflow-hidden rounded-lg border border-line bg-bg-secondary">
+                      <img
+                        key={detailActiveUrl}
+                        src={detailActiveUrl}
+                        alt={detailActiveLabel}
+                        style={{ maxWidth: detailSize ? `${detailSize}px` : '100%' }}
+                        className="anim-fade-in max-h-full w-auto object-contain transition-[max-width] duration-300"
+                      />
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDetailSize(null)}
+                        className={`flex flex-col items-center rounded px-2.5 py-1 text-xs leading-tight transition-all duration-200 active:scale-95 ${
+                          detailSize === null
+                            ? 'bg-primary text-white'
+                            : 'border border-line text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                        }`}
+                      >
+                        <span>原图</span>
+                        <span className="text-[10px] opacity-70">{formatSize(detail.size)}</span>
+                      </button>
+                      {detailVariantWidths.map((width) => (
+                        <button
+                          key={width}
+                          type="button"
+                          onClick={() => setDetailSize(width)}
+                          className={`flex flex-col items-center rounded px-2.5 py-1 text-xs leading-tight transition-all duration-200 active:scale-95 ${
+                            detailSize === width
+                              ? 'bg-primary text-white'
+                              : 'border border-line text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                          }`}
+                        >
+                          <span>{width}</span>
+                          <span className="text-[10px] opacity-70">
+                            {variantMeta[width] ? formatSize(variantMeta[width].bytes) : '—'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-line bg-bg px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium">
+                          {detailActiveLabel}
+                          {detailSize && detailActiveBytes && detail.size > 0 && (
+                            <span className="ml-1 text-[11px] font-normal text-fg-muted">
+                              原图的{' '}
+                              {Math.max(0.1, (detailActiveBytes / detail.size) * 100).toFixed(1)}%
+                            </span>
+                          )}
+                        </p>
+                        <p
+                          className="truncate font-mono text-[10px] text-fg-muted"
+                          title={detailActiveUrl}
+                        >
+                          {detailActiveUrl}
+                        </p>
+                      </div>
+                      <CopyButton
+                        text={detailActiveUrl}
+                        label="URL"
+                        className="shrink-0 text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
+                      />
+                    </div>
+
+                    <p className="mt-2 text-[11px] text-fg-muted">
+                      预览按实际像素比例展示 小尺寸会明显更小 变体为 WebP 首次访问自动生成并缓存
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+                <span className="truncate font-mono" title={detail.url}>
+                  {detail.url}
+                </span>
+                <CopyButton
+                  text={detail.url}
+                  label="URL"
+                  className="shrink-0 text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetail(null)}
+                className="rounded border border-line px-3 py-1.5 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -394,6 +394,8 @@ model Attachment {
   height     Int?
   // 可见性：public 直读 | private 需签名地址访问
   visibility String   @default("public")
+  // 豁免自动清理：true 时不会被孤儿清理移入回收站，也不会被回收站过期删除（手动删除不受影响）
+  cleanupExempt Boolean @default(false)
   // 写入时使用的存储策略（决定提供者尝试顺序）
   policyId   String?
   policy     StoragePolicy? @relation(fields: [policyId], references: [id], onDelete: SetNull)
@@ -436,7 +438,7 @@ model AttachmentLog {
   id           String   @id @default(cuid())
   attachmentId String?
   url          String
-  // upload | trash | restore | purge | delete_failed | visibility
+  // upload | trash | restore | purge | delete_failed | visibility | exempt
   action       String
   actorId      String?
   detail       String?

@@ -6,7 +6,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile, unlink, statfs } from 'node:fs/promises';
+import { mkdir, writeFile, unlink, statfs, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Attachment } from '@prisma/client';
 import { db } from '@/lib/prisma';
@@ -23,6 +23,7 @@ import {
 } from '@/lib/upload/provider-state';
 import { invalidatePrivateCache } from '@/lib/upload/private-cache';
 import { normalizeReferenceUrl, findIndexedReferences, isReferenceIndexReady } from '@/lib/upload/url-index';
+import { readImageSize } from '@/lib/upload/image-size';
 
 /** 上传场景：决定本地落盘目录（评论图片单独归档，便于按评论清理） */
 export type UploadScene = 'attachment' | 'comment';
@@ -266,7 +267,7 @@ function sha256(buffer: Buffer): string {
 async function logAttachment(data: {
   attachmentId?: string | null;
   url: string;
-  action: 'upload' | 'trash' | 'restore' | 'purge' | 'delete_failed' | 'visibility';
+  action: 'upload' | 'trash' | 'restore' | 'purge' | 'delete_failed' | 'visibility' | 'exempt';
   actorId?: string | null;
   detail?: string | null;
 }): Promise<void> {
@@ -1190,6 +1191,84 @@ export async function setAttachmentVisibility(
   return { ok: true };
 }
 
+/**
+ * 切换附件「豁免自动清理」：豁免后孤儿清理不会把它移入回收站，
+ * 回收站清理也不会物理删除；手动移入回收站 / 彻底删除不受影响。
+ * 按地址生效（同一 URL 的记录一起改），避免同一文件复用时出现一半豁免。
+ */
+export async function setAttachmentCleanupExempt(
+  id: string,
+  exempt: boolean,
+  actorId?: string | null
+): Promise<AttachmentOperationResult> {
+  const attachment = await db.attachment.findUnique({ where: { id } });
+  if (!attachment) return { ok: false, status: 404, error: '附件不存在' };
+
+  try {
+    await db.attachment.updateMany({
+      where: { url: attachment.url },
+      data: { cleanupExempt: exempt },
+    });
+  } catch (err) {
+    console.error('[upload] 修改豁免清理标记失败:', err);
+    return { ok: false, status: 500, error: '修改豁免清理失败' };
+  }
+  await logAttachment({
+    attachmentId: id,
+    url: attachment.url,
+    action: 'exempt',
+    actorId: actorId ?? null,
+    detail: exempt ? 'on' : 'off',
+  });
+  return { ok: true };
+}
+
+/**
+ * 补齐历史图片的宽高：老记录 width/height 为空时按磁盘文件头补算并写回。
+ * 列表接口调用，只处理本地存储的位图，文件缺失或格式不支持时静默跳过。
+ */
+export async function backfillImageDimensions<
+  T extends {
+    id: string;
+    url: string;
+    mimeType: string | null;
+    storage: string;
+    width: number | null;
+    height: number | null;
+  },
+>(rows: T[]): Promise<void> {
+  const targets = rows.filter(
+    (row) =>
+      !!row.mimeType &&
+      row.mimeType.startsWith('image/') &&
+      !row.mimeType.includes('svg') &&
+      row.storage === LOCAL_PROVIDER &&
+      (!row.width || !row.height) &&
+      row.url.startsWith('/uploads/')
+  );
+  if (targets.length === 0) return;
+
+  const root = uploadsDir();
+  for (const row of targets) {
+    try {
+      const relative = decodeURIComponent(row.url.slice('/uploads/'.length).split('?')[0]);
+      const file = path.join(root, ...relative.split('/'));
+      // 防止记录里的路径越界到数据目录之外
+      if (!file.startsWith(root)) continue;
+      const size = readImageSize(await readFile(file));
+      if (!size) continue;
+      await db.attachment.update({
+        where: { id: row.id },
+        data: { width: size.width, height: size.height },
+      });
+      row.width = size.width;
+      row.height = size.height;
+    } catch {
+      // 文件丢失或解析失败：保持为空，不影响列表返回
+    }
+  }
+}
+
 export interface PendingCleanupResult {
   scanned: number;
   revived: number;
@@ -1294,23 +1373,30 @@ export interface TrashPurgeResult {
   purged: number;
   /** 清理前发现又被内容引用，自动恢复为 active 的数量 */
   restored: number;
+  /** 标记了豁免自动清理而跳过的数量 */
+  skipped: number;
   failed: number;
 }
 
 /**
  * 清理超期回收站附件：purge 前再查一次引用，
  * 仍被引用（例如用户把图重新插回文章）就自动恢复，避免删掉正在使用的图。
+ * 标记了「豁免自动清理」的附件直接跳过，只能手动彻底删除。
  */
 export async function purgeTrashedAttachments(olderThanHours = 48): Promise<TrashPurgeResult> {
   const cutoff = new Date(Date.now() - Math.max(0, olderThanHours) * 3600_000);
   const rows = await db.attachment.findMany({
     where: { status: 'trashed', deletedAt: { lte: cutoff } },
     orderBy: { deletedAt: 'asc' },
-    select: { id: true, url: true },
+    select: { id: true, url: true, cleanupExempt: true },
   });
 
-  const result: TrashPurgeResult = { scanned: rows.length, purged: 0, restored: 0, failed: 0 };
+  const result: TrashPurgeResult = { scanned: rows.length, purged: 0, restored: 0, skipped: 0, failed: 0 };
   for (const row of rows) {
+    if (row.cleanupExempt) {
+      result.skipped += 1;
+      continue;
+    }
     const references = await findAttachmentReferences(row.url);
     if (references.length > 0) {
       const restored = await restoreAttachment(row.id);
@@ -1326,7 +1412,7 @@ export async function purgeTrashedAttachments(olderThanHours = 48): Promise<Tras
 }
 
 /**
- * 找出可能是孤儿的附件：active 且上传时间早于阈值，按创建时间升序。
+ * 找出可能是孤儿的附件：active、未豁免自动清理且上传时间早于阈值，按创建时间升序。
  * 只是候选集合，是否真的没被引用由调用方做引用检查。
  * cursor 用于分页，避免一次把历史附件全读进内存。
  */
@@ -1337,7 +1423,7 @@ export async function findOrphanAttachments(
 ): Promise<Attachment[]> {
   const cutoff = new Date(Date.now() - Math.max(0, olderThanHours) * 3600_000);
   return db.attachment.findMany({
-    where: { status: 'active', createdAt: { lt: cutoff } },
+    where: { status: 'active', cleanupExempt: false, createdAt: { lt: cutoff } },
     orderBy: { id: 'asc' },
     take: Math.max(1, limit),
     ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

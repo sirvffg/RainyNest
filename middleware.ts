@@ -82,14 +82,17 @@ function hostKey(value: string | null | undefined): string | null {
 /** 豁免列表匹配：支持 example.com 与 *.example.com（端口、www 都不影响） */
 function matchesAllowlist(host: string | null, allowlist: string | null): boolean {
   if (!host || !allowlist) return false;
-  for (const raw of allowlist.split(/[\r\n,]+/)) {
-    const rule = hostKey(raw);
-    if (!rule) continue;
-    if (raw.trim().startsWith('*.')) {
-      const base = rule;
+  for (const entry of allowlist.split(/[\r\n,]+/)) {
+    const raw = entry.trim();
+    if (!raw) continue;
+    if (raw.startsWith('*.')) {
+      // 通配规则要先去掉 *. 再归一化，否则 URL 解析会因 * 非法而整条失效
+      const base = hostKey(raw.slice(2));
+      if (!base) continue;
       if (host === base || host.endsWith(`.${base}`)) return true;
-    } else if (host === rule) {
-      return true;
+    } else {
+      const rule = hostKey(raw);
+      if (rule && host === rule) return true;
     }
   }
   return false;

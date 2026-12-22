@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
     'isomorphic-dompurify',
     // IP 属地离线库：需要按包内相对路径读取 data/ip2region.xdb，不能被 bundle
     'ip2region-ts',
+    // 图片变体（?w=640）按需缩放：原生模块不能打进产物
+    'sharp',
   ],
   images: {
     remotePatterns: [{ protocol: 'https', hostname: '**' }],

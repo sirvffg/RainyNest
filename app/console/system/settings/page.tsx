@@ -23,6 +23,8 @@ import {
   Smartphone,
   Rss,
   ScanFace,
+  Trash2,
+  Upload,
   UserRound,
   Zap,
 } from 'lucide-react';
@@ -68,6 +70,16 @@ const TABS = [
 ] as const;
 
 type TabKey = (typeof TABS)[number]['key'];
+
+/** 附件页内的二级分类：上传 / 存储 / 清理 / 安全 */
+const ATTACH_TABS = [
+  { key: 'upload', label: '上传', icon: Upload },
+  { key: 'storage', label: '存储', icon: HardDrive },
+  { key: 'cleanup', label: '清理', icon: Trash2 },
+  { key: 'safety', label: '安全', icon: ShieldCheck },
+] as const;
+
+type AttachTabKey = (typeof ATTACH_TABS)[number]['key'];
 
 const PRESET_COLORS = ['#3b82f6', '#0f172a', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
@@ -192,6 +204,8 @@ function SettingsContent() {
   const tabsAnimatedRef = useRef(false);
   const [tabIndicator, setTabIndicator] = useState({ left: 0, width: 0 });
   const [tabsAnimated, setTabsAnimated] = useState(false);
+  /** 附件页二级分类 */
+  const [attachTab, setAttachTab] = useState<AttachTabKey>('upload');
 
   const measureTab = useCallback(() => {
     const nav = tabsNavRef.current;
@@ -1567,6 +1581,25 @@ function SettingsContent() {
 
           {activeTab === 'attachment' && (
             <>
+              {/* 二级分类：与主 Tab 同一套分段按钮，平分整行 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {ATTACH_TABS.map(({ key, label, icon: Icon }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAttachTab(key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      attachTab === key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {attachTab === 'upload' && (
+                <>
               <p className="text-sm font-medium">上传</p>
               <div className="grid gap-4 sm:grid-cols-2">
                 {numberField(
@@ -1605,7 +1638,11 @@ function SettingsContent() {
                 'all'
               )}
               <p className="text-xs text-fg-muted">修改后立即生效 已上传的附件不受影响</p>
+                </>
+              )}
 
+              {attachTab === 'storage' && (
+                <>
               <p className="pt-2 text-sm font-medium">存储策略</p>
               <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
                 上传按优先级从上到下尝试 某个提供者失败会冷却 60 秒并自动换下一个 全部失败时回退本地存储
@@ -1833,7 +1870,11 @@ function SettingsContent() {
                   被引用的会跳过 避免正文图片地址失效
                 </p>
               </div>
+                </>
+              )}
 
+              {attachTab === 'safety' && (
+                <>
               <p className="pt-2 text-sm font-medium">防盗链</p>
               <div
                 className={`flex items-center justify-between gap-4 rounded border border-line bg-bg px-4 py-3 transition-all duration-200 ${
@@ -1858,9 +1899,13 @@ function SettingsContent() {
               {textarea(
                 'hotlinkAllowlist',
                 '防盗链豁免域名',
-                '每行一个 例如 cdn.example.com 或 *.example.com 站点自身域名与 logo favicon 自动豁免'
+                '每行一个 支持 cdn.example.com 精确匹配与 *.example.com 通配 *.example.com 会同时匹配 example.com 本身及其子域 端口与 www 自动忽略 站点自身域名与 logo favicon 自动豁免'
+              )}
+                </>
               )}
 
+              {attachTab === 'cleanup' && (
+                <>
               <p className="pt-2 text-sm font-medium">生命周期</p>
               <div className="grid gap-4 sm:grid-cols-2">
                 {numberField(
@@ -1881,7 +1926,11 @@ function SettingsContent() {
               <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
                 孤儿每小时扫描一次 回收站每小时清理一次 修改后在下一轮任务生效
               </div>
+                </>
+              )}
 
+              {attachTab === 'safety' && (
+                <>
               <p className="pt-2 text-sm font-medium">上传病毒扫描</p>
               {toggleRow(
                 'virusScanEnabled',
@@ -1915,6 +1964,8 @@ function SettingsContent() {
               <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
                 评论图片大小在「评论」页配置 附件默认公开直读 需要限制访问的附件在附件库里设为私密后使用签名地址
               </div>
+                </>
+              )}
             </>
           )}
 

@@ -121,7 +121,7 @@ export function startAttachmentScheduler(): void {
       const result = await purgeTrashedAttachments(retentionHours);
       if (result.scanned > 0) {
         console.log(
-          `[Scheduler] 回收站清理：扫描 ${result.scanned} 个，永久删除 ${result.purged} 个，自动恢复 ${result.restored} 个，失败 ${result.failed} 个`
+          `[Scheduler] 回收站清理：扫描 ${result.scanned} 个，永久删除 ${result.purged} 个，自动恢复 ${result.restored} 个，豁免跳过 ${result.skipped} 个，失败 ${result.failed} 个`
         );
       }
       return result;
