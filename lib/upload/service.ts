@@ -15,6 +15,11 @@ import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
 import { getStorageQuotaMb } from '@/lib/upload/policy';
 import { LOCAL_PROVIDER, resolveUploadAttempts } from '@/lib/upload/storage-policy';
 import { UploadQuotaError } from '@/lib/upload/errors';
+import {
+  isCoolingDownKey,
+  loadProviderStates,
+  saveProviderState,
+} from '@/lib/upload/provider-state';
 import { invalidatePrivateCache } from '@/lib/upload/private-cache';
 
 /** 上传场景：决定本地落盘目录（评论图片单独归档，便于按评论清理） */
@@ -65,51 +70,30 @@ const PROVIDER_TIMEOUT_MS = 30_000;
 /** 提供者失败后的冷却时间：冷却期内直接跳过，避免每次上传都白等一次超时 */
 const PROVIDER_COOLDOWN_MS = 60_000;
 
-/** 提供者运行状态（模块级）：冷却、最近成功/失败时间，供后台「存储策略」展示 */
-interface ProviderState {
-  cooldownUntil: number;
-  lastError?: string;
-  lastErrorAt?: number;
-  lastSuccessAt?: number;
-}
-
-const providerStates = new Map<string, ProviderState>();
-
 /** 提供者唯一键：同名提供者按来源插件区分，避免互相污染冷却状态 */
 function providerKey(provider: { pluginSlug?: string; name: string }): string {
   return provider.pluginSlug ? `${provider.pluginSlug}:${provider.name}` : provider.name;
 }
 
-function stateOf(key: string): ProviderState {
-  const existing = providerStates.get(key);
-  if (existing) return existing;
-  const created: ProviderState = { cooldownUntil: 0 };
-  providerStates.set(key, created);
-  return created;
-}
-
+/** 冷却判断：状态持久化在 provider-state，多实例与重启后仍然有效 */
 function isCoolingDown(provider: StorageProvider): boolean {
-  const state = stateOf(providerKey(provider));
-  if (!state.cooldownUntil) return false;
-  if (Date.now() >= state.cooldownUntil) {
-    state.cooldownUntil = 0;
-    return false;
-  }
-  return true;
+  return isCoolingDownKey(providerKey(provider));
 }
 
 function markProviderFailed(provider: StorageProvider, err: unknown): void {
-  const state = stateOf(providerKey(provider));
-  state.cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
-  state.lastError = err instanceof Error ? err.message : String(err);
-  state.lastErrorAt = Date.now();
+  saveProviderState(providerKey(provider), {
+    coolingUntil: new Date(Date.now() + PROVIDER_COOLDOWN_MS),
+    lastError: err instanceof Error ? err.message : String(err),
+    lastErrorAt: new Date(),
+  });
 }
 
 function markProviderSucceeded(provider: StorageProvider): void {
-  const state = stateOf(providerKey(provider));
-  state.cooldownUntil = 0;
-  state.lastError = undefined;
-  state.lastSuccessAt = Date.now();
+  saveProviderState(providerKey(provider), {
+    coolingUntil: null,
+    lastError: null,
+    lastSuccessAt: new Date(),
+  });
 }
 
 /** 存储提供者状态快照（后台展示用，不发真实请求） */
@@ -130,17 +114,19 @@ export async function getStorageProviderStatuses(): Promise<StorageProviderStatu
   } catch {
     providers = [];
   }
+  // 从数据库合并状态：多实例 / 重启后依然能看到冷却与最近错误
+  const states = await loadProviderStates();
   return providers.map((provider) => {
-    const state = stateOf(providerKey(provider));
-    const cooling = Boolean(state.cooldownUntil) && Date.now() < state.cooldownUntil;
+    const state = states.get(providerKey(provider));
+    const coolingUntil = state?.coolingUntil ? state.coolingUntil.getTime() : 0;
     return {
       name: provider.name,
       pluginSlug: provider.pluginSlug,
-      cooling,
-      cooldownUntil: state.cooldownUntil ? new Date(state.cooldownUntil).toISOString() : null,
-      lastError: state.lastError ?? null,
-      lastErrorAt: state.lastErrorAt ? new Date(state.lastErrorAt).toISOString() : null,
-      lastSuccessAt: state.lastSuccessAt ? new Date(state.lastSuccessAt).toISOString() : null,
+      cooling: coolingUntil > Date.now(),
+      cooldownUntil: coolingUntil > 0 ? new Date(coolingUntil).toISOString() : null,
+      lastError: state?.lastError ?? null,
+      lastErrorAt: state?.lastErrorAt ? state.lastErrorAt.toISOString() : null,
+      lastSuccessAt: state?.lastSuccessAt ? state.lastSuccessAt.toISOString() : null,
     };
   });
 }
@@ -300,11 +286,13 @@ async function logAttachment(data: {
  * 找出可复用的同内容附件：
  * 只认 active 记录；本地存储还要求文件确实还在，否则会复用一个已经丢文件的地址。
  * 私有附件不会复用给公开上传，避免把私有地址暴露出去。
+ * preferredStorage 不为空时只在同一后端内复用（对应「秒传范围 = 仅同后端」）。
  */
 async function findReusableAttachment(
   hash: string,
   size: number,
-  visibility: AttachmentVisibility
+  visibility: AttachmentVisibility,
+  preferredStorage?: string | null
 ): Promise<Attachment | null> {
   const candidates = await db.attachment.findMany({
     where: {
@@ -312,6 +300,7 @@ async function findReusableAttachment(
       size,
       status: 'active',
       visibility: visibility === 'public' ? 'public' : 'private',
+      ...(preferredStorage ? { storage: preferredStorage } : {}),
     },
     orderBy: { createdAt: 'desc' },
     take: 5,
@@ -370,9 +359,26 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   const filename = sanitizeFilename(input.filename, input.ext);
   const site = await getSiteSetting();
 
+  // 先解析存储策略：秒传范围若为「仅同后端」，需要知道本次首选后端是哪个
+  let attempts: Awaited<ReturnType<typeof resolveUploadAttempts>> = [];
+  let providers: StorageProviderSet = [];
+  try {
+    providers = await getAttachmentStorageProviders();
+  } catch (err) {
+    console.error('[upload] 读取附件存储提供者失败，回退本地存储:', err);
+  }
+  try {
+    attempts = await resolveUploadAttempts();
+  } catch (err) {
+    console.error('[upload] 读取存储策略失败，按插件顺序尝试:', err);
+  }
+
   // 秒传 / 去重开关读后台「设置 → 附件」：关闭时跳过复用，照常落盘并新建记录
   if (site.uploadDedupeEnabled !== false) {
-    const reusable = await findReusableAttachment(hash, buffer.length, visibility);
+    // 秒传范围：all 跨后端复用 | policy 只在首选后端内复用
+    const preferred =
+      site.uploadDedupeScope === 'policy' ? (attempts[0]?.providerName ?? LOCAL_PROVIDER) : null;
+    const reusable = await findReusableAttachment(hash, buffer.length, visibility, preferred);
     if (reusable) {
       return {
         url: reusable.url,
@@ -394,19 +400,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let storage = LOCAL_PROVIDER;
   let usedProvider: StorageProvider | null = null;
   let policyId: string | null = null;
-  let attempts: Awaited<ReturnType<typeof resolveUploadAttempts>> = [];
-  let providers: StorageProviderSet = [];
 
-  try {
-    providers = await getAttachmentStorageProviders();
-  } catch (err) {
-    console.error('[upload] 读取附件存储提供者失败，回退本地存储:', err);
-  }
-  try {
-    attempts = await resolveUploadAttempts();
-  } catch (err) {
-    console.error('[upload] 读取存储策略失败，按插件顺序尝试:', err);
-  }
   // 策略表为空时按插件注册顺序兜底（兼容未初始化策略的历史库）
   if (attempts.length === 0) {
     attempts = [
@@ -730,10 +724,16 @@ export type DeleteAttachmentResult =
       pending?: boolean;
     };
 
-/** 不需要引用清单的操作结果（恢复 / 物理删除 / 定时清理） */
+/** 恢复 / 物理删除 / 可见性操作的结果；引用清单用于前端二次确认 */
 export type AttachmentOperationResult =
   | { ok: true }
-  | { ok: false; status: number; error: string; pending?: boolean };
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      pending?: boolean;
+      references?: AttachmentReference[];
+    };
 
 /**
  * 统一删除附件：
@@ -903,11 +903,29 @@ export async function purgeAttachment(
   return { ok: true };
 }
 
-/** 从回收站恢复（或把待重试的失败记录复位）：重新变为 active，清空删除痕迹 */
+/**
+ * 从回收站恢复（或把待重试的失败记录复位）：重新变为 active，清空删除痕迹。
+ * 恢复前先确认文件还在：本地存储校验磁盘文件，否则恢复出来就是死链。
+ * （插件提供者没有 head 接口，无法探测远端对象，只能信任记录。）
+ */
 export async function restoreAttachment(
   id: string,
   actorId?: string | null
 ): Promise<AttachmentOperationResult> {
+  const attachment = await db.attachment.findUnique({ where: { id } });
+  if (!attachment) return { ok: false, status: 404, error: '附件不存在' };
+
+  if (attachment.storage === LOCAL_PROVIDER && attachment.url.startsWith('/uploads/')) {
+    const file = resolveLocalUploadPath(attachment.url);
+    if (!file || !existsSync(file)) {
+      return {
+        ok: false,
+        status: 409,
+        error: '文件已丢失，无法恢复；可改为「彻底删除」清理这条记录',
+      };
+    }
+  }
+
   let url = '';
   try {
     const updated = await db.attachment.update({
@@ -927,16 +945,38 @@ export async function restoreAttachment(
   return { ok: true };
 }
 
-/** 修改附件可见性（public / private），并记审计 */
+/**
+ * 修改附件可见性（public / private），并记审计。
+ * 1. 可见性按「地址」生效：同一 URL 的所有记录一起改，避免一条私密全锁死 / 一条公开解不开；
+ * 2. 设为私密前做引用检查：仍被文章 / 设置 / 主题 / 插件引用时拒绝（force 可强制），
+ *    否则这些位置的图片会因缺少签名而 403。
+ */
 export async function setAttachmentVisibility(
   id: string,
   visibility: AttachmentVisibility,
-  actorId?: string | null
+  actorId?: string | null,
+  opts: { force?: boolean } = {}
 ): Promise<AttachmentOperationResult> {
   const attachment = await db.attachment.findUnique({ where: { id } });
   if (!attachment) return { ok: false, status: 404, error: '附件不存在' };
+
+  if (visibility === 'private' && !opts.force) {
+    const references = await findAttachmentReferences(attachment.url);
+    if (references.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: '附件仍被内容引用，设为私密会让这些位置图片失效',
+        references,
+      };
+    }
+  }
+
   try {
-    await db.attachment.update({ where: { id }, data: { visibility } });
+    await db.attachment.updateMany({
+      where: { url: attachment.url },
+      data: { visibility },
+    });
   } catch (err) {
     console.error('[upload] 修改附件可见性失败:', err);
     return { ok: false, status: 500, error: '修改可见性失败' };

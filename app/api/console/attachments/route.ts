@@ -66,6 +66,8 @@ export async function GET(req: NextRequest) {
   // 存储后端筛选：local 或插件提供者名称
   const storage = (searchParams.get('storage') || '').trim();
   const scene = (searchParams.get('scene') || '').trim();
+  // 使用中筛选：used 仅被引用 | unused 仅未被引用（按当页做引用检查，total 为近似值）
+  const usageFilter = (searchParams.get('usage') || '').trim();
 
   const where: Prisma.AttachmentWhereInput = {
     status,
@@ -85,12 +87,14 @@ export async function GET(req: NextRequest) {
   };
 
   try {
-    const [list, total, activeCount, trashedCount, usage, storages] = await Promise.all([
+    // 使用中筛选需要在拿到的候选里再做引用判断，所以多取一些候选（最多 180 条）
+    const filterByUsage = usageFilter === 'used' || usageFilter === 'unused';
+    const [rows, total, activeCount, trashedCount, storageUsage, storages] = await Promise.all([
       db.attachment.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * size,
-        take: size,
+        take: filterByUsage ? size * 3 : size,
         include: { uploader: { select: { displayName: true, username: true } } },
       }),
       db.attachment.count({ where }),
@@ -104,11 +108,19 @@ export async function GET(req: NextRequest) {
     // 「使用中」标记：整页只发一轮批量引用检查，避免逐条查询
     let inUse: string[] = [];
     try {
-      const referenced = await findReferencedUrls(list.map((item) => item.url));
+      const referenced = await findReferencedUrls(rows.map((item) => item.url));
       inUse = [...referenced];
     } catch (err) {
       console.error('[api/console/attachments] 引用检查失败:', err);
     }
+
+    const inUseSet = new Set(inUse);
+    const list =
+      usageFilter === 'used'
+        ? rows.filter((item) => inUseSet.has(item.url)).slice(0, size)
+        : usageFilter === 'unused'
+          ? rows.filter((item) => !inUseSet.has(item.url)).slice(0, size)
+          : rows;
 
     // 插件扩展点：附件选择器 Tab / 行操作（按当前用户权限过滤）
     let tabs: unknown[] = [];
@@ -131,8 +143,11 @@ export async function GET(req: NextRequest) {
       operations,
       status,
       inUse,
+      usage: usageFilter,
+      // 使用中筛选下 total 是近似值（按当页候选估算）
+      totalApproximate: filterByUsage,
       counts: { active: activeCount, trashed: trashedCount },
-      storageUsage: usage,
+      storageUsage,
       storages: storages.map((row) => ({ storage: row.storage, count: row._count._all })),
     });
   } catch (err) {
@@ -199,22 +214,55 @@ export async function DELETE(req: NextRequest) {
   });
 }
 
-/** 修改附件可见性：public 直读 / private 需签名地址 */
+/**
+ * 修改附件可见性：public 直读 / private 需签名地址。
+ * 支持批量（ids）与强制（force）：仍被内容引用的附件默认拒绝设为私密，避免正文图片裂掉。
+ */
 export async function PATCH(req: NextRequest) {
   const check = await requirePermission('photo:delete');
   if (check) return check;
   const session = await requireSession();
 
-  let body: { id?: string; visibility?: string };
+  let body: { id?: string; ids?: string[]; visibility?: string; force?: boolean };
   try {
-    body = (await req.json()) as { id?: string; visibility?: string };
+    body = (await req.json()) as typeof body;
   } catch {
     return NextResponse.json({ error: '请求体不是合法 JSON' }, { status: 400 });
   }
-  if (!body.id) return NextResponse.json({ error: '缺少 id' }, { status: 400 });
+  const ids = (body.ids && body.ids.length > 0 ? body.ids : body.id ? [body.id] : [])
+    .filter(Boolean)
+    .slice(0, 100);
+  if (ids.length === 0) return NextResponse.json({ error: '缺少 id' }, { status: 400 });
+
   const visibility = body.visibility === 'private' ? 'private' : 'public';
-  const result = await setAttachmentVisibility(body.id, visibility, session?.user?.id);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+  const force = body.force === true;
+
+  // 单条：沿用原有错误语义（引用冲突直接 409 + 引用清单）
+  if (ids.length === 1) {
+    const result = await setAttachmentVisibility(ids[0], visibility, session?.user?.id, { force });
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: result.error, references: result.references ?? [] },
+        { status: result.status }
+      );
+    }
+    revalidatePath('/console/attachments');
+    return NextResponse.json({ ok: true, visibility });
+  }
+
+  // 批量：逐条处理，被引用的（且未强制）跳过并在结果里说明原因
+  const results: Array<{ id: string; ok: boolean; error?: string }> = [];
+  for (const id of ids) {
+    const result = await setAttachmentVisibility(id, visibility, session?.user?.id, { force });
+    results.push(result.ok ? { id, ok: true } : { id, ok: false, error: result.error });
+  }
   revalidatePath('/console/attachments');
-  return NextResponse.json({ ok: true, visibility });
+  const failed = results.filter((item) => !item.ok);
+  return NextResponse.json({
+    ok: failed.length === 0,
+    visibility,
+    updated: results.length - failed.length,
+    skipped: failed.length,
+    results,
+  });
 }

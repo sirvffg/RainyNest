@@ -4,12 +4,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Database,
   FileQuestion,
   Image as ImageIcon,
   Link2,
   Loader2,
   Lock,
   LockOpen,
+  Plus,
   Search,
   Trash2,
   Undo2,
@@ -82,6 +84,8 @@ function AttachmentsPageInner() {
   const [view, setView] = useState<AttachmentView>('active');
   const [kind, setKind] = useState<string>('');
   const [storage, setStorage] = useState<string>('');
+  // 使用中筛选：空 / used / unused（按当页做引用检查）
+  const [usageFilter, setUsageFilter] = useState<'' | 'used' | 'unused'>('');
   const [counts, setCounts] = useState({ active: 0, trashed: 0 });
   const [inUse, setInUse] = useState<string[]>([]);
   const [usage, setUsage] = useState({ usedBytes: 0, quotaMb: 0 });
@@ -106,6 +110,19 @@ function AttachmentsPageInner() {
   const [pluginTabs, setPluginTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
   const [pluginTab, setPluginTab] = useState('');
   const [pluginOps, setPluginOps] = useState<{ label: string; hrefTemplate: string }[]>([]);
+  // 设为私密时被引用拦截：确认后可强制
+  const [privateConflict, setPrivateConflict] = useState<{
+    item: AttachmentItem;
+    references: string[];
+  } | null>(null);
+  const [privateBusy, setPrivateBusy] = useState(false);
+  // 页内新建存储策略：只列已注册后端（local + 插件提供者），权限由服务端校验
+  const [policyFormOpen, setPolicyFormOpen] = useState(false);
+  const [policyProviders, setPolicyProviders] = useState<{ value: string; label: string }[]>([
+    { value: 'local', label: '本地存储' },
+  ]);
+  const [policyForm, setPolicyForm] = useState({ provider: 'local', displayName: '', maxSize: '' });
+  const [policyBusy, setPolicyBusy] = useState(false);
 
   const inUseSet = useMemo(() => new Set(inUse), [inUse]);
 
@@ -115,7 +132,8 @@ function AttachmentsPageInner() {
       search: string,
       targetView: AttachmentView,
       targetKind: string,
-      targetStorage: string
+      targetStorage: string,
+      targetUsage: string
     ) => {
       setLoading(true);
       setError('');
@@ -128,6 +146,7 @@ function AttachmentsPageInner() {
         if (search) params.set('q', search);
         if (targetKind) params.set('kind', targetKind);
         if (targetStorage) params.set('storage', targetStorage);
+        if (targetUsage) params.set('usage', targetUsage);
         const data = await api<{
           list: AttachmentItem[];
           total: number;
@@ -160,8 +179,8 @@ function AttachmentsPageInner() {
   );
 
   useEffect(() => {
-    void load(page, keyword, view, kind, storage);
-  }, [load, page, keyword, view, kind, storage, tick]);
+    void load(page, keyword, view, kind, storage, usageFilter);
+  }, [load, page, keyword, view, kind, storage, usageFilter, tick]);
 
   // 换页 / 换筛选时清空选择，避免误删到看不见的文件
   useEffect(() => {
@@ -309,18 +328,150 @@ function AttachmentsPageInner() {
     }
   }
 
-  /** 切换可见性：私有附件需要签名地址访问 */
-  async function handleToggleVisibility(item: AttachmentItem) {
+  /** 切换可见性：私有附件需要签名地址访问；仍被引用时先拦下来让用户确认 */
+  async function handleToggleVisibility(item: AttachmentItem, force = false) {
     const next = item.visibility === 'private' ? 'public' : 'private';
     try {
-      await api('/api/console/attachments', {
+      const res = await fetch('/api/console/attachments', {
         method: 'PATCH',
-        body: JSON.stringify({ id: item.id, visibility: next }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, visibility: next, force }),
       });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as
+          | { error?: string; references?: { label?: string }[] }
+          | null;
+        // 409：仍被内容引用，展示引用清单由用户决定是否强制
+        if (next === 'private' && res.status === 409) {
+          setPrivateConflict({
+            item,
+            references: (data?.references ?? []).map((r) => r.label || '未知引用'),
+          });
+          return;
+        }
+        throw new Error(data?.error || `修改失败 (${res.status})`);
+      }
       toast(next === 'private' ? '已设为私有 需使用签名地址访问' : '已设为公开', 'success');
       setTick((n) => n + 1);
     } catch (e) {
       toast(e instanceof Error ? e.message : '修改可见性失败', 'error');
+    }
+  }
+
+  /** 确认强制设为私密 */
+  async function handleForcePrivate() {
+    if (!privateConflict || privateBusy) return;
+    setPrivateBusy(true);
+    await handleToggleVisibility(privateConflict.item, true);
+    setPrivateBusy(false);
+    setPrivateConflict(null);
+  }
+
+  /** 批量恢复：回收站里的附件一次恢复 */
+  async function handleBatchRestore() {
+    if (selected.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setError('');
+    try {
+      const res = await fetch('/api/console/attachments/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selected }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { restored?: number; failed?: number; results?: { error?: string }[] }
+        | null;
+      if (!res.ok) throw new Error(data?.results?.[0]?.error || `恢复失败 (${res.status})`);
+      const failed = data?.failed ?? 0;
+      toast(
+        failed === 0
+          ? `已恢复 ${data?.restored ?? 0} 个附件`
+          : `恢复 ${data?.restored ?? 0} 个 失败 ${failed} 个（文件可能已丢失）`,
+        failed === 0 ? 'success' : 'error'
+      );
+      setSelected([]);
+      setTick((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '批量恢复失败');
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  /** 批量设为私密：被引用的会被跳过并提示 */
+  async function handleBatchPrivate() {
+    if (selected.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setError('');
+    try {
+      const res = await fetch('/api/console/attachments', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selected, visibility: 'private' }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { updated?: number; skipped?: number }
+        | null;
+      if (!res.ok) throw new Error('批量设为私密失败');
+      const skipped = data?.skipped ?? 0;
+      toast(
+        skipped === 0
+          ? `已设为私有 ${data?.updated ?? 0} 个附件`
+          : `已设为私有 ${data?.updated ?? 0} 个 跳过 ${skipped} 个（仍被引用）`,
+        skipped === 0 ? 'success' : 'error'
+      );
+      setSelected([]);
+      setTick((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '批量设为私密失败');
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  /** 展开 / 收起新建策略表单：展开时拉一次已注册后端 */
+  async function togglePolicyForm() {
+    if (policyFormOpen) {
+      setPolicyFormOpen(false);
+      return;
+    }
+    try {
+      const data = await api<{ providers?: { name: string; pluginSlug: string }[] }>(
+        '/api/console/storage-policies'
+      );
+      const extra = (data.providers ?? []).map((item) => ({
+        value: item.name,
+        label: `${item.name}（${item.pluginSlug}）`,
+      }));
+      setPolicyProviders([{ value: 'local', label: '本地存储' }, ...extra]);
+      setPolicyFormOpen(true);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '没有管理存储策略的权限', 'error');
+    }
+  }
+
+  /** 新建存储策略：创建后立即参与上传尝试顺序 */
+  async function handleCreatePolicy() {
+    if (policyBusy) return;
+    setPolicyBusy(true);
+    try {
+      const mb = Number(policyForm.maxSize) || 0;
+      await api('/api/console/storage-policies', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: policyForm.provider,
+          displayName: policyForm.displayName.trim() || undefined,
+          maxSize: mb > 0 ? Math.round(mb * 1024 * 1024) : 0,
+        }),
+      });
+      toast('存储策略已创建 可在系统设置 附件 里调整优先级', 'success');
+      setPolicyFormOpen(false);
+      setPolicyForm({ provider: 'local', displayName: '', maxSize: '' });
+      setTick((n) => n + 1);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '新建存储策略失败', 'error');
+    } finally {
+      setPolicyBusy(false);
     }
   }
 
@@ -392,6 +543,14 @@ function AttachmentsPageInner() {
           </form>
           <button
             type="button"
+            onClick={() => void togglePolicyForm()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+          >
+            <Database className="h-4 w-4" />
+            新建策略
+          </button>
+          <button
+            type="button"
             onClick={() => uploadRef.current?.click()}
             disabled={uploading}
             className="inline-flex shrink-0 items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
@@ -408,6 +567,59 @@ function AttachmentsPageInner() {
           </button>
         </div>
       </div>
+
+      {/* 页内新建存储策略 */}
+      {policyFormOpen && (
+        <div className="anim-fade-in space-y-2 rounded-lg border border-primary/40 bg-primary/5 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={policyForm.provider}
+              onChange={(e) => setPolicyForm((form) => ({ ...form, provider: e.target.value }))}
+              aria-label="存储后端"
+              className="rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-colors focus:border-primary"
+            >
+              {policyProviders.map((provider) => (
+                <option key={provider.value} value={provider.value}>
+                  {provider.label}
+                </option>
+              ))}
+            </select>
+            <input
+              value={policyForm.displayName}
+              onChange={(e) => setPolicyForm((form) => ({ ...form, displayName: e.target.value }))}
+              placeholder="显示名称 可留空"
+              className="w-40 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-colors focus:border-primary"
+            />
+            <input
+              value={policyForm.maxSize}
+              onChange={(e) => setPolicyForm((form) => ({ ...form, maxSize: e.target.value }))}
+              placeholder="单文件上限 MB 0 不限"
+              type="number"
+              min={0}
+              className="w-40 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-colors focus:border-primary"
+            />
+            <button
+              type="button"
+              onClick={() => void handleCreatePolicy()}
+              disabled={policyBusy}
+              className="inline-flex items-center gap-1 rounded bg-primary px-3 py-1.5 text-xs text-white transition-all duration-200 hover:opacity-90 active:scale-95 disabled:opacity-60"
+            >
+              {policyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              保存
+            </button>
+            <button
+              type="button"
+              onClick={() => setPolicyFormOpen(false)}
+              className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              取消
+            </button>
+          </div>
+          <p className="text-xs leading-relaxed text-fg-muted">
+            只有已注册的后端可以建策略：本地存储和已安装插件提供的后端；同一后端可建多条 上传时按优先级依次尝试
+          </p>
+        </div>
+      )}
 
       {/* 配额进度：只有设置了上限才展示 */}
       {usage.quotaMb > 0 && (
@@ -475,6 +687,31 @@ function AttachmentsPageInner() {
           ))}
         </div>
 
+        {/* 使用中筛选：按当页候选做引用检查，total 为近似值 */}
+        <div className="inline-flex items-center gap-1 rounded-lg border border-line bg-bg p-1">
+          {(
+            [
+              { key: '', label: '全部状态' },
+              { key: 'used', label: '使用中' },
+              { key: 'unused', label: '未使用' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key || 'any'}
+              type="button"
+              onClick={() => {
+                setUsageFilter(tab.key);
+                setPage(1);
+              }}
+              className={`rounded px-2.5 py-1.5 text-xs transition-all duration-200 active:scale-95 ${
+                usageFilter === tab.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {/* 存储后端筛选：只列实际出现过的后端 */}
         {storages.length > 1 && (
           <select
@@ -520,6 +757,28 @@ function AttachmentsPageInner() {
             >
               取消
             </button>
+            {view === 'trashed' && (
+              <button
+                type="button"
+                onClick={() => void handleBatchRestore()}
+                disabled={batchBusy}
+                className="inline-flex items-center gap-1 rounded border border-primary px-2.5 py-1 text-xs text-primary transition-all duration-200 hover:bg-primary/10 active:scale-95 disabled:opacity-60"
+              >
+                {batchBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Undo2 className="h-3 w-3" />}
+                批量恢复
+              </button>
+            )}
+            {view === 'active' && (
+              <button
+                type="button"
+                onClick={() => void handleBatchPrivate()}
+                disabled={batchBusy}
+                className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-60"
+              >
+                {batchBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Lock className="h-3 w-3" />}
+                设为私密
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setBatchConfirm(true)}
@@ -593,15 +852,15 @@ function AttachmentsPageInner() {
                       <FileQuestion className="h-8 w-8" />
                     </div>
                   )}
-                  {/* 多选 */}
+                  {/* 多选：常驻低透明度，避免用户找不到批量入口 */}
                   <button
                     type="button"
                     onClick={() => toggleSelect(item.id)}
                     title={picked ? '取消选择' : '选择'}
                     className={`absolute left-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md border transition-all duration-200 active:scale-90 ${
                       picked
-                        ? 'border-primary bg-primary text-white'
-                        : 'border-white/70 bg-black/30 text-white/80 opacity-0 group-hover:opacity-100'
+                        ? 'border-primary bg-primary text-white opacity-100'
+                        : 'border-white/70 bg-black/30 text-white/80 opacity-60 group-hover:opacity-100'
                     }`}
                   >
                     {picked && <Check className="h-3.5 w-3.5" />}
@@ -769,6 +1028,21 @@ function AttachmentsPageInner() {
         loading={batchBusy}
         onConfirm={handleBatchDelete}
         onCancel={() => setBatchConfirm(false)}
+      />
+
+      {/* 设为私密的引用冲突确认：确认后强制生效（正文图片会失效） */}
+      <ConfirmDialog
+        open={!!privateConflict}
+        title="附件仍被内容引用"
+        message={
+          privateConflict
+            ? `以下内容仍在使用该附件：${privateConflict.references.join('、')}。设为私密后这些位置会因缺少签名而显示失效图片，确定继续吗？`
+            : ''
+        }
+        confirmText="强制设为私密"
+        loading={privateBusy}
+        onConfirm={handleForcePrivate}
+        onCancel={() => setPrivateConflict(null)}
       />
     </div>
   );

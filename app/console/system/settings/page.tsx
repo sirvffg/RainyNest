@@ -13,7 +13,9 @@ import {
   Mail,
   MessageSquare,
   MessagesSquare,
+  Database,
   Palette,
+  Plus,
   Save,
   Search,
   ShieldCheck,
@@ -154,6 +156,13 @@ function SettingsContent() {
   const storageUsage = (settings.storageUsage ?? {}) as { usedBytes?: number; quotaMb?: number };
   const usedBytes = Number(storageUsage.usedBytes) || 0;
   const quotaMb = Number(storageUsage.quotaMb) || 0;
+  // 新建策略可选的后端：本地 + 已注册插件提供者
+  const providerOptions = [
+    { value: 'local', label: '本地存储' },
+    ...((settings.storageProviders as { name: string; pluginSlug: string }[] | undefined) ?? []).map(
+      (provider) => ({ value: provider.name, label: `${provider.name}（${provider.pluginSlug}）` })
+    ),
+  ];
   // 发件箱子分页：smtp | aliyun | tencent | api
   const mailChannel = (
     ['smtp', 'aliyun', 'tencent', 'api'].includes(String(settings.mailProvider))
@@ -165,6 +174,14 @@ function SettingsContent() {
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [testingSms, setTestingSms] = useState(false);
   const [testingScan, setTestingScan] = useState(false);
+  // 存储策略新建表单与删除二次确认
+  const [policyFormOpen, setPolicyFormOpen] = useState(false);
+  const [policyForm, setPolicyForm] = useState({ provider: 'local', displayName: '', maxSize: '' });
+  const [pendingDeletePolicy, setPendingDeletePolicy] = useState<string | null>(null);
+  // 存储对账 / 迁移
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageReport, setStorageReport] = useState('');
+  const [migrateProvider, setMigrateProvider] = useState('');
   // 顶部保存按钮渲染到控制台 header 右侧
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -427,9 +444,99 @@ function SettingsContent() {
     }
   }
 
-  // 设为默认策略 / 主动探测提供者
-  async function handlePolicyAction(id: string, action: 'default' | 'probe') {
+  // 新建存储策略：provider 必须是已注册的提供者（local 或插件）
+  async function createPolicy() {
+    const displayName = policyForm.displayName.trim();
+    const maxSizeMb = Number(policyForm.maxSize) || 0;
     try {
+      const res = await fetch('/api/console/storage-policies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: policyForm.provider,
+          displayName: displayName || undefined,
+          maxSize: maxSizeMb > 0 ? Math.round(maxSizeMb * 1024 * 1024) : 0,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '新建失败');
+      toast('存储策略已创建', 'success');
+      setPolicyFormOpen(false);
+      setPolicyForm({ provider: 'local', displayName: '', maxSize: '' });
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '新建存储策略失败', 'error');
+    }
+  }
+
+  // 删除策略：两次点击确认；本地策略后端会拒绝
+  async function deletePolicy(id: string) {
+    if (pendingDeletePolicy !== id) {
+      setPendingDeletePolicy(id);
+      return;
+    }
+    setPendingDeletePolicy(null);
+    try {
+      const res = await fetch(`/api/console/storage-policies?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '删除失败');
+      toast('策略已删除', 'success');
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '删除策略失败', 'error');
+    }
+  }
+
+  // 存储对账：磁盘文件 vs 附件记录
+  async function runStorageAudit() {
+    if (storageBusy) return;
+    setStorageBusy(true);
+    try {
+      const res = await fetch('/api/console/storage?limit=20');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '对账失败');
+      const missing = data.missingFiles?.length ?? 0;
+      const untracked = data.summary?.untrackedCount ?? 0;
+      setStorageReport(
+        `磁盘 ${data.disk?.files ?? 0} 个文件 / ${formatBytes(data.disk?.bytes ?? 0)}；` +
+          `记录 ${data.records?.total ?? 0} 条（本地 ${data.records?.local ?? 0}，远端 ${data.records?.remote ?? 0}）；` +
+          `记录在但文件缺失 ${missing} 个；文件在但无记录 ${untracked} 个 / ${formatBytes(data.summary?.untrackedBytes ?? 0)}`
+      );
+    } catch (err) {
+      setStorageReport(err instanceof Error ? err.message : '对账失败');
+    }
+    setStorageBusy(false);
+  }
+
+  // 迁移本地附件到插件后端：先 dryRun 预览，再执行
+  async function runStorageMigrate(dryRun: boolean) {
+    if (storageBusy || !migrateProvider) return;
+    setStorageBusy(true);
+    try {
+      const res = await fetch('/api/console/storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: migrateProvider, dryRun, limit: 20 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '迁移失败');
+      const failed = data.failed?.length ?? 0;
+      setStorageReport(
+        `${dryRun ? '预览' : '已迁移'}：扫描 ${data.scanned ?? 0} 个，` +
+          `${dryRun ? '可迁移' : '成功'} ${dryRun ? data.items?.length ?? 0 : data.migrated ?? 0} 个；` +
+          `跳过（仍被引用）${data.skippedReferenced ?? 0} 个；文件缺失 ${data.skippedMissing ?? 0} 个；失败 ${failed} 个`
+      );
+      if (!dryRun) await load();
+    } catch (err) {
+      setStorageReport(err instanceof Error ? err.message : '迁移失败');
+    }
+    setStorageBusy(false);
+  }
+
+  // 设为默认策略 / 主动探测提供者
+  async function handlePolicyAction(id: string, action: 'default' | 'probe') {    try {
       const res = await fetch('/api/console/storage-policies', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -1485,11 +1592,76 @@ function SettingsContent() {
                 )}
               </div>
               {toggleRow('uploadDedupeEnabled', '启用秒传去重', '相同内容与大小的附件直接复用 不重复落盘')}
+              {selectField(
+                'uploadDedupeScope',
+                '秒传范围',
+                '跨后端复用会直接返回其他存储上已有地址 仅同后端则在当前首选后端内查找',
+                [
+                  { value: 'all', label: '跨后端复用（默认）' },
+                  { value: 'policy', label: '仅同一后端' },
+                ],
+                'all'
+              )}
               <p className="text-xs text-fg-muted">修改后立即生效 已上传的附件不受影响</p>
 
               <p className="pt-2 text-sm font-medium">存储策略</p>
               <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs leading-relaxed text-fg-muted">
                 上传按优先级从上到下尝试 某个提供者失败会冷却 60 秒并自动换下一个 全部失败时回退本地存储
+              </div>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPolicyFormOpen((open) => !open)}
+                    disabled={!canEdit}
+                    className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建策略
+                  </button>
+                  <span className="text-[11px] text-fg-muted">
+                    只有已注册的后端可以建策略 同一后端建多条时靠优先级决定顺序
+                  </span>
+                </div>
+                {policyFormOpen && (
+                  <div className="anim-fade-in flex flex-wrap items-center gap-2 rounded border border-primary/40 bg-primary/5 px-3 py-2.5">
+                    <Select
+                      value={policyForm.provider}
+                      onChange={(value) => setPolicyForm((form) => ({ ...form, provider: value }))}
+                      options={providerOptions}
+                      ariaLabel="存储后端"
+                      className="w-40"
+                    />
+                    <input
+                      value={policyForm.displayName}
+                      onChange={(e) => setPolicyForm((form) => ({ ...form, displayName: e.target.value }))}
+                      placeholder="显示名称 可留空"
+                      className="w-40 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-colors focus:border-primary"
+                    />
+                    <input
+                      value={policyForm.maxSize}
+                      onChange={(e) => setPolicyForm((form) => ({ ...form, maxSize: e.target.value }))}
+                      placeholder="单文件上限 MB 0 不限"
+                      type="number"
+                      min={0}
+                      className="w-36 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-colors focus:border-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void createPolicy()}
+                      className="rounded bg-primary px-3 py-1.5 text-xs text-white transition-all duration-200 hover:opacity-90 active:scale-95"
+                    >
+                      保存
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPolicyFormOpen(false)}
+                      className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
               </div>
               {policies.length === 0 ? (
                 <div className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
@@ -1524,6 +1696,22 @@ function SettingsContent() {
                         {policy.enabled ? '已启用' : '已停用'}
                       </span>
                       <div className="flex items-center gap-1">
+                        <input
+                          defaultValue={
+                            policy.maxSize > 0 ? String(Math.round(policy.maxSize / 1024 / 1024)) : ''
+                          }
+                          placeholder="上限MB"
+                          type="number"
+                          min={0}
+                          disabled={!canEdit}
+                          title="该后端的单文件上限（MB，0 表示沿用全局）"
+                          onBlur={(e) => {
+                            const mb = Number(e.target.value) || 0;
+                            const bytes = mb > 0 ? Math.round(mb * 1024 * 1024) : 0;
+                            if (bytes !== policy.maxSize) void savePolicy({ id: policy.id, maxSize: bytes });
+                          }}
+                          className="w-20 rounded border border-line bg-bg px-1.5 py-1 text-[11px] outline-none transition-colors focus:border-primary disabled:opacity-50"
+                        />
                         <button
                           type="button"
                           onClick={() => void movePolicy(index, -1)}
@@ -1563,6 +1751,21 @@ function SettingsContent() {
                             设为默认
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => void deletePolicy(policy.id)}
+                          disabled={!canEdit || policies.length <= 1}
+                          title={
+                            policies.length <= 1 ? '至少保留一条存储策略' : '删除策略（两次点击确认）'
+                          }
+                          className={`rounded px-2 py-1 text-[11px] transition-all duration-200 active:scale-95 disabled:opacity-30 ${
+                            pendingDeletePolicy === policy.id
+                              ? 'bg-red-500 text-white'
+                              : 'text-fg-muted hover:bg-red-50 hover:text-red-500'
+                          }`}
+                        >
+                          {pendingDeletePolicy === policy.id ? '确认删除' : '删除'}
+                        </button>
                         <Toggle
                           checked={policy.enabled}
                           disabled={!canEdit}
@@ -1574,6 +1777,60 @@ function SettingsContent() {
                   ))}
                 </div>
               )}
+
+              <p className="pt-2 text-sm font-medium">存储运维</p>
+              <div className="space-y-2 rounded border border-line bg-bg px-3.5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void runStorageAudit()}
+                    disabled={storageBusy || !canEdit}
+                    className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-50"
+                  >
+                    {storageBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
+                    存储对账
+                  </button>
+                  {providerOptions.filter((option) => option.value !== 'local').length > 0 && (
+                    <>
+                      <Select
+                        value={migrateProvider}
+                        onChange={setMigrateProvider}
+                        options={[
+                          { value: '', label: '选择目标后端' },
+                          ...providerOptions.filter((option) => option.value !== 'local'),
+                        ]}
+                        ariaLabel="迁移目标后端"
+                        className="w-40"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void runStorageMigrate(true)}
+                        disabled={storageBusy || !migrateProvider || !canEdit}
+                        className="rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-50"
+                      >
+                        预览迁移
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runStorageMigrate(false)}
+                        disabled={storageBusy || !migrateProvider || !canEdit}
+                        className="rounded bg-primary px-3 py-1.5 text-xs text-white transition-all duration-200 hover:opacity-90 active:scale-95 disabled:opacity-50"
+                      >
+                        执行迁移
+                      </button>
+                    </>
+                  )}
+                </div>
+                {storageReport && (
+                  <p className="rounded bg-bg-secondary px-3 py-2 text-xs leading-relaxed text-fg-muted">
+                    {storageReport}
+                  </p>
+                )}
+                <p className="text-xs leading-relaxed text-fg-muted">
+                  对账比较磁盘文件与附件记录 可发现文件丢失与无记录文件 迁移只处理未被内容引用的本地附件
+                  被引用的会跳过 避免正文图片地址失效
+                </p>
+              </div>
 
               <p className="pt-2 text-sm font-medium">防盗链</p>
               <div
@@ -1633,6 +1890,7 @@ function SettingsContent() {
                 <>
                   <div className="grid gap-4 sm:grid-cols-2">
                     {text('virusScanHost', 'ClamAV 主机', '例如 127.0.0.1 仅填内网或本机地址')}
+                    {text('virusScanSocket', 'ClamAV Socket', '可选 填了优先于 TCP 例如 /var/run/clamav/clamd.ctl')}
                     {numberField('virusScanPort', 'ClamAV 端口', 'clamd 的 TCP 端口 默认 3310', 1, 65535)}
                     {numberField('virusScanTimeoutMs', '扫描超时', '单次扫描超时毫秒 默认 10000', 1000, 60000)}
                   </div>

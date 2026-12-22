@@ -3,7 +3,7 @@
 // 最后一片到达后按顺序拼接、走统一校验与落库；未完成的会话由定时任务清理。
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { readdir, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, stat, writeFile, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 /** 分片临时目录（不对外暴露，位于 db 下） */
@@ -35,6 +35,44 @@ function sessionDir(uploadId: string): string {
 
 function metaPath(uploadId: string): string {
   return path.join(sessionDir(uploadId), 'meta.json');
+}
+
+/** 同一 uploadId 的跨进程文件锁（meta.lock），超过 30 秒无更新视为崩溃残留 */
+const LOCK_WAIT_MS = 10000;
+const LOCK_STALE_MS = 30000;
+
+async function acquireSessionLock(uploadId: string): Promise<() => Promise<void>> {
+  const lockPath = path.join(sessionDir(uploadId), 'meta.lock');
+  const startedAt = Date.now();
+  for (;;) {
+    try {
+      const handle = await open(lockPath, 'wx');
+      return async () => {
+        try {
+          await handle.close();
+        } catch {}
+        await unlink(lockPath).catch(() => {});
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      try {
+        const info = await stat(lockPath);
+        if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+          await unlink(lockPath).catch(() => {});
+          continue;
+        }
+      } catch {}
+      if (Date.now() - startedAt > LOCK_WAIT_MS) throw new Error('分片会话被占用 请稍后重试');
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+}
+
+/** 原子写 JSON：写临时文件后 rename，避免中断留下半个文件 */
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  const tempPath = `${filePath}.${Date.now().toString(36)}.tmp`;
+  await writeFile(tempPath, JSON.stringify(value), 'utf-8');
+  await rename(tempPath, filePath);
 }
 
 /** 读取会话元信息；不存在或损坏返回 null */
@@ -69,26 +107,35 @@ export async function saveChunk(input: {
   const dir = sessionDir(uploadId);
   await mkdir(dir, { recursive: true });
 
-  let meta = await readChunkSession(uploadId);
-  if (!meta) {
-    meta = {
-      uploadId,
-      filename: input.filename || 'upload',
-      mimeType: input.mimeType || 'application/octet-stream',
-      size: input.size ?? 0,
-      total: input.total,
-      scene: input.scene === 'comment' ? 'comment' : 'attachment',
-      visibility: input.visibility === 'private' ? 'private' : 'public',
-      createdAt: Date.now(),
-      received: [],
-    };
+  // 同一 uploadId 的分片串行处理：并发写 meta.json 会互相覆盖导致丢片
+  // 用文件锁而不是进程内 Promise 锁：Turbopack 下同一模块可能被拆进多个 chunk，
+  // 每个 chunk 各有一份模块级 Map，进程内锁在打包后并不一定互斥。
+  const release = await acquireSessionLock(uploadId);
+  try {
+    let meta = await readChunkSession(uploadId);
+    if (!meta) {
+      meta = {
+        uploadId,
+        filename: input.filename || 'upload',
+        mimeType: input.mimeType || 'application/octet-stream',
+        size: input.size ?? 0,
+        total: input.total,
+        scene: input.scene === 'comment' ? 'comment' : 'attachment',
+        visibility: input.visibility === 'private' ? 'private' : 'public',
+        createdAt: Date.now(),
+        received: [],
+      };
+    }
+    // 分片内容先落盘再更新元信息：中途断开时最多重复上传该片，不会丢数据
+    await writeFile(path.join(dir, `${index}.part`), input.buffer);
+    if (!meta.received.includes(index)) meta.received.push(index);
+    meta.total = input.total;
+    // 原子写 meta：先写临时文件再 rename，避免进程中断留下半个 JSON
+    await writeJsonAtomic(metaPath(uploadId), meta);
+    return meta;
+  } finally {
+    await release();
   }
-  // 分片内容先落盘再更新元信息：中途断开时最多重复上传该片，不会丢数据
-  await writeFile(path.join(dir, `${index}.part`), input.buffer);
-  if (!meta.received.includes(index)) meta.received.push(index);
-  meta.total = input.total;
-  await writeFile(metaPath(uploadId), JSON.stringify(meta), 'utf-8');
-  return meta;
 }
 
 /** 所有分片是否到齐 */

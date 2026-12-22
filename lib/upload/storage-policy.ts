@@ -199,10 +199,11 @@ export async function setDefaultStoragePolicy(id: string): Promise<void> {
   ]);
 }
 
-/** 删除策略：本地策略不允许删（否则没有兜底） */
+/** 删除策略：至少保留一条（否则上传没有兜底后端） */
 export async function deleteStoragePolicy(id: string): Promise<void> {
   const target = await db.storagePolicy.findUnique({ where: { id } });
   if (!target) return;
-  if (target.provider === LOCAL_PROVIDER) throw new Error('本地存储策略不能删除');
+  const total = await db.storagePolicy.count();
+  if (total <= 1) throw new Error('至少保留一条存储策略');
   await db.storagePolicy.delete({ where: { id } });
 }

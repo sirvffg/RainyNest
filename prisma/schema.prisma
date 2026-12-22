@@ -447,6 +447,16 @@ model AttachmentLog {
   @@index([action])
 }
 
+// 存储提供者运行状态：冷却时间与最近成功/失败，持久化以便重启与多实例共享
+model ProviderState {
+  key           String    @id
+  coolingUntil  DateTime?
+  lastError     String?
+  lastErrorAt   DateTime?
+  lastSuccessAt DateTime?
+  updatedAt     DateTime  @updatedAt
+}
+
 model Moment {
   id        String     @id @default(cuid())
   userId    String
@@ -677,6 +687,8 @@ model SiteSetting {
   // 附件设置（后台「设置 → 附件」页统一配置，保存后立即生效）
   uploadMaxSizeMb               Int     @default(50)  // 通用附件单文件上限（评论图片仍用评论设置）
   uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
+  // 秒传范围：all 跨后端复用任意已有地址 | policy 只在同一存储后端内复用
+  uploadDedupeScope             String  @default("all")
   attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时
   attachmentOrphanRetentionHours Int    @default(24)  // 孤儿附件移入回收站前保留小时
   // 全站附件存储配额（MB，0 表示不限制）；按附件记录大小累加，含回收站
@@ -690,6 +702,8 @@ model SiteSetting {
   virusScanEnabled        Boolean @default(false)
   virusScanHost           String?
   virusScanPort           Int     @default(3310)
+  // clamd 的 unix socket 路径（Linux 常见 /var/run/clamav/clamd.ctl）；填了优先于 TCP
+  virusScanSocket         String?
   virusScanRequired       Boolean @default(false) // 扫描服务不可用时是否拒绝上传
   virusScanTimeoutMs      Int     @default(10000)
 

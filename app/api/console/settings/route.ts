@@ -125,6 +125,8 @@ const settingSchema = z
     turnstileSecretKey: z.string().max(300).optional().nullable(),
     // 附件设置：上传大小上限 / 秒传去重 / 回收站与孤儿附件保留时长
     uploadMaxSizeMb: z.number().int().min(1).max(512).optional(),
+    // 秒传范围：all 跨后端复用 | policy 仅同一后端
+    uploadDedupeScope: z.enum(['all', 'policy']).optional(),
     // 全站附件存储配额（MB，0 表示不限制）
     storageQuotaMb: z.number().int().min(0).max(1048576).optional(),
     uploadDedupeEnabled: z.boolean().optional(),
@@ -137,6 +139,8 @@ const settingSchema = z
     virusScanEnabled: z.boolean().optional(),
     virusScanHost: z.string().max(200).optional().nullable(),
     virusScanPort: z.number().int().min(1).max(65535).optional(),
+    // clamd 的 unix socket 路径，填了优先于 TCP
+    virusScanSocket: z.string().max(300).optional().nullable(),
     virusScanRequired: z.boolean().optional(),
     virusScanTimeoutMs: z.number().int().min(1000).max(60000).optional(),
     linkApplyLogoField: z.enum(['hidden', 'optional', 'required']).optional(),

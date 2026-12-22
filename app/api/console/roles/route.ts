@@ -86,6 +86,13 @@ export async function POST(req: NextRequest) {
     ? await db.permission.findMany({ where: { id: { in: wanted } }, select: { id: true } })
     : [];
 
+  // 后台入口闭环：自定义角色没勾「访问后台」时自动补上，
+  // 否则角色建好了却会被中间件重定向回首页（表现为「权限配了但进不去」）。
+  const consoleLogin = await db.permission.findUnique({ where: { name: 'console:login' } });
+  if (consoleLogin && !validPermissions.some((p) => p.id === consoleLogin.id)) {
+    validPermissions.push({ id: consoleLogin.id });
+  }
+
   try {
     const role = await db.role.create({
       data: {

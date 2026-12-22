@@ -54,6 +54,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   // 附件设置（后台「设置 → 附件」）
   uploadMaxSizeMb: 50,
   uploadDedupeEnabled: true,
+  uploadDedupeScope: 'all',
   storageQuotaMb: 0,
   uploadSignSecret: null,
   attachmentTrashRetentionHours: 48,
@@ -63,6 +64,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   virusScanEnabled: false,
   virusScanHost: null,
   virusScanPort: 3310,
+  virusScanSocket: null,
   virusScanRequired: false,
   virusScanTimeoutMs: 10000,
   linkCommentsEnabled: true,
