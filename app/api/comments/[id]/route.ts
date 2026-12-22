@@ -15,6 +15,7 @@ import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
 import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
 import { cleanupRemovedUploads } from '@/lib/upload/cleanup';
+import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -137,6 +138,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (content !== undefined) {
     try {
       await cleanupRemovedUploads([existing.content], [comment.content]);
+      await syncContentUrls('comment', id, [comment.content]);
     } catch (err) {
       console.error('[api/comments/id] 清理附件失败:', err);
     }
@@ -213,6 +215,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   });
   await db.comment.deleteMany({ where: { parentId: id } });
   await db.comment.delete({ where: { id } });
+  await removeContentUrls('comment', id);
   // 正文里的本地上传图片一并删除（仍被其它评论引用时保留）
   await removeCommentUploads([existing.content, ...replies.map((r) => r.content)]);
   revalidatePath('/', 'layout');

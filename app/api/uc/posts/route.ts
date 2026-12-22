@@ -7,6 +7,7 @@ import type { Prisma } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint, firstWins } from '@/lib/plugin/engine';
 import { upsertTagIds } from '@/lib/post/tags';
@@ -184,6 +185,7 @@ export async function POST(req: NextRequest) {
     if (status === 'PENDING_REVIEW') {
       await notifyOwnerForReview(post.title || '未命名文章', post.id);
     }
+    await syncContentUrls('post', post.id, [post.content, post.coverImage]);
     revalidatePath('/', 'layout');
     return NextResponse.json(
       { ...post, tags: post.tags.map((t) => t.tag) },

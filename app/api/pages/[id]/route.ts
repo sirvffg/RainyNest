@@ -6,6 +6,7 @@ import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { findPageMenuRefs } from '@/lib/menu-refs';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
+import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -53,6 +54,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     } catch (err) {
       console.error('[api/pages/id] 清理附件失败:', err);
     }
+    await syncContentUrls('page', id, [page.content]);
     revalidatePath('/', 'layout');
     return NextResponse.json(page);
   } catch (err) {
@@ -90,6 +92,7 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
   } catch (err) {
     console.error('[api/pages/id] 清理附件失败:', err);
   }
+  await removeContentUrls('page', id);
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true, removedMenus: refs.length });
 }

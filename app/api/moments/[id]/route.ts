@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
+import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -55,6 +56,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   } catch (err) {
     console.error('[api/moments/id] 清理附件失败:', err);
   }
+  await syncContentUrls('moment', id, [moment.content, moment.images]);
   revalidatePath('/', 'layout');
   return NextResponse.json(moment);
 }
@@ -74,6 +76,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   } catch (err) {
     console.error('[api/moments/id] 清理附件失败:', err);
   }
+  await removeContentUrls('moment', id);
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true });
 }

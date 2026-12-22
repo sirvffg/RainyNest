@@ -7,6 +7,7 @@ import type { Prisma } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { removeContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { upsertTagIds } from '@/lib/post/tags';
@@ -206,6 +207,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   }
 
   await db.post.delete({ where: { id } });
+  await removeContentUrls('post', id);
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true });
 }

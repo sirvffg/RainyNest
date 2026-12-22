@@ -12,7 +12,7 @@ import { LOCAL_PROVIDER } from '@/lib/upload/storage-policy';
 
 export interface StorageAuditResult {
   disk: { files: number; bytes: number };
-  records: { total: number; local: number; remote: number };
+  records: { total: number; local: number; remote: number; pending: number };
   missingFiles: Array<{ id: string; url: string; size: number }>;
   untrackedFiles: Array<{ url: string; size: number }>;
   summary: {
@@ -57,15 +57,21 @@ export async function auditStorage(limit = 50): Promise<StorageAuditResult> {
   const diskMap = new Map(diskFiles.map((item) => [item.url, item.size]));
 
   const records = await db.attachment.findMany({
-    select: { id: true, url: true, size: true, storage: true },
+    select: { id: true, url: true, size: true, storage: true, status: true },
   });
-  const recordUrls = new Set(records.map((item) => item.url));
+  const recordUrls = new Set(records.map((item) => item.url).filter(Boolean));
 
   const missingFiles: StorageAuditResult['missingFiles'] = [];
   let localRecords = 0;
   let remoteRecords = 0;
+  let pendingRecords = 0;
   let localRecordBytes = 0;
   for (const record of records) {
+    // pending 是上传中途的中间态，由清理任务处理，不参与丢失判定
+    if (record.status === 'pending') {
+      pendingRecords += 1;
+      continue;
+    }
     if (record.storage === LOCAL_PROVIDER && record.url.startsWith('/uploads/')) {
       localRecords += 1;
       localRecordBytes += record.size;
@@ -84,7 +90,7 @@ export async function auditStorage(limit = 50): Promise<StorageAuditResult> {
 
   return {
     disk: { files: diskFiles.length, bytes: diskBytes },
-    records: { total: records.length, local: localRecords, remote: remoteRecords },
+    records: { total: records.length, local: localRecords, remote: remoteRecords, pending: pendingRecords },
     missingFiles,
     untrackedFiles: untracked.slice(0, limit),
     summary: {

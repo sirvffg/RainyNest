@@ -2,12 +2,6 @@ node_modules
 .next
 .git
 data
-db/*.db
-db/*.db-*
-db/backups
-db/plugins-json/*.json
-public/uploads/*
-public/emoji-library/*
 .vscode
 .trae
 *.log

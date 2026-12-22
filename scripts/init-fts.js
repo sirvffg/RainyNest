@@ -2,12 +2,9 @@
 const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const path = require('node:path');
+const { dbDir } = require('./lib/data-root.cjs');
 
-// 与 lib/paths.ts 保持一致：RN_DATA_DIR 优先，默认 <项目根>/data
-const dataRoot = process.env.RN_DATA_DIR
-  ? path.resolve(process.env.RN_DATA_DIR)
-  : path.join(__dirname, '..', 'data');
-const dbPath = path.join(dataRoot, 'db', 'blog.db');
+const dbPath = path.join(dbDir(), 'blog.db');
 if (!fs.existsSync(dbPath)) {
   console.error(`[init-fts] ✗ ${dbPath} 不存在，请先运行 npm run db:deploy`);
   process.exit(1);

@@ -2,12 +2,9 @@
 const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const path = require('node:path');
+const { dbDir: resolveDbDir } = require('./lib/data-root.cjs');
 
-// 与 lib/paths.ts 保持一致：RN_DATA_DIR 优先，默认 <项目根>/data
-const dataRoot = process.env.RN_DATA_DIR
-  ? path.resolve(process.env.RN_DATA_DIR)
-  : path.join(__dirname, '..', 'data');
-const dbDir = path.join(dataRoot, 'db');
+const dbDir = resolveDbDir();
 fs.mkdirSync(dbDir, { recursive: true });
 
 const db = new Database(path.join(dbDir, 'analytics.db'));

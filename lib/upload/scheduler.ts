@@ -9,10 +9,12 @@ import { registerTask } from '@/lib/scheduler';
 import { getSiteSetting } from '@/lib/site';
 import { cleanupStaleChunkSessions } from '@/lib/upload/chunk';
 import {
+  cleanupPendingAttachments,
   deleteAttachment,
   findAttachmentReferences,
   findOrphanAttachments,
   purgeTrashedAttachments,
+  recalibrateStorageUsage,
   retryFailedDeletes,
 } from '@/lib/upload/service';
 
@@ -20,6 +22,9 @@ export const ATTACHMENT_ORPHAN_TASK_ID = 'system:attachment-orphan-cleanup';
 export const ATTACHMENT_TRASH_TASK_ID = 'system:attachment-trash-purge';
 export const ATTACHMENT_RETRY_TASK_ID = 'system:attachment-delete-retry';
 export const UPLOAD_CHUNK_TASK_ID = 'system:upload-chunk-cleanup';
+export const ATTACHMENT_PENDING_TASK_ID = 'system:attachment-pending-cleanup';
+export const STORAGE_USAGE_TASK_ID = 'system:storage-usage-calibrate';
+export const REFERENCE_INDEX_TASK_ID = 'system:attachment-reference-index';
 
 /** 删除失败重试单轮条数 */
 const DELETE_RETRY_LIMIT = 20;
@@ -152,7 +157,53 @@ export function startAttachmentScheduler(): void {
     },
   });
 
+  registerTask({
+    id: ATTACHMENT_PENDING_TASK_ID,
+    name: '附件 pending 记录清理',
+    description: '上传中途进程退出留下的 pending 记录：文件存在则复活，不存在则删记录',
+    intervalSeconds: 15 * 60,
+    source: 'system',
+    handler: async () => {
+      const result = await cleanupPendingAttachments();
+      if (result.revived > 0 || result.removed > 0) {
+        console.log(
+          `[Scheduler] pending 附件清理：扫描 ${result.scanned} 个，复活 ${result.revived} 个，删除 ${result.removed} 个，失败 ${result.failed} 个`
+        );
+      }
+      return result;
+    },
+  });
+
+  registerTask({
+    id: STORAGE_USAGE_TASK_ID,
+    name: '存储用量校准',
+    description: '每日按附件记录重算已用存储量，纠正计数器偏差',
+    intervalSeconds: 24 * 60 * 60,
+    source: 'system',
+    handler: async () => recalibrateStorageUsage(),
+  });
+
+  // 引用索引：首次启动（或恢复备份后）自动做一次全量重建，完成后置为就绪
+  registerTask({
+    id: REFERENCE_INDEX_TASK_ID,
+    name: '附件引用索引重建',
+    description: '索引未就绪时扫描文章 / 页面 / 说说 / 评论重建 URL 索引',
+    intervalSeconds: 30 * 60,
+    // 启动即检查一次：首次部署或恢复备份后无需等待一个周期
+    runOnStart: true,
+    source: 'system',
+    handler: async () => {
+      const { isReferenceIndexReady, rebuildReferenceIndex } = await import('@/lib/upload/url-index');
+      if (await isReferenceIndexReady()) return { skipped: true };
+      const result = await rebuildReferenceIndex();
+      console.log(
+        `[Scheduler] 附件引用索引已重建：文章 ${result.posts} 页面 ${result.pages} 说说 ${result.moments} 评论 ${result.comments}`
+      );
+      return result;
+    },
+  });
+
   console.log(
-    '[Scheduler] 附件生命周期任务已注册（孤儿 6 小时 / 回收站 1 小时 / 删除重试 10 分钟 / 分片清理 30 分钟）'
+    '[Scheduler] 附件生命周期任务已注册（孤儿 6 小时 / 回收站 1 小时 / 删除重试 10 分钟 / 分片清理 30 分钟 / pending 15 分钟 / 用量校准 24 小时 / 引用索引 30 分钟）'
   );
 }

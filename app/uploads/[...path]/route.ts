@@ -79,9 +79,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
 
   const ext = (segments[segments.length - 1].split('.').pop() || '').toLowerCase();
   const headers = contentHeaders(ext);
-  // 私有附件走签名地址：不允许中间层缓存
+  // 私有附件走签名地址：签名只代表「本次可访问」，响应不允许任何中间层缓存
   const isSigned = req.nextUrl.searchParams.has('sig');
-  headers['Cache-Control'] = isSigned ? 'private, max-age=600' : 'public, max-age=604800';
+  headers['Cache-Control'] = isSigned ? 'private, no-store' : 'public, max-age=604800';
 
   const range = parseRange(req.headers.get('range'), info.size);
   if (range) {

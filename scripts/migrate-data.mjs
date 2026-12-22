@@ -7,13 +7,12 @@
 import { promises as fsp } from 'node:fs';
 import fssync from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+const { projectRoot: root, dataRoot } = require('./lib/data-root.cjs');
+
 const dryRun = process.argv.includes('--dry-run');
-const dataRoot = process.env.RN_DATA_DIR
-  ? path.resolve(process.env.RN_DATA_DIR)
-  : path.join(root, 'data');
 const backupDir = process.env.BACKUP_DIR ? path.resolve(process.env.BACKUP_DIR) : null;
 
 /** 旧目录 → 新目录（目录整体迁移，已存在的同名文件不覆盖） */

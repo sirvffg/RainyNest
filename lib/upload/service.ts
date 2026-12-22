@@ -6,7 +6,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, writeFile, unlink, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { Attachment } from '@prisma/client';
 import { db } from '@/lib/prisma';
@@ -22,6 +22,7 @@ import {
   saveProviderState,
 } from '@/lib/upload/provider-state';
 import { invalidatePrivateCache } from '@/lib/upload/private-cache';
+import { normalizeReferenceUrl, findIndexedReferences, isReferenceIndexReady } from '@/lib/upload/url-index';
 
 /** 上传场景：决定本地落盘目录（评论图片单独归档，便于按评论清理） */
 export type UploadScene = 'attachment' | 'comment';
@@ -316,32 +317,107 @@ async function findReusableAttachment(
 }
 
 /** 已用存储量（字节）与配额（MB，0 = 不限制） */
+/** 用量统计口径：这些状态的文件都还在磁盘上 */
+const USAGE_STATUSES = ['active', 'trashed', 'delete_failed'];
+
+/** 按附件记录重算用量（校准用，会全表聚合，只在必要时调用） */
+async function sumUsageBytes(): Promise<number> {
+  const agg = await db.attachment.aggregate({
+    _sum: { size: true },
+    where: { status: { in: USAGE_STATUSES } },
+  });
+  return agg._sum.size ?? 0;
+}
+
+/** 读取用量计数器：缺失或超过 24 小时未校准时，按 SUM 重算并写回 */
+async function readUsageBytes(): Promise<number> {
+  try {
+    const row = await db.storageUsage.findUnique({ where: { id: 'global' } });
+    if (row && Date.now() - row.updatedAt.getTime() < 24 * 3600_000) return Number(row.usedBytes);
+  } catch (err) {
+    console.error('[upload] 读取存储用量计数器失败:', err);
+  }
+  const used = await sumUsageBytes();
+  try {
+    await db.storageUsage.upsert({
+      where: { id: 'global' },
+      update: { usedBytes: BigInt(used) },
+      create: { id: 'global', usedBytes: BigInt(used) },
+    });
+  } catch (err) {
+    console.error('[upload] 校准存储用量计数器失败:', err);
+  }
+  return used;
+}
+
+/** 增量维护用量计数器；失败只记日志，读取时会按 SUM 自愈 */
+export async function adjustStorageUsage(deltaBytes: number): Promise<void> {
+  if (!deltaBytes) return;
+  try {
+    await db.storageUsage.upsert({
+      where: { id: 'global' },
+      update: { usedBytes: { increment: BigInt(deltaBytes) } },
+      create: { id: 'global', usedBytes: BigInt(Math.max(0, deltaBytes)) },
+    });
+  } catch (err) {
+    console.error('[upload] 更新存储用量计数器失败:', err);
+  }
+}
+
+/** 每日校准：按实际记录重算用量并写回计数器 */
+export async function recalibrateStorageUsage(): Promise<{ usedBytes: number }> {
+  const used = await sumUsageBytes();
+  await db.storageUsage.upsert({
+    where: { id: 'global' },
+    update: { usedBytes: BigInt(used) },
+    create: { id: 'global', usedBytes: BigInt(used) },
+  });
+  return { usedBytes: used };
+}
+
 export async function getStorageUsage(): Promise<{ usedBytes: number; quotaMb: number }> {
   let usedBytes = 0;
   try {
-    const agg = await db.attachment.aggregate({
-      _sum: { size: true },
-      // 回收站与删除失败的记录仍占磁盘，一并计入
-      where: { status: { in: ['active', 'trashed', 'delete_failed'] } },
-    });
-    usedBytes = agg._sum.size ?? 0;
+    usedBytes = await readUsageBytes();
   } catch (err) {
     console.error('[upload] 统计存储用量失败:', err);
   }
   return { usedBytes, quotaMb: await getStorageQuotaMb() };
 }
 
+/** 磁盘剩余空间兜底：低于该值直接拒绝上传，避免把系统盘写满 */
+const MIN_FREE_DISK_BYTES = 500 * 1024 * 1024;
+
+/** 落盘前检查磁盘余量（statfs 不可用时放行，由写盘失败兜底） */
+async function assertDiskSpace(incomingBytes: number): Promise<void> {
+  try {
+    await mkdir(uploadsRoot(), { recursive: true });
+    const info = await statfs(uploadsRoot());
+    const free = Number(info.bavail) * Number(info.bsize);
+    if (free - incomingBytes < MIN_FREE_DISK_BYTES) {
+      throw new UploadQuotaError(
+        `磁盘剩余空间不足（可用 ${(free / 1024 / 1024).toFixed(0)}MB），请清理附件或调整数据目录所在磁盘`
+      );
+    }
+  } catch (err) {
+    if (err instanceof UploadQuotaError) throw err;
+    console.warn('[upload] 磁盘余量检查不可用，跳过:', err);
+  }
+}
+
 /** 配额校验：超出时抛 UploadQuotaError（调用方转 413） */
 async function assertQuota(incomingBytes: number): Promise<void> {
   const { usedBytes, quotaMb } = await getStorageUsage();
-  if (quotaMb <= 0) return;
-  const limit = quotaMb * 1024 * 1024;
-  if (usedBytes + incomingBytes > limit) {
-    const usedMb = (usedBytes / 1024 / 1024).toFixed(1);
-    throw new UploadQuotaError(
-      `存储配额已满 已用 ${usedMb}MB / 上限 ${quotaMb}MB 请在「设置 → 附件」调整配额或清理附件`
-    );
+  if (quotaMb > 0) {
+    const limit = quotaMb * 1024 * 1024;
+    if (usedBytes + incomingBytes > limit) {
+      const usedMb = (usedBytes / 1024 / 1024).toFixed(1);
+      throw new UploadQuotaError(
+        `存储配额已满 已用 ${usedMb}MB / 上限 ${quotaMb}MB 请在「设置 → 附件」调整配额或清理附件`
+      );
+    }
   }
+  await assertDiskSpace(incomingBytes);
 }
 
 /**
@@ -397,6 +473,42 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
 
   // 配额：去重命中不占新空间，所以放在去重之后再校验
   await assertQuota(buffer.length);
+
+  // 本地落盘路径先算出来：pending 记录要带上目标路径，
+  // 这样即使写完文件后进程崩溃，清理任务也能按记录找到并复活/清理这个文件
+  const now = new Date();
+  const folder = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const segments = scene === 'comment' ? ['comments', folder] : [folder];
+  const stored = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}.${input.ext}`;
+  const localRelativePath = [...segments, stored].join('/');
+
+  // 先落一条 pending 记录：磁盘上不会出现「没有任何记录的文件」。
+  // 进程在中途崩溃时，清理任务会用 pending 记录兜底（文件存在则复活，不存在则删记录）。
+  let recordId: string;
+  try {
+    const pending = await db.attachment.create({
+      data: {
+        name: filename,
+        url: '',
+        mimeType: input.mimeType,
+        size: buffer.length,
+        storage: LOCAL_PROVIDER,
+        hash,
+        status: 'pending',
+        scene,
+        path: localRelativePath,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        visibility,
+        policyId: null,
+        uploaderId: input.uploaderId ?? null,
+      },
+    });
+    recordId = pending.id;
+  } catch (err) {
+    console.error('[upload] 创建附件记录失败:', err);
+    throw new Error('附件记录创建失败');
+  }
 
   let url = '';
   let storage = LOCAL_PROVIDER;
@@ -469,40 +581,30 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let localPath: string | null = null;
   let relativePath: string | null = null;
   if (!url) {
-    const now = new Date();
-    const folder = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const segments = scene === 'comment' ? ['comments', folder] : [folder];
-    const stored = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}.${input.ext}`;
     const dir = path.join(uploadsRoot(), ...segments);
-    await mkdir(dir, { recursive: true });
-    localPath = path.join(dir, stored);
-    await writeFile(localPath, buffer);
-    relativePath = [...segments, stored].join('/');
+    try {
+      await mkdir(dir, { recursive: true });
+      localPath = path.join(dir, stored);
+      await writeFile(localPath, buffer);
+    } catch (err) {
+      await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
+      console.error('[upload] 写入本地文件失败:', err);
+      throw err;
+    }
+    relativePath = localRelativePath;
     url = `/uploads/${relativePath}`;
     storage = LOCAL_PROVIDER;
   }
 
   try {
-    const record = await db.attachment.create({
-      data: {
-        name: filename,
-        url,
-        mimeType: input.mimeType,
-        size: buffer.length,
-        storage,
-        hash,
-        status: 'active',
-        scene,
-        path: relativePath,
-        width: input.width ?? null,
-        height: input.height ?? null,
-        visibility,
-        policyId,
-        uploaderId: input.uploaderId ?? null,
-      },
+    await db.attachment.update({
+      where: { id: recordId },
+      data: { url, storage, path: relativePath, policyId, status: 'active' },
     });
+    // 记录进入 active 才计入用量：文件此时已确实落盘（本地）或已在远端
+    await adjustStorageUsage(buffer.length);
     await logAttachment({
-      attachmentId: record.id,
+      attachmentId: recordId,
       url,
       action: 'upload',
       actorId: input.uploaderId ?? null,
@@ -513,7 +615,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
     return {
       url,
       storage,
-      attachmentId: record.id,
+      attachmentId: recordId,
       hash,
       visibility,
       width: input.width ?? null,
@@ -524,12 +626,13 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
     console.error('[upload] attachment record failed, rolling back:', err);
     if (localPath) {
       await unlink(localPath).catch(() => {});
-    } else if (usedProvider?.delete) {
+    } else if (usedProvider?.delete && url) {
       // 回滚失败只记日志：远端残留由存储端策略兜底，不掩盖原始错误
       await withTimeout(usedProvider.delete(url), `[upload] ${providerKey(usedProvider)} 回滚删除`).catch(
         (rollbackErr) => console.error('[upload] 回滚远端文件失败:', rollbackErr)
       );
     }
+    await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
     throw new Error('附件记录写入失败，已回滚本次上传');
   }
 }
@@ -578,32 +681,12 @@ function describe(type: AttachmentReference['type'], title?: string | null): str
  * 否则这些位置引用的图片会被当成孤儿附件清掉。
  */
 export async function findAttachmentReferences(url: string): Promise<AttachmentReference[]> {
-  const [
-    posts,
-    pages,
-    moments,
-    comments,
-    photos,
-    users,
-    galleries,
-    links,
-    menus,
-    settings,
-    themes,
-    plugins,
-  ] = await Promise.all([
-    db.post.findMany({
-      where: { OR: [{ content: { contains: url } }, { coverImage: url }] },
-      select: { id: true, title: true },
-      take: 10,
-    }),
-    db.page.findMany({ where: { content: { contains: url } }, select: { id: true, title: true }, take: 10 }),
-    db.moment.findMany({
-      where: { OR: [{ images: { contains: url } }, { content: { contains: url } }] },
-      select: { id: true },
-      take: 10,
-    }),
-    db.comment.findMany({ where: { content: { contains: url } }, select: { id: true }, take: 10 }),
+  // 高频大表（文章 / 页面 / 说说 / 评论）走 URL 索引；索引未就绪时退回 LIKE 扫描。
+  // 小表（图库 / 用户 / 相册 / 友链 / 菜单 / 设置 / 主题 / 插件）数据量小，始终直接查。
+  const normalized = normalizeReferenceUrl(url);
+  const indexReady = normalized !== null && (await isReferenceIndexReady().catch(() => false));
+
+  const smallTables = Promise.all([
     db.photo.findMany({ where: { url }, select: { id: true, title: true }, take: 10 }),
     db.user.findMany({
       where: { avatar: url },
@@ -621,6 +704,63 @@ export async function findAttachmentReferences(url: string): Promise<AttachmentR
     db.theme.findMany({ where: { config: { contains: url } }, select: { id: true, name: true }, take: 5 }),
     db.plugin.findMany({ where: { config: { contains: url } }, select: { id: true, name: true }, take: 5 }),
   ]);
+
+  let posts: Array<{ id: string; title: string }> = [];
+  let pages: Array<{ id: string; title: string }> = [];
+  let moments: Array<{ id: string }> = [];
+  let comments: Array<{ id: string }> = [];
+
+  if (indexReady && normalized) {
+    const indexed = await findIndexedReferences([normalized]);
+    const byType = (type: string) =>
+      indexed.filter((row) => row.sourceType === type).map((row) => row.sourceId).slice(0, 10);
+    const [postIds, pageIds, momentIds, commentIds] = [
+      byType('post'),
+      byType('page'),
+      byType('moment'),
+      byType('comment'),
+    ];
+    const [postRows, pageRows, momentRows, commentRows] = await Promise.all([
+      postIds.length
+        ? db.post.findMany({ where: { id: { in: postIds } }, select: { id: true, title: true }, take: 10 })
+        : Promise.resolve([]),
+      pageIds.length
+        ? db.page.findMany({ where: { id: { in: pageIds } }, select: { id: true, title: true }, take: 10 })
+        : Promise.resolve([]),
+      // 索引里可能残留已删除内容的行：按 id 回查过滤掉，避免误判「仍被引用」
+      momentIds.length
+        ? db.moment.findMany({ where: { id: { in: momentIds } }, select: { id: true }, take: 10 })
+        : Promise.resolve([]),
+      commentIds.length
+        ? db.comment.findMany({ where: { id: { in: commentIds } }, select: { id: true }, take: 10 })
+        : Promise.resolve([]),
+    ]);
+    posts = postRows;
+    pages = pageRows;
+    moments = momentRows;
+    comments = commentRows;
+  } else {
+    const [postRows, pageRows, momentRows, commentRows] = await Promise.all([
+      db.post.findMany({
+        where: { OR: [{ content: { contains: url } }, { coverImage: url }] },
+        select: { id: true, title: true },
+        take: 10,
+      }),
+      db.page.findMany({ where: { content: { contains: url } }, select: { id: true, title: true }, take: 10 }),
+      db.moment.findMany({
+        where: { OR: [{ images: { contains: url } }, { content: { contains: url } }] },
+        select: { id: true },
+        take: 10,
+      }),
+      db.comment.findMany({ where: { content: { contains: url } }, select: { id: true }, take: 10 }),
+    ]);
+    posts = postRows;
+    pages = pageRows;
+    moments = momentRows;
+    comments = commentRows;
+  }
+
+  const [photos, users, galleries, links, menus, settings, themes, plugins] = await smallTables;
 
   return [
     ...posts.map((p) => ({ type: 'post' as const, id: p.id, title: p.title, label: describe('post', p.title) })),
@@ -660,7 +800,8 @@ export async function findAttachmentReferences(url: string): Promise<AttachmentR
 
 /**
  * 批量判断附件是否仍被引用（附件库列表「使用中」标记用）。
- * 每个内容表只发一次查询，避免逐条记录各查一遍。
+ * 索引就绪时文章 / 页面 / 说说 / 评论改查 ContentUrl，一次索引查询覆盖整页 URL；
+ * 索引未就绪或地址无法归一化时，退回原来的批量 LIKE 查询。
  */
 export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
   const found = new Set<string>();
@@ -675,9 +816,40 @@ export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
 
   const containsAny = (field: 'content' | 'images' | 'config') =>
     list.map((url) => ({ [field]: { contains: url } }));
+
+  // 原始地址 → 归一化地址（用于索引查询）
+  const normalizedMap = new Map<string, string>();
+  for (const url of list) {
+    const normalized = normalizeReferenceUrl(url);
+    if (normalized) normalizedMap.set(url, normalized);
+  }
+  const indexReady = normalizedMap.size > 0 && (await isReferenceIndexReady().catch(() => false));
+
+  // 小表数据量小，始终直接查
+  const smallTables = Promise.all([
+    db.photo.findMany({ where: { url: { in: list } }, select: { url: true } }),
+    db.user.findMany({ where: { avatar: { in: list } }, select: { avatar: true } }),
+    db.gallery.findMany({ where: { coverImage: { in: list } }, select: { coverImage: true } }),
+    db.link.findMany({ where: { logo: { in: list } }, select: { logo: true } }),
+    db.menu.findMany({ where: { icon: { in: list } }, select: { icon: true } }),
+    db.siteSetting.findMany({ select: { logo: true, favicon: true } }),
+    db.theme.findMany({ where: { OR: containsAny('config') }, select: { config: true } }),
+    db.plugin.findMany({ where: { OR: containsAny('config') }, select: { config: true } }),
+  ]);
+
   try {
-    const [posts, pages, moments, comments, photos, users, galleries, links, menus, settings, themes, plugins] =
-      await Promise.all([
+    if (indexReady) {
+      // 四张大表：一次按 url 查索引，不再对正文做包含匹配
+      const hits = await db.contentUrl.findMany({
+        where: { url: { in: [...new Set(normalizedMap.values())] } },
+        select: { url: true },
+      });
+      const hitSet = new Set(hits.map((row) => row.url));
+      for (const [original, normalized] of normalizedMap) {
+        if (hitSet.has(normalized)) found.add(original);
+      }
+    } else {
+      const [posts, pages, moments, comments] = await Promise.all([
         db.post.findMany({
           where: { OR: [...containsAny('content'), { coverImage: { in: list } }] },
           select: { content: true, coverImage: true },
@@ -688,19 +860,14 @@ export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
           select: { content: true, images: true },
         }),
         db.comment.findMany({ where: { OR: containsAny('content') }, select: { content: true } }),
-        db.photo.findMany({ where: { url: { in: list } }, select: { url: true } }),
-        db.user.findMany({ where: { avatar: { in: list } }, select: { avatar: true } }),
-        db.gallery.findMany({ where: { coverImage: { in: list } }, select: { coverImage: true } }),
-        db.link.findMany({ where: { logo: { in: list } }, select: { logo: true } }),
-        db.menu.findMany({ where: { icon: { in: list } }, select: { icon: true } }),
-        db.siteSetting.findMany({ select: { logo: true, favicon: true } }),
-        db.theme.findMany({ where: { OR: containsAny('config') }, select: { config: true } }),
-        db.plugin.findMany({ where: { OR: containsAny('config') }, select: { config: true } }),
       ]);
-    for (const row of posts) mark([row.content, row.coverImage]);
-    for (const row of pages) mark([row.content]);
-    for (const row of moments) mark([row.content, row.images]);
-    for (const row of comments) mark([row.content]);
+      for (const row of posts) mark([row.content, row.coverImage]);
+      for (const row of pages) mark([row.content]);
+      for (const row of moments) mark([row.content, row.images]);
+      for (const row of comments) mark([row.content]);
+    }
+
+    const [photos, users, galleries, links, menus, settings, themes, plugins] = await smallTables;
     for (const row of photos) mark([row.url]);
     for (const row of users) mark([row.avatar]);
     for (const row of galleries) mark([row.coverImage]);
@@ -900,6 +1067,8 @@ export async function purgeAttachment(
     actorId: actorId ?? null,
     detail: attachment.storage,
   });
+  // 物理文件已删除：同步扣减用量计数器（失败由读取时的校准兜底）
+  await adjustStorageUsage(-attachment.size);
   // 记录已删除：清掉私有判定缓存，避免继续按旧状态拦截
   invalidatePrivateCache(attachment.url);
   return { ok: true };
@@ -993,6 +1162,76 @@ export async function setAttachmentVisibility(
   // 立即失效中间件的私有判定缓存，避免刚设为私有还能直接访问
   invalidatePrivateCache(attachment.url);
   return { ok: true };
+}
+
+export interface PendingCleanupResult {
+  scanned: number;
+  revived: number;
+  removed: number;
+  failed: number;
+}
+
+/**
+ * 清理崩溃残留的 pending 记录（上传中途进程退出）。
+ * 本地文件存在说明只是没来得及置 active，直接复活并补计用量；
+ * 文件不存在则删记录，远端对象尽量调用 provider.delete 清掉。
+ */
+export async function cleanupPendingAttachments(
+  olderThanMinutes = 10,
+  limit = 100
+): Promise<PendingCleanupResult> {
+  const cutoff = new Date(Date.now() - Math.max(1, olderThanMinutes) * 60_000);
+  const rows = await db.attachment.findMany({
+    where: { status: 'pending', createdAt: { lt: cutoff } },
+    orderBy: { createdAt: 'asc' },
+    take: Math.max(1, limit),
+  });
+
+  const result: PendingCleanupResult = { scanned: rows.length, revived: 0, removed: 0, failed: 0 };
+  let providers: StorageProviderSet | null = null;
+
+  for (const row of rows) {
+    try {
+      // 本地文件还在：把记录补成 active，地址按 path 还原
+      if (row.path) {
+        const file = resolveLocalUploadPath(`/uploads/${row.path}`);
+        if (file && existsSync(file)) {
+          const url = `/uploads/${row.path}`;
+          await db.attachment.update({
+            where: { id: row.id },
+            data: { status: 'active', url, storage: LOCAL_PROVIDER },
+          });
+          await adjustStorageUsage(row.size);
+          await logAttachment({
+            attachmentId: row.id,
+            url,
+            action: 'restore',
+            detail: 'pending 清理：文件存在，已复活',
+          });
+          invalidatePrivateCache(url);
+          result.revived += 1;
+          continue;
+        }
+      }
+
+      // 远端对象：记录里已有 URL 时尽力删除
+      if (row.url && row.storage !== LOCAL_PROVIDER) {
+        providers ??= await getAttachmentStorageProviders().catch(() => []);
+        const provider = providers.find((item) => item.name === row.storage);
+        if (provider?.delete) {
+          await withTimeout(provider.delete(row.url), `[upload] 清理 pending 远端对象`).catch(() => {});
+        }
+      }
+
+      await db.attachment.delete({ where: { id: row.id } });
+      result.removed += 1;
+    } catch (err) {
+      console.error('[upload] 清理 pending 附件失败:', row.id, err);
+      result.failed += 1;
+    }
+  }
+
+  return result;
 }
 
 export interface DeleteRetryResult {

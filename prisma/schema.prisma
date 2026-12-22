@@ -457,6 +457,36 @@ model ProviderState {
   updatedAt     DateTime  @updatedAt
 }
 
+// 存储用量计数器：单行（id=global），避免每次上传都全表 SUM(size)
+// 上传成功后递增、永久删除后递减，每日校准任务按 SUM 重算纠偏
+model StorageUsage {
+  id        String   @id @default("global")
+  usedBytes BigInt   @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+// 内容 URL 引用索引：内容保存时把正文里出现的附件地址拆行入库，
+// 删除 / 设私密 / 孤儿清理改为按 url 查索引，不再全表 LIKE 扫描
+model ContentUrl {
+  id         String   @id @default(cuid())
+  url        String
+  // post | page | moment | comment | setting | theme | plugin | link | menu | gallery | photo | user
+  sourceType String
+  sourceId   String
+  createdAt  DateTime @default(now())
+
+  @@unique([url, sourceType, sourceId])
+  @@index([url])
+  @@index([sourceType, sourceId])
+}
+
+// 系统标记键值：目前用于记录「引用索引是否已完成全量重建」
+model SystemFlag {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
 model Moment {
   id        String     @id @default(cuid())
   userId    String

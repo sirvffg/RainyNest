@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { requireSession, requirePermission } from '@/lib/api-auth';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { db } from '@/lib/prisma';
+import { syncContentUrls } from '@/lib/upload/url-index';
 
 export async function GET() {
   const session = await requireSession();
@@ -67,6 +68,7 @@ export async function POST(req: NextRequest) {
     const page = await db.page.create({
       data: { ...parsed.data, authorId: session?.user?.id ?? null },
     });
+    await syncContentUrls('page', page.id, [page.content]);
     revalidatePath('/', 'layout');
     return NextResponse.json(page, { status: 201 });
   } catch (err) {

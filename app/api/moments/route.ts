@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { requireSession, requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { syncContentUrls } from '@/lib/upload/url-index';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 
 // 列表（未登录只看已发布；登录可看全部，支持 ?status= 筛选）
@@ -68,6 +69,7 @@ export async function POST(req: NextRequest) {
     },
     include: { user: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });
+  await syncContentUrls('moment', moment.id, [moment.content, moment.images]);
   revalidatePath('/', 'layout');
   return NextResponse.json(moment, { status: 201 });
 }

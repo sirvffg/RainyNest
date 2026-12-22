@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { requireSession, requirePermission, hasPermission, slugify } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint, firstWins } from '@/lib/plugin/engine';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
@@ -233,6 +234,8 @@ export async function POST(req: NextRequest) {
     try {
       await fireExtensionPoint('afterSavePost', post as unknown as Record<string, unknown>);
     } catch { /* ignore */ }
+    // 写入附件引用索引
+    await syncContentUrls('post', post.id, [post.content, post.coverImage]);
     revalidatePath('/', 'layout');
     return NextResponse.json(
       { ...post, tags: post.tags?.map((t) => t.tag) ?? [] },

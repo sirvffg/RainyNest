@@ -8,6 +8,7 @@ import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
+import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 import type { Prisma } from '@prisma/client';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -206,6 +207,8 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     } catch (err) {
       console.error('[api/posts/id] 清理附件失败:', err);
     }
+    // 同步附件引用索引，供删除 / 设私密时快速判断引用
+    await syncContentUrls('post', id, [post.content, post.coverImage]);
     revalidatePath('/', 'layout');
     return NextResponse.json(post);
   } catch (err) {
@@ -241,6 +244,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   } catch (err) {
     console.error('[api/posts/id] 清理附件失败:', err);
   }
+  await removeContentUrls('post', id);
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true });
 }

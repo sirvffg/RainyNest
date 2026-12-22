@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission, requireSession } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { syncContentUrls } from '@/lib/upload/url-index';
 import { getSiteSetting } from '@/lib/site';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { notifyAdmins, notifyUser, getSiteOwnerContact, createInAppNotification } from '@/lib/notify';
@@ -390,6 +391,7 @@ export async function POST(req: NextRequest) {
       user: { select: { id: true, username: true, displayName: true, email: true } },
     },
   });
+  await syncContentUrls('comment', comment.id, [comment.content]);
   revalidatePath('/', 'layout');
 
   // 友链申请识别：只认「友链墙」评论区，其余文章/页面评论不生成申请

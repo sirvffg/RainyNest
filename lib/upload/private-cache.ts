@@ -7,7 +7,7 @@ export interface PrivatePathEntry {
   at: number;
 }
 
-const CACHE_TTL_MS = 30_000;
+const CACHE_TTL_MS = 5_000;
 const CACHE_MAX = 1000;
 
 const KEY = Symbol.for('rainynest.privateUploadCache');

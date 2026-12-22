@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["../*"],
+      "@momark/core": ["../node_modules/@momark/core/dist/index.js"],
+      "server-only": ["../scripts/shims/server-only.ts"]
+    }
+  }
+}
