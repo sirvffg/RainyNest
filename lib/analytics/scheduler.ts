@@ -1,6 +1,7 @@
 // lib/analytics/scheduler.ts — 自托管模式：访问统计聚合与 WAL 合并（注册到系统级调度器）
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { dbDir } from '@/lib/paths';
 import { registerTask } from '../scheduler';
 import { runMinuteAggregation } from './aggregator';
 
@@ -12,7 +13,7 @@ function checkpointWal() {
   for (const name of ['blog.db', 'analytics.db']) {
     let conn: Database.Database | null = null;
     try {
-      conn = new Database(path.join(process.cwd(), 'db', name), { timeout: 5000 });
+      conn = new Database(path.join(dbDir(), name), { timeout: 5000 });
       const rows = conn.pragma('wal_checkpoint(TRUNCATE)') as {
         busy: number;
         log: number;

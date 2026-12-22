@@ -1,14 +1,15 @@
 // lib/upload/chunk.ts — 分片上传的临时存储（Server-only）
-// 大文件在前端按固定大小切片，逐片写入 db/upload-chunks/<uploadId>/，
+// 大文件在前端按固定大小切片，逐片写入数据根 upload-chunks/<uploadId>/，
 // 最后一片到达后按顺序拼接、走统一校验与落库；未完成的会话由定时任务清理。
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { readdir, readFile, rename, rm, stat, writeFile, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { chunksDir } from '@/lib/paths';
 
-/** 分片临时目录（不对外暴露，位于 db 下） */
+/** 分片临时目录（不对外暴露，位于数据根下） */
 export function chunksRoot(): string {
-  return path.join(process.cwd(), 'db', 'upload-chunks');
+  return chunksDir();
 }
 
 /** uploadId 只允许随机字母数字，杜绝路径穿越 */

@@ -1,5 +1,5 @@
 // lib/backup/index.ts — 站点备份管理（创建 / 列表 / 删除 / 打包下载 / 恢复）
-// 备份目录结构：db/backups/<YYYYMMDD-HHmmss>/
+// 备份目录结构：<数据根>/backups/<YYYYMMDD-HHmmss>/（BACKUP_DIR 可覆盖到其他磁盘）
 //   blog.db / analytics.db / plugins-db/*.db / plugins-json/* / meta.json
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -10,13 +10,14 @@ import os from 'node:os';
 import { db } from '../prisma';
 import { analytics } from '../analytics';
 import { getSiteSetting } from '../site';
+import { backupsDir, dbDir, pluginsDbDir, pluginsJsonDir, uploadsDir } from '../paths';
 import { collectZipEntries, createZipStream } from './zip';
 import { extractZipEntry, readZipDirectory, type ZipDirEntry } from './unzip';
 
-export const DB_DIR = path.join(process.cwd(), 'db');
-export const BACKUP_DIR = path.join(DB_DIR, 'backups');
+export const DB_DIR = dbDir();
+export const BACKUP_DIR = backupsDir();
 /** 站点上传目录：打包备份时一并塞进 zip，恢复时逐条写回 */
-export const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
+export const UPLOADS_DIR = uploadsDir();
 
 // SQLite 文件头（含末尾的 \0）
 const SQLITE_HEADER = 'SQLite format 3\u0000';
@@ -30,7 +31,7 @@ export interface BackupMeta {
   size: number;
   files: string[];
   version: number;
-  /** 下载用的 zip 里是否包含 public/uploads（可选，老备份没有该字段） */
+  /** 下载用的 zip 里是否包含 uploads（可选，老备份没有该字段） */
   includesUploads?: boolean;
 }
 
@@ -118,8 +119,8 @@ export async function createBackup(
     files.push(dbName);
   }
 
-  // ② 插件数据库（db/plugins-db/*.db）
-  const pluginDbDir = path.join(DB_DIR, 'plugins-db');
+  // ② 插件数据库（数据根 plugins-db/*.db）
+  const pluginDbDir = pluginsDbDir();
   if (fs.existsSync(pluginDbDir)) {
     const dbFiles = (await fsp.readdir(pluginDbDir)).filter((file) => file.endsWith('.db'));
     if (dbFiles.length > 0) {
@@ -132,8 +133,8 @@ export async function createBackup(
     }
   }
 
-  // ③ 插件 JSON 数据（db/plugins-json）
-  const pluginJsonDir = path.join(DB_DIR, 'plugins-json');
+  // ③ 插件 JSON 数据（数据根 plugins-json）
+  const pluginJsonDir = pluginsJsonDir();
   if (fs.existsSync(pluginJsonDir)) {
     await fsp.cp(pluginJsonDir, path.join(dir, 'plugins-json'), { recursive: true });
     files.push('plugins-json');
@@ -237,7 +238,7 @@ export async function deleteBackup(name: string): Promise<void> {
 }
 
 // 把备份目录打包成 zip（用于下载）
-// public/uploads 一并加入 zip 的 uploads/ 目录：直接读原目录写入，不复制副本。
+// 数据根 uploads 一并加入 zip 的 uploads/ 目录：直接读原目录写入，不复制副本。
 // 采用流式打包：内存占用与备份体积无关，大站点也不会把进程打爆。
 export async function zipBackupStream(name: string): Promise<{
   stream: ReadableStream<Uint8Array>;
@@ -361,12 +362,12 @@ async function restoreFromZip(filePath: string): Promise<RestoreResult> {
     }
     const pluginDb = entryName.match(/(?:^|\/)plugins-db\/([^/]+\.db)$/);
     if (pluginDb) {
-      targets.push({ dest: path.join(DB_DIR, 'plugins-db', pluginDb[1]), entry });
+      targets.push({ dest: path.join(pluginsDbDir(), pluginDb[1]), entry });
       continue;
     }
     const pluginJson = entryName.match(/(?:^|\/)plugins-json\/([^/]+)$/);
     if (pluginJson) {
-      targets.push({ dest: path.join(DB_DIR, 'plugins-json', pluginJson[1]), entry });
+      targets.push({ dest: path.join(pluginsJsonDir(), pluginJson[1]), entry });
     }
   }
 
@@ -443,7 +444,7 @@ async function applyRestore(
   clearGeneratedRequireCache();
   await connectPrisma();
 
-  // 上传文件写回 public/uploads：目录按需创建，单个文件失败只记日志，不中断数据库恢复
+  // 上传文件写回数据根 uploads：目录按需创建，单个文件失败只记日志，不中断数据库恢复
   let restoredUploads = 0;
   for (const target of uploadTargets) {
     try {
@@ -461,7 +462,7 @@ async function applyRestore(
 
   const restored = targets.map((t) => path.relative(DB_DIR, t.dest).replace(/\\/g, '/'));
   // 上传文件数量可能很多，只回一条汇总，避免返回体过大
-  if (restoredUploads > 0) restored.push(`public/uploads（${restoredUploads} 个文件）`);
+  if (restoredUploads > 0) restored.push(`uploads（${restoredUploads} 个文件）`);
 
   return {
     preBackup: pre.name,

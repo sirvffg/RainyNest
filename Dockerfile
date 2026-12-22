@@ -1,6 +1,7 @@
 # RainyNest 生产镜像（Node 20 + Next.js 15 + SQLite）
 # 构建：docker build -t rainynest .
-# 运行：docker run -d -p 3000:3000 -v rainynest-db:/app/db -v rainynest-uploads:/app/public/uploads rainynest
+# 运行：docker run -d -p 3000:3000 -v rainynest-data:/app/data rainynest
+# 全部运行时数据（db/uploads/plugins-db/plugins-json/cache/backups）都在 /app/data 下，只挂这一个卷
 
 FROM node:20-bookworm-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
@@ -17,9 +18,9 @@ FROM base AS builder
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-# 构建期仅需占位数据库；运行时挂载真实 db/blog.db
-ENV DATABASE_URL="file:../db/blog.db"
-RUN mkdir -p db && npx prisma generate \
+# 构建期仅需占位数据库；运行时挂载真实数据目录
+ENV DATABASE_URL="file:../data/db/blog.db"
+RUN mkdir -p data/db && npx prisma generate \
   && npx prisma generate --schema=prisma-analytics/analytics.prisma \
   && npm run build
 
@@ -36,7 +37,8 @@ COPY --from=builder /app/prisma-analytics ./prisma-analytics
 COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.ts ./next.config.ts
-RUN mkdir -p db/uploads public/uploads db/plugins-json db/backups
+ENV RN_DATA_DIR=/app/data
+RUN mkdir -p data/db data/uploads data/emoji-library data/plugins-db data/plugins-json data/upload-chunks data/cache data/backups
 EXPOSE 3000
 # 启动前执行迁移，再启动 Next
 CMD ["sh", "-c", "npx prisma migrate deploy --schema=prisma/schema.prisma && node node_modules/next/dist/bin/next start -p ${PORT}"]

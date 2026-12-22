@@ -12,7 +12,7 @@
 scripts/plugins/<slug>/
 ├── plugin.json              # 元数据（必填）
 ├── index.js                 # 入口（ES module，default 导出一个工厂函数）
-├── config.json              # 默认配置（可选，首次安装时复制到 db/plugins-json/）
+├── config.json              # 默认配置（可选，首次安装时复制到 data/plugins-json/）
 ├── templates/               # 插件自带的默认模板（可选）
 │   └── <name>.tsx
 └── ...                      # 其他资源文件
@@ -73,8 +73,8 @@ export default function myPlugin(ctx: PluginContext): ExtensionHandlers {
 | `ctx.db` | `HostPrismaClient` | **主数据库**（Prisma 客户端），包含 Post、Category、Tag、Comment、Page 等全部业务表 |
 | `ctx.analytics` | `HostPrismaClient` | **独立访问数据库**（Prisma），包含 PageView、Visit 等统计表 |
 | `ctx.pluginDb` | `PluginDatabase` | **插件独立 SQLite**（懒加载，只有访问时才创建文件），see §5 |
-| `ctx.pluginJson` | `PluginJsonStore` | **插件 JSON 运行数据**（`db/plugins-json/<slug>.run.json`），see §6 |
-| `ctx.config` | `Record<string, any>` | **插件配置**（`db/plugins-json/<slug>.config.json` 的当前值） |
+| `ctx.pluginJson` | `PluginJsonStore` | **插件 JSON 运行数据**（`data/plugins-json/<slug>.run.json`），see §6 |
+| `ctx.config` | `Record<string, any>` | **插件配置**（`data/plugins-json/<slug>.config.json` 的当前值） |
 | `ctx.site` | `HostSiteSetting` | **站点设置**（title、description、keywords 等） |
 | `ctx.slug` | `string` | 插件自身 slug |
 | `ctx.version` | `string` | 插件自身版本号 |

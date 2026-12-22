@@ -1,6 +1,6 @@
 // app/api/console/plugins/[slug]/route.ts — 插件资源级操作：DELETE 卸载（仅管理员）
 // 内置插件（source=builtin）只允许停用不允许卸载；上传插件删除目录 + DB 记录
-// keepData=1 保留插件数据（db/plugins-db/<slug>.db 与 db/plugins-json/<slug>.run.json、.config.json），
+// keepData=1 保留插件数据（数据根 plugins-db/<slug>.db 与 plugins-json/<slug>.run.json、.config.json），
 // 否则连数据一起删除
 // 无论是否保留数据，都会清理插件注册在系统侧的 RBAC 数据（权限点、角色模板及其绑定）
 import { NextResponse, NextRequest } from 'next/server';
@@ -11,6 +11,7 @@ import { db } from '@/lib/prisma';
 import { resetPluginCache } from '@/lib/plugin/engine';
 import { unregisterTasksBySource } from '@/lib/scheduler';
 import { closePluginDb } from '@/lib/plugin-db';
+import { pluginsDbDir } from '@/lib/paths';
 import { deletePluginJsonFiles } from '@/lib/plugin/json-store';
 import { rmDirSafe, revalidateSitePages } from '@/lib/ext-installer';
 
@@ -92,7 +93,7 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     if (!keepData) {
       closePluginDb(slug);
       for (const suffix of ['', '-wal', '-shm']) {
-        const f = path.join(process.cwd(), 'db', 'plugins-db', `${slug}.db${suffix}`);
+        const f = path.join(pluginsDbDir(), `${slug}.db${suffix}`);
         if (fs.existsSync(f)) fs.rmSync(f, { force: true });
       }
       // 删除 JSON 存储（run.json 运行数据 + config.json 配置）

@@ -24,7 +24,7 @@ export interface StorageAuditResult {
   };
 }
 
-/** 递归收集 public/uploads 下的文件（返回相对 url 与大小） */
+/** 递归收集数据根 uploads 下的文件（返回相对 url 与大小） */
 async function walkUploads(dir: string, prefix = ''): Promise<Array<{ url: string; size: number }>> {
   const result: Array<{ url: string; size: number }> = [];
   let entries: Array<import('node:fs').Dirent> = [];

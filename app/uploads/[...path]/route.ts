@@ -1,23 +1,19 @@
 // app/uploads/[...path]/route.ts — 运行时上传文件的读取路由
-// 为什么需要它：Next.js 只保证「构建时已存在」的 public 文件被静态服务，
-// 运行时写入 public/uploads 的新文件会 404，因此统一由这个路由读磁盘返回。
+// 为什么需要它：运行时写入的文件不在构建产物里，统一由这个路由读磁盘返回。
 // 防盗链、私有附件签名、安全响应头在 middleware.ts 里已经处理，这里只负责按文件返回内容。
 import { type NextRequest } from 'next/server';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import path from 'node:path';
 import { Readable } from 'node:stream';
 import { ALLOWED_TYPES } from '@/lib/upload/policy';
+import { resolveLocalUploadPath } from '@/lib/upload/service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-/** 上传根目录：只允许读取 public/uploads 下的文件，越界路径一律返回 null */
+/** 上传根目录：只允许读取数据根 uploads 下的文件，越界路径一律返回 null */
 function resolvePublicUploadPath(segments: string[]): string | null {
-  const root = path.join(process.cwd(), 'public', 'uploads');
-  const file = path.resolve(root, ...segments);
-  if (file !== root && !file.startsWith(root + path.sep)) return null;
-  return file;
+  return resolveLocalUploadPath(`/uploads/${segments.join('/')}`);
 }
 
 /** 扩展名 → MIME（由上传白名单反查，保证与允许的类型一致） */

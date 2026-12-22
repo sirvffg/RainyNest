@@ -14,6 +14,8 @@ next-env.d.ts
 .tools/
 
 # databases
+# 运行时数据根（db、uploads、插件数据、缓存、备份都在这里）
+/data/
 db/*.db
 db/*.db-journal
 db/*.db-wal

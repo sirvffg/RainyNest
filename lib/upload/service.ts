@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { Attachment } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
+import { uploadsDir } from '@/lib/paths';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
 import { getStorageQuotaMb } from '@/lib/upload/policy';
 import { LOCAL_PROVIDER, resolveUploadAttempts } from '@/lib/upload/storage-policy';
@@ -241,16 +242,17 @@ export function sanitizeFilename(raw: string, ext: string): string {
   return `${stem || 'upload'}.${ext}`;
 }
 
-/** 本地附件根目录：public/uploads */
+/** 本地附件根目录：数据根下的 uploads（默认 <项目根>/data/uploads） */
 export function uploadsRoot(): string {
-  return path.join(process.cwd(), 'public', 'uploads');
+  return uploadsDir();
 }
 
 /** 把 /uploads/... 解析成磁盘路径；越界路径一律返回 null */
 export function resolveLocalUploadPath(url: string): string | null {
-  if (!url.startsWith('/uploads/')) return null;
+  const prefix = '/uploads/';
+  if (!url.startsWith(prefix)) return null;
   const root = uploadsRoot();
-  const file = path.resolve(process.cwd(), 'public', ...url.replace(/^\/+/, '').split('/'));
+  const file = path.resolve(root, ...url.slice(prefix.length).split('/'));
   if (!file.startsWith(root + path.sep)) return null;
   return file;
 }

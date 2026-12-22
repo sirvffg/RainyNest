@@ -36,9 +36,9 @@
 | UI       | React 19 + Tailwind CSS 3            | 主题通过 CSS 变量注入                       |
 | 语言       | TypeScript 5.8（strict）               | 全量类型                                |
 | ORM      | Prisma 5.22                          | 双 schema / 双 Client                 |
-| 主库       | SQLite（`db/blog.db`）                 | 业务数据 + FTS5 全文索引                    |
+| 主库       | SQLite（`data/db/blog.db`）                 | 业务数据 + FTS5 全文索引                    |
 | 统计库      | SQLite（`db/analytics.db`）            | 访问日志与聚合                             |
-| 插件库      | better-sqlite3（`db/plugins-db/*.db`） | 每个插件独立库，WAL                         |
+| 插件库      | better-sqlite3（`data/plugins-db/*.db`） | 每个插件独立库，WAL                         |
 | 认证       | NextAuth 5 beta（JWT）                 | Credentials + 可选 OAuth2/LDAP        |
 | Markdown | unified + Expressive Code            | 服务端渲染，异步高亮                          |
 | 编辑器      | Milkdown                             | 后台可视化编辑 + 插件工具按钮                    |
@@ -75,11 +75,11 @@ Next.js 进程（单实例）
         │
         ▼
 存储
-  ├─ db/blog.db                   Prisma 主库
+  ├─ data/db/blog.db                   Prisma 主库
   ├─ db/analytics.db              Prisma 统计库
-  ├─ db/plugins-db/<slug>.db      插件独立库（WAL）
-  ├─ db/plugins-json/<slug>.*.json 插件配置
-  ├─ db/backups/<时间戳>/          站点备份
+  ├─ data/plugins-db/<slug>.db      插件独立库（WAL）
+  ├─ data/plugins-json/<slug>.*.json 插件配置
+  ├─ data/backups/<时间戳>/          站点备份
   ├─ scripts/plugins/<slug>/      插件安装态
   ├─ scripts/themes/<slug>/       主题安装态
   └─ public/uploads/yyyyMM/       本地上传
@@ -339,8 +339,8 @@ UI 注入的收集与渲染在 `lib/plugin/ui.ts`；插件返回的 React 组件
 
 | 数据      | 位置                                   | 说明                                                             |
 | ------- | ------------------------------------ | -------------------------------------------------------------- |
-| 独立数据库   | `db/plugins-db/<slug>.db`            | better-sqlite3，WAL + 外键；由 `lib/plugin/migrator.ts` 按 `plugin.json.database.migrations` 执行迁移 |
-| JSON 配置 | `db/plugins-json/<slug>.<kind>.json` | `config` / `state` 等，原子写入                                      |
+| 独立数据库   | `data/plugins-db/<slug>.db`            | better-sqlite3，WAL + 外键；由 `lib/plugin/migrator.ts` 按 `plugin.json.database.migrations` 执行迁移 |
+| JSON 配置 | `data/plugins-json/<slug>.<kind>.json` | `config` / `state` 等，原子写入                                      |
 | 主库访问    | `PluginContext.prisma`               | 只读/受限使用，推荐插件自己的库                                               |
 
 `lib/plugin-db.ts` 负责连接缓存与关闭；卸载/清数据前调用 `closePluginDb(slug)`。
@@ -633,7 +633,7 @@ remark-parse
 ### 13.1 备份
 
 ```
-db/backups/<YYYYMMDD-HHmmss>/
+data/backups/<YYYYMMDD-HHmmss>/
 ├─ blog.db
 ├─ analytics.db
 ├─ plugins-db/*.db
@@ -685,7 +685,7 @@ db/backups/<YYYYMMDD-HHmmss>/
 
 | 变量                                | 必需  | 用途                               |
 | --------------------------------- | --- | -------------------------------- |
-| `DATABASE_URL`                    | 是   | 主库，默认 `file:../db/blog.db`       |
+| `DATABASE_URL`                    | 是   | 主库，默认 `file:../data/db/blog.db`       |
 | `ANALYTICS_DATABASE_URL`          | 是   | 统计库，默认 `file:../db/analytics.db` |
 | `AUTH_SECRET` / `NEXTAUTH_SECRET` | 是   | NextAuth JWT 签名                  |
 | `NEXTAUTH_URL`                    | 部署时 | 站点绝对地址                           |

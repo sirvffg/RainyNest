@@ -176,7 +176,7 @@ export function createZipStream(entries: ZipEntry[]): ZipStreamResult {
   };
 }
 
-/** 递归收集目录下的文件条目（用于备份目录与 public/uploads） */
+/** 递归收集目录下的文件条目（用于备份目录与数据根 uploads） */
 export async function collectZipEntries(
   rootDir: string,
   prefix = '',

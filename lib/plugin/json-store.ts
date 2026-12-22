@@ -1,12 +1,13 @@
-// lib/plugin/json-store.ts — 插件 JSON 文件存储（db/plugins-json/）
+// lib/plugin/json-store.ts — 插件 JSON 文件存储（数据根 plugins-json/）
 // 每个插件两个文件：
 //   <slug>.run.json    运行数据（ctx.pluginJson 读写，如 PV 计数）
 //   <slug>.config.json 配置数据（后台设置，安装时从包内默认 config.json 初始化）
 // 每次读取都直接读文件（文件小，且天然支持热重载后数据一致）
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pluginsJsonDir } from '@/lib/paths';
 
-const JSON_DIR = path.join(process.cwd(), 'db', 'plugins-json');
+const JSON_DIR = pluginsJsonDir();
 
 function storeFile(slug: string, kind: 'run' | 'config'): string {
   // slug 已在引擎侧经过目录名校验，这里再防一次路径越界

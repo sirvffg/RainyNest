@@ -11,6 +11,7 @@
     "prestart": "node scripts/ensure-extensions.js && node scripts/generate-theme-registry.js && node scripts/sync-momark.js && node scripts/sync-monaco.js",
     "start": "next start",
     "theme:registry": "node scripts/generate-theme-registry.js",
+    "data:migrate": "node scripts/migrate-data.mjs",
     "lint": "next lint",
     "prisma:generate": "prisma generate --schema=prisma/schema.prisma && prisma generate --schema=prisma-analytics/analytics.prisma",
     "db:migrate": "prisma migrate dev --schema=prisma/schema.prisma",

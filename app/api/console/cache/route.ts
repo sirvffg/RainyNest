@@ -2,10 +2,10 @@
 // 兼容旧版 { type: 'site' | 'theme' | 'all' }；新增 { action: 'views' | 'fts' | 'revalidate' | 'all' }
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
-import path from 'node:path';
 import Database from 'better-sqlite3';
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
+import { blogDbPath } from '@/lib/paths';
 import { clearSiteSettingCache } from '@/lib/site';
 import { clearThemeCache } from '@/lib/theme';
 import { resetPluginCache } from '@/lib/plugin/engine';
@@ -21,7 +21,7 @@ const bodySchema = z.object({
 
 // 重建 SQLite FTS5 索引（等价于 scripts/init-fts.js）
 function rebuildFtsIndex(): void {
-  const dbPath = path.join(process.cwd(), 'db', 'blog.db');
+  const dbPath = blogDbPath();
   const conn = new Database(dbPath, { timeout: 5000 });
   try {
     // 先删触发器再删表，避免残留引用

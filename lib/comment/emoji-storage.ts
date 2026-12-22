@@ -1,11 +1,12 @@
 // lib/comment/emoji-storage.ts — 自建表情库文件落盘 / 校验 / 删除（Server-only）
-// 目录：public/emoji-library/<库标识>/<短代码>.json，缩略图同名（png/webp/jpg/gif）
+// 目录：数据根 emoji-library/<库标识>/<短代码>.json，缩略图同名（png/webp/jpg/gif）
 import 'server-only';
 import { mkdir, writeFile, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { emojiDir } from '@/lib/paths';
 import { sniffImage } from '@/lib/upload/image-type';
 
-export const EMOJI_ROOT = path.join(process.cwd(), 'public', 'emoji-library');
+export const EMOJI_ROOT = emojiDir();
 
 /** 单个表情文件上限（Lottie JSON / GIF / WebP / PNG / JPG） */
 export const MAX_LOTTIE_BYTES = 4 * 1024 * 1024;

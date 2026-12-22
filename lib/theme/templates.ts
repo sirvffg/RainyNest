@@ -31,6 +31,7 @@ import 'server-only';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ComponentType, ReactNode } from 'react';
+import { themeTemplatesDir } from '@/lib/paths';
 import { getActiveTheme } from '../theme';
 import { pluginTemplateRegistry, themeRouteRegistry, themeTemplateRegistry } from './generated-templates';
 
@@ -335,7 +336,7 @@ const require = process.getBuiltinModule('node:module').createRequire(
   process.cwd() + '/package.json'
 ) as NodeRequire;
 
-const CACHE_DIR = path.join(process.cwd(), 'db', 'cache', 'theme-templates');
+const CACHE_DIR = themeTemplatesDir();
 
 // 按绝对路径缓存编译产物，mtime 变化自动重编译（dev 热更友好）
 const compileCache = new Map<string, { mtimeMs: number; file: string }>();

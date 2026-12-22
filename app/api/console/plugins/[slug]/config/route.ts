@@ -1,4 +1,4 @@
-// app/api/console/plugins/[slug]/config/route.ts — 插件配置保存（db/plugins-json/<slug>.config.json）
+// app/api/console/plugins/[slug]/config/route.ts — 插件配置保存（数据根 plugins-json/<slug>.config.json）
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requireSession, hasPermission } from '@/lib/api-auth';
