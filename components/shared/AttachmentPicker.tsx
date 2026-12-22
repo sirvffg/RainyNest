@@ -1,6 +1,6 @@
-// components/shared/AttachmentPicker.tsx — 附件选择器（受控弹窗）
+// components/shared/AttachmentPicker.tsx — 附件选择器（弹窗 + 可内嵌列表体）
 // 复用 /api/console/attachments（仅 status=active），支持搜索 / 分页 / 网格预览，
-// 点击卡片即回调 URL 并关闭。文章封面、说说配图、编辑器插图共用这一份实现。
+// 点击卡片即回调选中项。文章封面、说说配图、统一上传弹窗共用这一份实现。
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
@@ -31,17 +31,15 @@ function isImage(mime: string | null): boolean {
   return !!mime && mime.startsWith('image/');
 }
 
-export default function AttachmentPicker({
-  open,
-  onClose,
-  onSelect,
-  title = '从附件库选择',
+/**
+ * 附件库列表体：搜索 / 分页 / 网格。
+ * 单独抽出来是为了能内嵌进统一上传弹窗，弹窗关闭时随父组件卸载，不需要额外重置状态。
+ */
+export function AttachmentPickerBody({
+  onPick,
 }: {
-  open: boolean;
-  onClose: () => void;
-  /** 选中回调：返回附件 URL（组件内部已自动关闭弹窗） */
-  onSelect: (url: string) => void;
-  title?: string;
+  /** 点击卡片：返回完整附件信息（调用方决定取 URL 还是其它字段） */
+  onPick: (item: AttachmentPickerItem) => void;
 }) {
   const [list, setList] = useState<AttachmentPickerItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -74,130 +72,96 @@ export default function AttachmentPicker({
     setLoading(false);
   }, []);
 
-  // 关闭后重置筛选与分页 避免上次的搜索条件残留（在关闭时清 避免打开时多打一次请求）
   useEffect(() => {
-    if (open) return;
-    setQ('');
-    setKeyword('');
-    setPage(1);
-    setList([]);
-    setTotal(0);
-    setPages(1);
-    setError('');
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
     void load(page, keyword);
-  }, [open, page, keyword, load]);
-
-  function handlePick(url: string) {
-    onSelect(url);
-    onClose();
-  }
+  }, [page, keyword, load]);
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={title}
-      maxWidth="max-w-4xl"
-      footer={
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs text-fg-muted">共 {total} 个可用附件</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
-          >
-            关闭
-          </button>
+    <div className="space-y-3">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setPage(1);
+          setKeyword(q.trim());
+        }}
+        className="flex items-center gap-2"
+      >
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="搜索文件名 / URL"
+            className="w-full rounded border border-line bg-bg py-2 pl-8 pr-3 text-sm outline-none transition-all duration-200 placeholder:text-fg-muted/60 focus:border-primary focus:ring-2 focus:ring-primary/20"
+          />
         </div>
-      }
-    >
-      <div className="space-y-3">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPage(1);
-            setKeyword(q.trim());
-          }}
-          className="flex items-center gap-2"
-        >
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索文件名 / URL"
-              className="w-full rounded border border-line bg-bg py-2 pl-8 pr-3 text-sm outline-none transition-all duration-200 placeholder:text-fg-muted/60 focus:border-primary focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <button type="submit" className="liquid-btn liquid-btn-sm shrink-0">
-            搜索
-          </button>
-        </form>
+        <button type="submit" className="liquid-btn liquid-btn-sm shrink-0">
+          搜索
+        </button>
+      </form>
 
-        {error && (
-          <div className="anim-fade-in rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
-            {error}
-          </div>
-        )}
+      {error && (
+        <div className="anim-fade-in rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+          {error}
+        </div>
+      )}
 
-        {loading ? (
-          <div className="flex items-center justify-center py-16 text-fg-muted">
-            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-            加载中
-          </div>
-        ) : list.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line py-16 text-fg-muted">
-            <ImageIcon className="h-8 w-8 opacity-50" />
-            <span className="text-sm">没有可用的附件</span>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-            {list.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handlePick(item.url)}
-                title={`${item.name} · 点击选用`}
-                className="anim-fade-in group overflow-hidden rounded-lg border border-line bg-bg text-left transition-all duration-300 hover:border-primary/60 hover:shadow-md active:scale-[0.98]"
-              >
-                <div className="relative aspect-square overflow-hidden bg-bg-secondary">
-                  {isImage(item.mimeType) ? (
-                    <img
-                      src={item.url}
-                      alt={item.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-fg-muted/50">
-                      <FileQuestion className="h-8 w-8" />
-                    </div>
-                  )}
-                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-primary/0 text-white opacity-0 transition-all duration-200 group-hover:bg-primary/20 group-hover:opacity-100">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-white shadow">
-                      <Check className="h-4 w-4" />
-                    </span>
+      {loading ? (
+        <div className="flex items-center justify-center py-16 text-fg-muted">
+          <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+          加载中
+        </div>
+      ) : list.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line py-16 text-fg-muted">
+          <ImageIcon className="h-8 w-8 opacity-50" />
+          <span className="text-sm">没有可用的附件</span>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+          {list.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onPick(item)}
+              title={`${item.name} · 点击选用`}
+              className="anim-fade-in group overflow-hidden rounded-lg border border-line bg-bg text-left transition-all duration-300 hover:border-primary/60 hover:shadow-md active:scale-[0.98]"
+            >
+              <div className="relative aspect-square overflow-hidden bg-bg-secondary">
+                {isImage(item.mimeType) ? (
+                  <img
+                    src={item.url}
+                    alt={item.name}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-fg-muted/50">
+                    <FileQuestion className="h-8 w-8" />
+                  </div>
+                )}
+                <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-primary/0 text-white opacity-0 transition-all duration-200 group-hover:bg-primary/20 group-hover:opacity-100">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-white shadow">
+                    <Check className="h-4 w-4" />
                   </span>
-                </div>
-                <div className="space-y-1 p-2.5">
-                  <p className="truncate text-xs font-medium" title={item.name}>
-                    {item.name}
-                  </p>
-                  <p className="text-[11px] text-fg-muted">
-                    {formatSize(item.size)} · {formatDate(item.createdAt)}
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+                </span>
+              </div>
+              <div className="space-y-1 p-2.5">
+                <p className="truncate text-xs font-medium" title={item.name}>
+                  {item.name}
+                </p>
+                <p className="text-[11px] text-fg-muted">
+                  {formatSize(item.size)} · {formatDate(item.createdAt)}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
 
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span className="text-xs text-fg-muted">共 {total} 个可用附件</span>
         {pages > 1 && (
-          <div className="flex items-center justify-center gap-3 pt-1">
+          <div className="flex items-center gap-3">
             <button
               type="button"
               disabled={page <= 1 || loading}
@@ -220,6 +184,46 @@ export default function AttachmentPicker({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+export default function AttachmentPicker({
+  open,
+  onClose,
+  onSelect,
+  title = '从附件库选择',
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** 选中回调：返回附件 URL（组件内部已自动关闭弹窗） */
+  onSelect: (url: string) => void;
+  title?: string;
+}) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      maxWidth="max-w-4xl"
+      footer={
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+          >
+            关闭
+          </button>
+        </div>
+      }
+    >
+      <AttachmentPickerBody
+        onPick={(item) => {
+          onSelect(item.url);
+          onClose();
+        }}
+      />
     </Modal>
   );
 }

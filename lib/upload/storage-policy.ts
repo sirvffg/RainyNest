@@ -3,6 +3,7 @@
 // 插件提供者首次出现时自动补一条策略，保证装了插件就能用，不需要手工配置。
 import 'server-only';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
 
 /** 本地磁盘的保留提供者名称 */
@@ -106,13 +107,25 @@ export async function listStoragePolicies(): Promise<StoragePolicyView[]> {
 
 /**
  * 解析本次上传可用的尝试顺序。
+ * 指定 preferredPolicyId 时把它排到最前（仍然要求启用且提供者可用）。
  * 末尾始终补一条本地兜底：策略配错不能把上传彻底卡死。
  */
-export async function resolveUploadAttempts(): Promise<UploadAttempt[]> {
+export async function resolveUploadAttempts(
+  preferredPolicyId?: string | null
+): Promise<UploadAttempt[]> {
   const policies = await listStoragePolicies();
   const attempts: UploadAttempt[] = [];
+  const preferred = preferredPolicyId ? policies.find((policy) => policy.id === preferredPolicyId) : null;
+  if (preferred && preferred.enabled && preferred.available) {
+    attempts.push({
+      policyId: preferred.id,
+      providerName: preferred.provider,
+      maxSize: preferred.maxSize,
+    });
+  }
   for (const policy of policies) {
     if (!policy.enabled || !policy.available) continue;
+    if (preferred && policy.id === preferred.id) continue;
     attempts.push({
       policyId: policy.id,
       providerName: policy.provider,
@@ -123,6 +136,34 @@ export async function resolveUploadAttempts(): Promise<UploadAttempt[]> {
     attempts.push({ policyId: null, providerName: LOCAL_PROVIDER, maxSize: 0 });
   }
   return attempts;
+}
+
+/** 上传来源：console 后台上传 | uc 个人主页上传（对应两套默认存储库设置） */
+export type UploadScope = 'console' | 'uc';
+
+/**
+ * 解析本次请求的目标存储库：
+ * 1. 请求里显式选了策略 → 必须是启用且可用的策略，否则报错；
+ * 2. 没选 → 读后台设置里对应来源的默认存储库，失效时静默回退到优先级顺序。
+ */
+export async function resolveRequestedPolicy(
+  requestedId: string | null | undefined,
+  scope: UploadScope
+): Promise<{ policyId: string | null; error?: string }> {
+  const policies = await listStoragePolicies();
+  if (requestedId) {
+    const hit = policies.find((policy) => policy.id === requestedId);
+    if (!hit || !hit.enabled || !hit.available) {
+      return { policyId: null, error: '所选存储库不可用 请刷新后重新选择' };
+    }
+    return { policyId: hit.id };
+  }
+  const site = await getSiteSetting();
+  const fallbackId = scope === 'uc' ? site.storagePolicyUser : site.storagePolicyConsole;
+  if (!fallbackId) return { policyId: null };
+  const hit = policies.find((policy) => policy.id === fallbackId);
+  if (!hit || !hit.enabled || !hit.available) return { policyId: null };
+  return { policyId: hit.id };
 }
 
 export interface StoragePolicyInput {

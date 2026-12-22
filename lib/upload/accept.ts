@@ -22,6 +22,8 @@ export interface AcceptUploadInput {
   visibility?: AttachmentVisibility;
   /** 评论图片上限（MB），仅 scene=comment 时使用 */
   commentMaxMb?: number;
+  /** 指定首选存储策略（StoragePolicy.id） */
+  policyId?: string | null;
   /** 阶段进度回调：插件 ctx.upload 用它上报 0-100 的进度 */
   onStage?: (stage: string, percent: number) => void;
 }
@@ -145,6 +147,7 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
       width,
       height,
       visibility: input.visibility,
+      policyId: input.policyId ?? null,
     });
     report('done', 100);
     return {

@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
 import { acceptUpload } from '@/lib/upload/accept';
+import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
 import {
   assembleChunks,
   discardChunkSession,
@@ -68,6 +69,8 @@ export async function POST(req: NextRequest) {
   const mimeType = String(form.get('mimeType') ?? '') || undefined;
   const size = Number(form.get('size') ?? 0) || 0;
   const visibility = String(form.get('visibility') ?? '') === 'private' ? 'private' : 'public';
+  const policyId = String(form.get('policyId') ?? '') || null;
+  const scope = String(form.get('scope') ?? '').toLowerCase() === 'uc' ? 'uc' : 'console';
 
   try {
     const meta = await saveChunk({
@@ -95,6 +98,12 @@ export async function POST(req: NextRequest) {
     // 全部分片到齐：拼接后走统一校验与落库
     const buffer = await assembleChunks(meta);
     const session = await auth();
+    // 目标存储库：显式选择优先，否则按来源读后台设置的默认存储库
+    const policy = await resolveRequestedPolicy(policyId, scope);
+    if (policy.error) {
+      await discardChunkSession(uploadId);
+      return NextResponse.json({ error: policy.error }, { status: 400 });
+    }
     const result = await acceptUpload({
       buffer,
       filename: meta.filename,
@@ -102,6 +111,7 @@ export async function POST(req: NextRequest) {
       scene: 'attachment',
       uploaderId: session?.user?.id ?? null,
       visibility: meta.visibility,
+      policyId: policy.policyId,
     });
     await discardChunkSession(uploadId);
     if (!result.ok) {

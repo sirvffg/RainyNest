@@ -12,6 +12,7 @@ import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
 import { acceptUpload } from '@/lib/upload/accept';
+import { resolveRequestedPolicy, type UploadScope } from '@/lib/upload/storage-policy';
 import type { AttachmentVisibility, UploadScene } from '@/lib/upload/service';
 
 async function readForm(req: NextRequest): Promise<FormData | Response> {
@@ -26,6 +27,11 @@ async function readForm(req: NextRequest): Promise<FormData | Response> {
 function readVisibility(form: FormData): AttachmentVisibility {
   const raw = String(form.get('visibility') ?? '').toLowerCase();
   return raw === 'private' ? 'private' : 'public';
+}
+
+/** 上传来源：uc = 个人主页（用户中心），其余都按后台处理 */
+function readScope(form: FormData): UploadScope {
+  return String(form.get('scope') ?? '').toLowerCase() === 'uc' ? 'uc' : 'console';
 }
 
 /**
@@ -82,6 +88,10 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
   }
 
   const session = await auth();
+  // 目标存储库：显式选择优先，否则按来源读后台设置的默认存储库
+  const policy = await resolveRequestedPolicy(String(form.get('policyId') ?? '') || null, readScope(form));
+  if (policy.error) return NextResponse.json({ error: policy.error }, { status: 400 });
+
   const result = await acceptUpload({
     buffer: Buffer.from(await file.arrayBuffer()),
     filename: file.name || 'upload',
@@ -90,6 +100,7 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
     uploaderId: session?.user?.id ?? null,
     // 私有附件需要签名地址访问，仅后台显式选择时才使用
     visibility: readVisibility(form),
+    policyId: policy.policyId,
   });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
 

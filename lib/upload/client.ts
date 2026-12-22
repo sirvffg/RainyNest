@@ -14,6 +14,10 @@ export interface UploadOptions {
   visibility?: 'public' | 'private';
   /** 是否禁用分片（评论图片等场景） */
   disableChunk?: boolean;
+  /** 指定首选存储库（StoragePolicy.id）；不传则用后台设置的默认存储库 */
+  policyId?: string | null;
+  /** 上传来源：console 后台 | uc 个人主页（不传时按当前路径自动判断） */
+  scope?: 'console' | 'uc';
 }
 
 export interface UploadResult {
@@ -80,11 +84,24 @@ function randomId(): string {
   }
 }
 
+/** 当前页面所属来源：个人主页（/uc）用「个人主页默认存储库」，其余按后台 */
+function detectScope(): 'console' | 'uc' {
+  if (typeof window === 'undefined') return 'console';
+  return window.location.pathname.startsWith('/uc') ? 'uc' : 'console';
+}
+
+/** 把存储库与来源写进表单：服务端据此决定目标存储后端 */
+function appendStorage(form: FormData, options: UploadOptions): void {
+  if (options.policyId) form.append('policyId', options.policyId);
+  form.append('scope', options.scope ?? detectScope());
+}
+
 /** 单请求直传 */
 async function uploadSingle(file: File, options: UploadOptions): Promise<UploadResult> {
   const form = new FormData();
   form.append('file', file);
   if (options.visibility === 'private') form.append('visibility', 'private');
+  appendStorage(form, options);
 
   const result = await postForm(
     options.endpoint ?? '/api/upload',
@@ -128,6 +145,7 @@ async function uploadChunked(file: File, options: UploadOptions): Promise<Upload
     form.append('mimeType', file.type || 'application/octet-stream');
     form.append('size', String(file.size));
     if (options.visibility === 'private') form.append('visibility', 'private');
+    appendStorage(form, options);
     form.append('chunk', file.slice(start, end), `chunk-${index}`);
 
     let result: XhrResult;

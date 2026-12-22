@@ -721,6 +721,9 @@ model SiteSetting {
   uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
   // 秒传范围：all 跨后端复用任意已有地址 | policy 只在同一存储后端内复用
   uploadDedupeScope             String  @default("all")
+  // 默认存储库（StoragePolicy.id）：console 后台上传 | user 个人主页上传；null 表示按策略优先级
+  storagePolicyConsole          String?
+  storagePolicyUser             String?
   attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时
   attachmentOrphanRetentionHours Int    @default(24)  // 孤儿附件移入回收站前保留小时
   // 全站附件存储配额（MB，0 表示不限制）；按附件记录大小累加，含回收站

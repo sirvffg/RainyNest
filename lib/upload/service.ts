@@ -47,6 +47,8 @@ export interface StoreUploadInput {
   width?: number | null;
   height?: number | null;
   visibility?: AttachmentVisibility;
+  /** 指定首选存储策略（弹窗里选的存储库）；为空表示按策略优先级 */
+  policyId?: string | null;
 }
 
 export interface StoredUpload {
@@ -457,7 +459,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
     console.error('[upload] 读取附件存储提供者失败，回退本地存储:', err);
   }
   try {
-    attempts = await resolveUploadAttempts();
+    attempts = await resolveUploadAttempts(input.policyId ?? null);
   } catch (err) {
     console.error('[upload] 读取存储策略失败，按插件顺序尝试:', err);
   }
