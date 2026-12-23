@@ -27,6 +27,8 @@ export interface StoragePolicySeed {
   provider: string;
   displayName: string;
   maxSize: number;
+  /** 优先级：数字越小越优先，未指定存储库时按它排序 */
+  priority?: number;
   config?: Record<string, string>;
 }
 
@@ -68,6 +70,10 @@ export default function StoragePolicyWizard({
   const [displayName, setDisplayName] = useState(policy?.displayName ?? '');
   const [maxSize, setMaxSize] = useState(
     policy && policy.maxSize > 0 ? String(Math.round(policy.maxSize / 1024 / 1024)) : ''
+  );
+  // 优先级：不填按 0 入库（数字越小越优先，0 最高）
+  const [priority, setPriority] = useState(
+    policy && typeof policy.priority === 'number' ? String(policy.priority) : ''
   );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -133,9 +139,11 @@ export default function StoragePolicyWizard({
     setError('');
     try {
       const mb = Number(maxSize) || 0;
+      const priorityNumber = Math.max(0, Math.min(1000, Math.round(Number(priority) || 0)));
       const payload: Record<string, unknown> = {
         displayName: displayName.trim() || undefined,
         maxSize: mb > 0 ? Math.round(mb * 1024 * 1024) : 0,
+        priority: priorityNumber,
         config,
       };
       if (editMode && policy) payload.id = policy.id;
@@ -413,6 +421,22 @@ export default function StoragePolicyWizard({
           </div>
         </>
       )}
+
+      <div className="space-y-1.5">
+        <label className="text-sm text-fg-muted">优先级</label>
+        <input
+          value={priority}
+          onChange={(e) => setPriority(e.target.value)}
+          placeholder="0 最高 数值越小越优先"
+          type="number"
+          min={0}
+          max={1000}
+          className={inputClass}
+        />
+        <p className="text-xs leading-relaxed text-fg-muted">
+          优先级数字越小越优先 0 为最高；上传没指定存储库 也没设置默认库与场景存储库时 按优先级从小到大选一条落盘
+        </p>
+      </div>
 
       {error && <p className="text-xs leading-relaxed text-red-500">{error}</p>}
       {testResult && (

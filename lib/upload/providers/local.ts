@@ -32,22 +32,65 @@ export function normalizeLocalSubdir(raw?: string): string {
     .join('/');
 }
 
-/** 本地上传的目录段：子目录 / comments（评论图）/ 年月 */
+/** 上传场景：决定本地根目录库下的固定归档目录 */
+export type LocalUploadScene =
+  | 'attachment'
+  | 'comment'
+  | 'gallery'
+  | 'friend_link'
+  | 'moment'
+  | 'post';
+
+/** 相册目录名清洗：保留中文，空格转连字符，去掉路径与非法字符，限制 40 字符 */
+export function normalizeAlbumFolder(raw?: string): string {
+  const name = (raw || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .slice(0, 40);
+  return name || 'album';
+}
+
+/**
+ * 本地上传的目录段：
+ * - 策略配置了子目录：子目录 / comments（评论图）/ 年月，完全按存储库配置走；
+ * - 系统保留的根目录库（子目录为空）：按场景固定归档
+ *   相册 gallery/<相册名称>、友链 friend_link、说说 shuoshuo、文章 posts/<年月>、评论 comments[/年月]，
+ *   普通附件 other[/年月]。
+ */
 export function localSegments(options: {
   subdir?: string;
   monthFolder?: boolean;
-  scene?: 'attachment' | 'comment';
+  scene?: LocalUploadScene;
+  folder?: string;
   now?: Date;
 }): string[] {
   const now = options.now ?? new Date();
-  const segments: string[] = [];
+  const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
   const subdir = normalizeLocalSubdir(options.subdir);
-  if (subdir) segments.push(subdir);
-  if (options.scene === 'comment') segments.push('comments');
-  if (options.monthFolder !== false) {
-    segments.push(`${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`);
+  if (subdir) {
+    const segments = [subdir];
+    if (options.scene === 'comment') segments.push('comments');
+    if (options.monthFolder !== false) segments.push(month);
+    return segments;
   }
-  return segments;
+
+  switch (options.scene) {
+    case 'gallery':
+      return ['gallery', normalizeAlbumFolder(options.folder)];
+    case 'friend_link':
+      return ['friend_link'];
+    case 'moment':
+      return ['shuoshuo'];
+    case 'post':
+      return ['posts', month];
+    case 'comment':
+      return options.monthFolder !== false ? ['comments', month] : ['comments'];
+    default:
+      // 普通附件统一放 other；开启年月分目录时再按年月细分
+      return options.monthFolder !== false ? ['other', month] : ['other'];
+  }
 }
 
 /** 随机落盘文件名：时间戳 base36 + 随机串，扩展名来自内容嗅探 */

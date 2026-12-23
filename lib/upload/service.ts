@@ -41,7 +41,17 @@ import { normalizeReferenceUrl, findIndexedReferences, isReferenceIndexReady } f
 import { readImageSize } from '@/lib/upload/image-size';
 
 /** 上传场景：决定本地落盘目录（评论图片单独归档，便于按评论清理） */
-export type UploadScene = 'attachment' | 'comment';
+export type UploadScene =
+  | 'attachment'
+  | 'comment'
+  /** 相册：本地根目录库按 gallery/<相册名称> 归档 */
+  | 'gallery'
+  /** 友链 Logo：本地根目录库放 friend_link */
+  | 'friend_link'
+  /** 说说：本地根目录库放 shuoshuo */
+  | 'moment'
+  /** 文章：本地根目录库按 posts/<年月> 归档 */
+  | 'post';
 
 /** 附件状态：active 正常 | trashed 回收站 | delete_failed 物理删除失败待重试 */
 export type AttachmentStatus = 'active' | 'trashed' | 'delete_failed';
@@ -57,6 +67,8 @@ export interface StoreUploadInput {
   /** 落盘扩展名，必须来自真实内容嗅探 */
   ext: string;
   scene?: UploadScene;
+  /** 场景子目录名：相册上传时传相册名称，仅对本地根目录库生效 */
+  sceneFolder?: string;
   uploaderId?: string | null;
   /** 图片宽高（sharp 或文件头解析得到） */
   width?: number | null;
@@ -528,6 +540,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
     subdir: isLocalTarget ? target.config?.subdir : undefined,
     monthFolder: isLocalTarget ? target.config?.monthFolder !== 'false' : true,
     scene,
+    folder: input.sceneFolder,
     now,
   });
   let stored = isLocalTarget

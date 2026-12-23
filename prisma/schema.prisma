@@ -721,9 +721,11 @@ model SiteSetting {
   uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
   // 秒传范围：policy 只在本次选择的存储库内复用 | all 全站任意存储库复用
   uploadDedupeScope             String  @default("policy")
-  // 默认存储库（StoragePolicy.id）：console 后台上传 | user 个人主页上传；null 表示按策略优先级
-  storagePolicyConsole          String?
-  storagePolicyUser             String?
+  // 按场景指定存储库（StoragePolicy.id）：留空按优先级（0 最高）自动选
+  storagePolicyGallery          String?
+  storagePolicyFriendLink       String?
+  storagePolicyMoment           String?
+  storagePolicyPost             String?
   attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时
   attachmentOrphanRetentionHours Int    @default(24)  // 孤儿附件移入回收站前保留小时
   // 全站附件存储配额（MB，0 表示不限制）；按附件记录大小累加，含回收站

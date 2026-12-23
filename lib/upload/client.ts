@@ -14,10 +14,12 @@ export interface UploadOptions {
   visibility?: 'public' | 'private';
   /** 是否禁用分片（评论图片等场景） */
   disableChunk?: boolean;
-  /** 指定首选存储库（StoragePolicy.id）；不传则用后台设置的默认存储库 */
+  /** 指定首选存储库（StoragePolicy.id）；不传则用该场景配置的库，再按优先级（0 最高）自动选 */
   policyId?: string | null;
-  /** 上传来源：console 后台 | uc 个人主页（不传时按当前路径自动判断） */
-  scope?: 'console' | 'uc';
+  /** 上传场景：gallery / friend_link / moment / post 决定本地根目录库的归档子目录 */
+  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  /** 场景目录名：相册上传传相册名称 */
+  folder?: string;
 }
 
 export interface UploadResult {
@@ -84,16 +86,11 @@ function randomId(): string {
   }
 }
 
-/** 当前页面所属来源：个人主页（/uc）用「个人主页默认存储库」，其余按后台 */
-function detectScope(): 'console' | 'uc' {
-  if (typeof window === 'undefined') return 'console';
-  return window.location.pathname.startsWith('/uc') ? 'uc' : 'console';
-}
-
-/** 把存储库与来源写进表单：服务端据此决定目标存储后端 */
+/** 把存储库与场景写进表单：服务端据此决定目标存储后端与本地归档目录 */
 function appendStorage(form: FormData, options: UploadOptions): void {
   if (options.policyId) form.append('policyId', options.policyId);
-  form.append('scope', options.scope ?? detectScope());
+  if (options.scene && options.scene !== 'attachment') form.append('scene', options.scene);
+  if (options.folder) form.append('folder', options.folder);
 }
 
 /** 单请求直传 */

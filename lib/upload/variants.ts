@@ -18,6 +18,8 @@ export interface VariantResult {
 
 /** 按宽度生成（或读取缓存）变体；失败返回 null，由调用方回退原图 */
 export async function renderVariant(file: string, width: number): Promise<VariantResult | null> {
+  // 动画 GIF 转 WebP 只会保留首帧（动图变静止图），直接回退原图保持动画
+  if (/\.gif$/i.test(file)) return null;
   const safeWidth = Math.min(MAX_VARIANT_WIDTH, Math.max(16, Math.round(width)));
   const key = createHash('sha1').update(`${file}:${safeWidth}`).digest('hex');
   const cacheFile = path.join(CACHE_DIR, `${key}.webp`);

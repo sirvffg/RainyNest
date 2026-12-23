@@ -244,6 +244,7 @@ export default function MomentsPage() {
         onClose={() => setUploadOpen(false)}
         title="上传说说配图"
         accept="image/*"
+        scene="moment"
         onSelect={(url) => setImages((prev) => (prev.includes(url) ? prev : [...prev, url]))}
       />
     </div>

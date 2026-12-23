@@ -10,11 +10,17 @@ export default function ImageInput({
   onChange,
   placeholder = '输入图片 URL 或点击上传',
   preview = true,
+  scene,
+  folder,
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   preview?: boolean;
+  /** 上传场景：相册 / 友链 / 说说 / 文章，决定本地根目录库的归档子目录 */
+  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  /** 相册名称（scene=gallery 时用于生成 gallery/<相册名称>） */
+  folder?: string;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -42,6 +48,8 @@ export default function ImageInput({
         onSelect={onChange}
         title="上传图片"
         accept="image/*"
+        scene={scene}
+        folder={folder}
       />
       {preview && value ? (
         // eslint-disable-next-line @next/next/no-img-element

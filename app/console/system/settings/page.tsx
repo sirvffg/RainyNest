@@ -167,7 +167,7 @@ function SettingsContent() {
   const quotaMb = Number(storageUsage.quotaMb) || 0;
   // 默认存储库下拉：只列启用且后端可用的策略，空值表示跟随优先级
   const defaultPolicyOptions = [
-    { value: '', label: '跟随优先级（按策略顺序）' },
+    { value: '', label: '按优先级自动选（0 最高）' },
     ...policies
       .filter((policy) => policy.enabled && policy.available)
       .map((policy) => ({ value: policy.id, label: policy.displayName })),
@@ -1549,25 +1549,42 @@ function SettingsContent() {
 
               {attachTab === 'storage' && (
                 <>
-              <p className="pt-2 text-sm font-medium">默认存储库</p>
+              <p className="text-xs text-fg-muted">
+                存储库的新建 编辑 测试 删除与激活统一在「附件库 → 存储库」里管理 上传时在弹窗里自主选择存储库
+              </p>
+              <p className="pt-2 text-sm font-medium">按场景指定存储库</p>
               <div className="grid gap-4 sm:grid-cols-2">
                 {selectField(
-                  'storagePolicyConsole',
-                  '后台上传默认存储库',
-                  '后台各页面上传默认落到这个存储库 上传弹窗里仍可临时改选',
+                  'storagePolicyGallery',
+                  '相册图片',
+                  '相册封面与照片默认落到这个存储库 留空按优先级（0 最高）自动选一条',
                   defaultPolicyOptions,
                   ''
                 )}
                 {selectField(
-                  'storagePolicyUser',
-                  '个人主页上传默认存储库',
-                  '用户中心（个人主页）上传默认落到这个存储库 留空则跟随存储策略优先级',
+                  'storagePolicyFriendLink',
+                  '友链 Logo',
+                  '友链表单里的 Logo 上传默认落到这个存储库 留空按优先级自动选一条',
+                  defaultPolicyOptions,
+                  ''
+                )}
+                {selectField(
+                  'storagePolicyMoment',
+                  '说说配图',
+                  '发布说说时上传的配图默认落到这个存储库 留空按优先级自动选一条',
+                  defaultPolicyOptions,
+                  ''
+                )}
+                {selectField(
+                  'storagePolicyPost',
+                  '文章图片',
+                  '文章封面与正文编辑器里的图片默认落到这个存储库 留空按优先级自动选一条',
                   defaultPolicyOptions,
                   ''
                 )}
               </div>
               <p className="text-xs text-fg-muted">
-                存储库的新建 编辑 测试 删除统一在「附件库 → 存储库」里管理 这里只设置默认落库去向
+                上传弹窗里可自主选择存储库 本地根目录库会按场景自动分目录（相册 友链 说说 文章 其他）
               </p>
               <p className="pt-2 text-sm font-medium">存储运维</p>
               <div className="space-y-2 rounded border border-line bg-bg px-3.5 py-3">

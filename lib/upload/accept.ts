@@ -18,6 +18,8 @@ export interface AcceptUploadInput {
   /** 浏览器声明的 MIME，仅作参考，真实类型以内容嗅探为准 */
   declaredMime: string;
   scene: UploadScene;
+  /** 场景子目录：相册上传传相册名称（仅本地根目录库生效） */
+  sceneFolder?: string;
   uploaderId?: string | null;
   visibility?: AttachmentVisibility;
   /** 评论图片上限（MB），仅 scene=comment 时使用 */
@@ -143,6 +145,7 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
       mimeType,
       ext,
       scene,
+      sceneFolder: input.sceneFolder,
       uploaderId: input.uploaderId ?? null,
       width,
       height,

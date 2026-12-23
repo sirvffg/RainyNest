@@ -55,9 +55,11 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   uploadMaxSizeMb: 50,
   uploadDedupeEnabled: true,
   uploadDedupeScope: 'policy',
-  // 默认存储库：null 表示按存储策略优先级
-  storagePolicyConsole: null,
-  storagePolicyUser: null,
+  // 按场景指定存储库：null 表示按优先级（0 最高）自动选
+  storagePolicyGallery: null,
+  storagePolicyFriendLink: null,
+  storagePolicyMoment: null,
+  storagePolicyPost: null,
   storageQuotaMb: 0,
   uploadSignSecret: null,
   attachmentTrashRetentionHours: 48,

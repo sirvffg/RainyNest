@@ -1,16 +1,19 @@
 // app/api/upload/policies/route.ts — 上传弹窗用的存储库列表（需要 photo:upload）
-// 只返回「启用且后端可用」的策略，外加后台设置的两套默认库，供前端预选。
-import { NextResponse } from 'next/server';
+// 只返回「启用且后端可用」的策略，外加后台设置的两套默认库与场景存储库，供前端预选。
+import { NextResponse, type NextRequest } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { getSiteSetting } from '@/lib/site';
 import { getMaxUploadSizeMb, ALLOWED_UPLOAD_EXTS } from '@/lib/upload/policy';
-import { listStoragePolicies } from '@/lib/upload/storage-policy';
+import { listStoragePolicies, scenePolicyId } from '@/lib/upload/storage-policy';
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const check = await requirePermission('photo:upload');
   if (check) return check;
+
+  // 场景：相册 / 友链 / 说说 / 文章，用于预选「设置 → 附件 → 存储库」里为该场景指定的库
+  const scene = new URL(req.url).searchParams.get('scene');
 
   const [policies, site, maxMb] = await Promise.all([
     listStoragePolicies(),
@@ -35,8 +38,8 @@ export async function GET() {
     // 允许的扩展名：前端选文件时就拦掉不支持的类型
     allowedExts: ALLOWED_UPLOAD_EXTS,
     defaults: {
-      console: site.storagePolicyConsole ?? null,
-      uc: site.storagePolicyUser ?? null,
+      // 该场景在设置里指定的存储库（未配置为 null，弹窗按列表首项=优先级最高预选）
+      scene: scenePolicyId(site, scene),
     },
   });
 }

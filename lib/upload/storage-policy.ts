@@ -6,6 +6,7 @@
 // 接口对外只返回脱敏后的配置，密钥字段留空表示保留原值。
 import 'server-only';
 import { randomUUID } from 'node:crypto';
+import type { SiteSetting } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
@@ -36,6 +37,8 @@ export interface StoragePolicyView {
   available: boolean;
   /** 该库名下附件数量（删除前用于选择迁移 / 清理方式） */
   attachmentCount: number;
+  /** 系统保留库（初始化生成的根目录本地库）：删除其它本地库时可把文件迁到这里 */
+  systemReserved: boolean;
 }
 
 export interface UploadAttempt {
@@ -131,7 +134,7 @@ export async function listStoragePolicies(): Promise<StoragePolicyView[]> {
   await ensureStoragePolicies();
   const plugins = await pluginProviderNames();
   const rows = await db.storagePolicy.findMany({
-    orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
+    orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
   });
   const grouped = await db.attachment.groupBy({
     by: ['policyId'],
@@ -153,14 +156,16 @@ export async function listStoragePolicies(): Promise<StoragePolicyView[]> {
     priority: row.priority,
     available: isProviderAvailable(row.provider, plugins),
     attachmentCount: counts.get(row.id) ?? 0,
+    // 初始化时插入的根目录本地库（name=local）：系统保留库，按场景自动分目录
+    systemReserved: row.provider === LOCAL_PROVIDER && row.name === LOCAL_PROVIDER,
   }));
 }
 
 /**
  * 解析本次上传的唯一目标存储库：
- * 1. 显式指定（上传弹窗选择 / 默认存储库设置）且启用可用的策略优先；
- * 2. 未指定时读后台「后台上传默认存储库」；
- * 3. 仍没有就取启用可用策略里优先级最高的一条（云端策略优先，本地只在没有云端策略时兜底）；
+ * 1. 显式指定的策略（上传弹窗选择 / 场景配置）且启用可用时优先；
+ * 2. 没有就用存储库列表里「已激活」的那条；
+ * 3. 都没有就取启用可用策略里优先级最高的一条（优先级数字越小越优先，0 最高）；
  * 4. 什么都没有就写本地磁盘。
  * 上传只写入这一个后端，失败直接报错，不再顺延到其它云端。
  */
@@ -170,7 +175,7 @@ export async function resolveUploadTarget(
   await ensureStoragePolicies();
   const plugins = await pluginProviderNames();
   const rows = await db.storagePolicy.findMany({
-    orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
+    orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
   });
   const usable = rows.filter((row) => row.enabled && isProviderAvailable(row.provider, plugins));
   const toAttempt = (row: (typeof rows)[number]): UploadAttempt => ({
@@ -181,13 +186,10 @@ export async function resolveUploadTarget(
   });
   const preferred = preferredPolicyId ? usable.find((row) => row.id === preferredPolicyId) : null;
   if (preferred) return toAttempt(preferred);
-  const site = await getSiteSetting();
-  const fallbackId = site.storagePolicyConsole;
-  const fallback = fallbackId ? usable.find((row) => row.id === fallbackId) : null;
-  if (fallback) return toAttempt(fallback);
-  // 云端策略优先：新建一条云存储后上传立刻落到它上面，不必再手工调优先级
-  const cloud = usable.find((row) => row.provider !== LOCAL_PROVIDER);
-  const top = cloud ?? usable[0];
+  // 存储库列表里「已激活」的那条：没显式选库时用它
+  const activated = usable.find((row) => row.isDefault);
+  if (activated) return toAttempt(activated);
+  const top = usable[0];
   if (top) return toAttempt(top);
   return { policyId: null, providerName: LOCAL_PROVIDER, maxSize: 0, config: {} };
 }
@@ -236,17 +238,15 @@ export async function resolveTestProviderConfig(
   return { provider: row.provider, config: merged };
 }
 
-/** 上传来源：console 后台上传 | uc 个人主页上传（对应两套默认存储库设置） */
-export type UploadScope = 'console' | 'uc';
-
 /**
  * 解析本次请求的目标存储库：
- * 1. 请求里显式选了策略 → 必须是启用且可用的策略，否则报错；
- * 2. 没选 → 读后台设置里对应来源的默认存储库，失效时交给 resolveUploadTarget 按优先级解析。
+ * 1. 请求里显式选了策略（上传弹窗）→ 必须是启用且可用的策略，否则报错；
+ * 2. 没选 → 读该场景在设置里配置的存储库；
+ * 3. 都没有 → 返回 null，由 resolveUploadTarget 按优先级（0 最高）选一条。
  */
 export async function resolveRequestedPolicy(
   requestedId: string | null | undefined,
-  scope: UploadScope
+  scene?: string | null
 ): Promise<{ policyId: string | null; error?: string }> {
   const policies = await listStoragePolicies();
   if (requestedId) {
@@ -257,11 +257,30 @@ export async function resolveRequestedPolicy(
     return { policyId: hit.id };
   }
   const site = await getSiteSetting();
-  const fallbackId = scope === 'uc' ? site.storagePolicyUser : site.storagePolicyConsole;
-  if (!fallbackId) return { policyId: null };
-  const hit = policies.find((policy) => policy.id === fallbackId);
+  const sceneId = scenePolicyId(site, scene);
+  if (!sceneId) return { policyId: null };
+  const hit = policies.find((policy) => policy.id === sceneId);
   if (!hit || !hit.enabled || !hit.available) return { policyId: null };
   return { policyId: hit.id };
+}
+
+/** 支持在设置里单独指定存储库的上传场景 */
+export type ScenePolicyScene = 'gallery' | 'friend_link' | 'moment' | 'post';
+
+/** 读取某个场景配置的存储库 ID：未配置或非场景返回 null（表示按优先级自动选） */
+export function scenePolicyId(site: SiteSetting, scene?: string | null): string | null {
+  switch (scene) {
+    case 'gallery':
+      return site.storagePolicyGallery ?? null;
+    case 'friend_link':
+      return site.storagePolicyFriendLink ?? null;
+    case 'moment':
+      return site.storagePolicyMoment ?? null;
+    case 'post':
+      return site.storagePolicyPost ?? null;
+    default:
+      return null;
+  }
 }
 
 export interface StoragePolicyInput {  id?: string;
@@ -337,6 +356,7 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
       priority: updated.priority,
       available: true,
       attachmentCount: 0,
+      systemReserved: updated.provider === LOCAL_PROVIDER && updated.name === LOCAL_PROVIDER,
     };
   }
 
@@ -382,6 +402,7 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
     priority: created.priority,
     available: true,
     attachmentCount: 0,
+    systemReserved: created.provider === LOCAL_PROVIDER && created.name === LOCAL_PROVIDER,
   };
 }
 

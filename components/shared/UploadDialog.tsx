@@ -1,7 +1,7 @@
 // components/shared/UploadDialog.tsx — 全站统一的「上传」弹窗
 // 结构：顶部选择目标存储库 → 两个页签「上传文件 / 从附件库选择」。
-// 上传仍走 lib/upload/client.ts 的统一入口，只是额外带上 policyId 与来源 scope，
-// 服务端按所选存储库落盘；没选时使用后台「设置 → 附件 → 存储」里的默认库。
+// 上传仍走 lib/upload/client.ts 的统一入口，只是额外带上 policyId，
+// 服务端按弹窗所选存储库落盘；没选时用该场景配置的存储库，再按优先级（0 最高）自动选。
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
@@ -61,11 +61,12 @@ export default function UploadDialog({
   title = '上传文件',
   accept,
   multiple = false,
-  scope,
   showLibrary = true,
   showUrlImport = false,
   initialFile,
   initialTab,
+  scene,
+  folder,
 }: {
   open: boolean;
   onClose: () => void;
@@ -76,8 +77,10 @@ export default function UploadDialog({
   accept?: string;
   /** 允许一次选多个文件（附件管理页用），默认单选，成功后自动关闭 */
   multiple?: boolean;
-  /** 上传来源：不传则按当前页面路径自动判断（/uc 视为个人主页） */
-  scope?: 'console' | 'uc';
+  /** 上传场景：决定本地根目录库的归档子目录（相册 / 友链 / 说说 / 文章） */
+  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  /** 场景目录名，相册上传时传相册名称 */
+  folder?: string;
   /** 是否显示「从附件库选择」页签 */
   showLibrary?: boolean;
   /** 是否显示「URL 下载」页签（服务端抓取远端文件，附件页使用） */
@@ -117,17 +120,18 @@ export default function UploadDialog({
       list: PolicyItem[];
       maxMb?: number;
       allowedExts?: string[];
-      defaults: { console: string | null; uc: string | null };
-    }>('/api/upload/policies')
+      defaults: { scene?: string | null };
+    }>(`/api/upload/policies${scene ? `?scene=${encodeURIComponent(scene)}` : ''}`)
       .then((data) => {
         if (!alive) return;
         const list = Array.isArray(data.list) ? data.list : [];
         setPolicies(list);
         setMaxMb(Number(data.maxMb) || 0);
         setAllowedExts(Array.isArray(data.allowedExts) ? data.allowedExts : []);
-        const preferred = scope === 'uc' ? data.defaults?.uc : data.defaults?.console;
-        const fallback = list.find((item) => item.isDefault)?.id ?? list[0]?.id ?? '';
-        setPolicyId(preferred && list.some((item) => item.id === preferred) ? preferred : fallback);
+        // 优先用该场景在设置里指定的库，其次用存储库里「已激活」的库，最后取列表首项（优先级 0 最高）
+        const preferred =
+          data.defaults?.scene || list.find((item) => item.isDefault)?.id || list[0]?.id || '';
+        setPolicyId(preferred && list.some((item) => item.id === preferred) ? preferred : '');
       })
       .catch((err) => {
         if (alive) setPolicyError(err instanceof Error ? err.message : '读取存储库失败');
@@ -138,7 +142,7 @@ export default function UploadDialog({
     return () => {
       alive = false;
     };
-  }, [open, scope, initialFile, initialTab]);
+  }, [open, scene, initialFile, initialTab]);
 
   // 关闭后清空上传队列与页签，下次打开是干净状态
   useEffect(() => {
@@ -224,7 +228,8 @@ export default function UploadDialog({
       try {
         const data = await uploadFile(file, {
           policyId: policyId || null,
-          scope,
+          scene,
+          folder,
           onProgress: (percent) =>
             setQueue((prev) => prev.map((row) => (row.key === item.key ? { ...row, percent } : row))),
         });

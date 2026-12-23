@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
       : null;
 
   // 先确定目标存储库：选错库直接 400，不必白下载一遍
-  const policy = await resolveRequestedPolicy(requestedPolicy, 'console');
+  const policy = await resolveRequestedPolicy(requestedPolicy);
   if (policy.error) return NextResponse.json({ error: policy.error }, { status: 400 });
 
   const maxBytes = (await getMaxUploadSizeMb()) * 1024 * 1024;

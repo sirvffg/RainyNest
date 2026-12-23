@@ -162,7 +162,12 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
 
       <div className="space-y-1.5">
         <label className="text-sm text-fg-muted">站点图标</label>
-        <ImageInput value={form.logo} onChange={(v) => setForm((f) => ({ ...f, logo: v }))} placeholder="Logo URL 或上传" />
+        <ImageInput
+          value={form.logo}
+          onChange={(v) => setForm((f) => ({ ...f, logo: v }))}
+          placeholder="Logo URL 或上传"
+          scene="friend_link"
+        />
       </div>
 
       <div className="space-y-1.5">

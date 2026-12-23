@@ -12,6 +12,7 @@ import {
   LockOpen,
   Pencil,
   Plus,
+  Power,
   Search,
   ShieldCheck,
   ShieldOff,
@@ -211,11 +212,14 @@ function AttachmentsPageInner() {
       available: boolean;
       priority: number;
       attachmentCount?: number;
+      systemReserved?: boolean;
     }[]
   >([]);
   const [policyLoading, setPolicyLoading] = useState(false);
   /** 正在测试连接的策略 ID */
   const [testingPolicyId, setTestingPolicyId] = useState<string | null>(null);
+  /** 正在激活为默认存储库的策略 ID */
+  const [activatingPolicyId, setActivatingPolicyId] = useState<string | null>(null);
 
   const inUseSet = useMemo(() => new Set(inUse), [inUse]);
   // 请求序号：快速切筛选时丢弃过期响应，避免旧列表覆盖新结果
@@ -553,6 +557,7 @@ function AttachmentsPageInner() {
           enabled: boolean;
           available: boolean;
           priority: number;
+          systemReserved?: boolean;
         }[];
       }>('/api/console/storage-policies');
       setPolicyList(Array.isArray(data.policies) ? data.policies : []);
@@ -575,19 +580,21 @@ function AttachmentsPageInner() {
     if (await loadPolicyData()) setPolicyFormOpen(true);
   }
 
-  /** 打开编辑：后端类型不可改，只改名称、上限与后端配置 */
+  /** 打开编辑：后端类型不可改，只改名称、上限、优先级与后端配置 */
   function openEditPolicy(policy: {
     id: string;
     displayName: string;
     provider: string;
     config?: Record<string, string>;
     maxSize: number;
+    priority: number;
   }) {
     setEditingPolicy({
       id: policy.id,
       provider: policy.provider,
       displayName: policy.displayName,
       maxSize: policy.maxSize,
+      priority: policy.priority,
       config: policy.config,
     });
     setPolicyMode('edit');
@@ -595,7 +602,7 @@ function AttachmentsPageInner() {
 
   /** 新建 / 编辑向导保存成功后：回到列表并刷新 */
   async function handlePolicySaved() {
-    toast(editingPolicy ? '存储库已更新' : '存储库已创建 可在系统设置 附件 里调整优先级', 'success');
+    toast(editingPolicy ? '存储库已更新' : '存储库已创建', 'success');
     setEditingPolicy(null);
     setPolicyMode('list');
     await loadPolicyData();
@@ -615,6 +622,24 @@ function AttachmentsPageInner() {
       toast(e instanceof Error ? e.message : '测试连接失败', 'error');
     } finally {
       setTestingPolicyId(null);
+    }
+  }
+
+  /** 激活为默认存储库：后台上传没选库时用它（同一时间只有一条激活） */
+  async function activatePolicy(policy: { id: string; displayName: string }) {
+    if (activatingPolicyId) return;
+    setActivatingPolicyId(policy.id);
+    try {
+      await api('/api/console/storage-policies', {
+        method: 'PUT',
+        body: JSON.stringify({ id: policy.id, action: 'default' }),
+      });
+      toast(`已激活「${policy.displayName}」为上传默认存储库`, 'success');
+      await loadPolicyData();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '激活失败', 'error');
+    } finally {
+      setActivatingPolicyId(null);
     }
   }
 
@@ -858,7 +883,7 @@ function AttachmentsPageInner() {
           policyMode === 'list' ? (
             <div className="flex items-center justify-between gap-2">
               <span className="min-w-0 truncate text-xs text-fg-muted">
-                优先级与默认库在 设置 → 附件 → 存储 调整
+                优先级在编辑存储库里改 默认库与场景存储在 设置 → 附件 → 存储 调整
               </span>
               <div className="flex shrink-0 gap-2">
                 <button
@@ -910,9 +935,18 @@ function AttachmentsPageInner() {
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                     <span className="truncate">{policy.displayName}</span>
+                    {policy.systemReserved && (
+                      <span
+                        title="系统保留库：本地根目录按场景自动分目录 删除其它本地库时可把文件迁到这里"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary"
+                      >
+                        <ShieldCheck className="h-2.5 w-2.5" />
+                        系统保留
+                      </span>
+                    )}
                     {policy.isDefault && (
                       <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-                        默认
+                        已激活
                       </span>
                     )}
                     {!policy.enabled && (
@@ -931,6 +965,22 @@ function AttachmentsPageInner() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-xs text-fg-muted">优先级 {policy.priority}</span>
+                  {!policy.isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => void activatePolicy(policy)}
+                      disabled={activatingPolicyId === policy.id}
+                      title="激活为上传默认存储库"
+                      aria-label={`激活存储库 ${policy.displayName}`}
+                      className="rounded border border-line p-1.5 text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-90 disabled:opacity-50"
+                    >
+                      {activatingPolicyId === policy.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Power className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void testPolicy(policy)}

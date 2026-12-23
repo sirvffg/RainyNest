@@ -70,7 +70,16 @@ export async function POST(req: NextRequest) {
   const size = Number(form.get('size') ?? 0) || 0;
   const visibility = String(form.get('visibility') ?? '') === 'private' ? 'private' : 'public';
   const policyId = String(form.get('policyId') ?? '') || null;
-  const scope = String(form.get('scope') ?? '').toLowerCase() === 'uc' ? 'uc' : 'console';
+  // 场景与场景目录：与单请求上传保持一致，相册图片才能落到 gallery/<相册名称>
+  const sceneRaw = String(form.get('scene') ?? '');
+  const scene =
+    sceneRaw === 'gallery' ||
+    sceneRaw === 'friend_link' ||
+    sceneRaw === 'moment' ||
+    sceneRaw === 'post'
+      ? sceneRaw
+      : 'attachment';
+  const sceneFolder = String(form.get('folder') ?? '').slice(0, 80);
 
   try {
     const meta = await saveChunk({
@@ -98,8 +107,8 @@ export async function POST(req: NextRequest) {
     // 全部分片到齐：拼接后走统一校验与落库
     const buffer = await assembleChunks(meta);
     const session = await auth();
-    // 目标存储库：显式选择优先，否则按来源读后台设置的默认存储库
-    const policy = await resolveRequestedPolicy(policyId, scope);
+    // 目标存储库：上传弹窗显式选择优先，其次是该场景配置的存储库，都没有按优先级自动选
+    const policy = await resolveRequestedPolicy(policyId, scene);
     if (policy.error) {
       await discardChunkSession(uploadId);
       return NextResponse.json({ error: policy.error }, { status: 400 });
@@ -108,7 +117,8 @@ export async function POST(req: NextRequest) {
       buffer,
       filename: meta.filename,
       declaredMime: meta.mimeType,
-      scene: 'attachment',
+      scene,
+      sceneFolder,
       uploaderId: session?.user?.id ?? null,
       visibility: meta.visibility,
       policyId: policy.policyId,

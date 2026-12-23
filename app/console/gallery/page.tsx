@@ -336,7 +336,12 @@ function GalleryContent() {
           </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">封面图</label>
-            <ImageInput value={form.coverImage} onChange={(v) => setForm((f) => ({ ...f, coverImage: v }))} />
+            <ImageInput
+              value={form.coverImage}
+              onChange={(v) => setForm((f) => ({ ...f, coverImage: v }))}
+              scene="gallery"
+              folder={form.title}
+            />
           </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">状态</label>
@@ -378,7 +383,13 @@ function GalleryContent() {
               <div className="space-y-2 stagger">
                 {form.photos.map((photo, i) => (
                   <div key={i} className="rounded border border-line bg-bg-secondary/50 p-3">
-                    <ImageInput value={photo.url} onChange={(v) => updatePhoto(i, { url: v })} placeholder="图片 URL 或上传" />
+                    <ImageInput
+                      value={photo.url}
+                      onChange={(v) => updatePhoto(i, { url: v })}
+                      placeholder="图片 URL 或上传"
+                      scene="gallery"
+                      folder={form.title}
+                    />
                     <div className="mt-2 grid grid-cols-3 gap-2">
                       <input
                         type="text"

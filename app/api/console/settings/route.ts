@@ -128,8 +128,11 @@ const settingSchema = z
     // 秒传范围：all 跨后端复用 | policy 仅同一后端
     uploadDedupeScope: z.enum(['all', 'policy']).optional(),
     // 默认存储库：空串 / null 表示按策略优先级
-    storagePolicyConsole: z.string().max(64).optional().nullable(),
-    storagePolicyUser: z.string().max(64).optional().nullable(),
+    // 按场景指定存储库：留空表示按优先级（0 最高）自动选
+    storagePolicyGallery: z.string().max(64).optional().nullable(),
+    storagePolicyFriendLink: z.string().max(64).optional().nullable(),
+    storagePolicyMoment: z.string().max(64).optional().nullable(),
+    storagePolicyPost: z.string().max(64).optional().nullable(),
     // 全站附件存储配额（MB，0 表示不限制）
     storageQuotaMb: z.number().int().min(0).max(1048576).optional(),
     uploadDedupeEnabled: z.boolean().optional(),
@@ -234,8 +237,13 @@ export async function PUT(req: NextRequest) {
       if (value === null || (typeof value === 'string' && value.trim() === '')) delete data[key];
     }
 
-    // 默认存储库：空串统一存 null，表示按存储策略优先级
-    for (const key of ['storagePolicyConsole', 'storagePolicyUser'] as const) {
+    // 场景存储库：空串统一存 null，表示按优先级自动选
+    for (const key of [
+      'storagePolicyGallery',
+      'storagePolicyFriendLink',
+      'storagePolicyMoment',
+      'storagePolicyPost',
+    ] as const) {
       if (data[key] === '') data[key] = null;
     }
 

@@ -192,7 +192,13 @@ function Editor({ slug }: { slug: string }) {
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <ImageInput value={photo.url} onChange={(v) => updatePhoto(i, { url: v })} placeholder="图片 URL 或上传" />
+                    <ImageInput
+                      value={photo.url}
+                      onChange={(v) => updatePhoto(i, { url: v })}
+                      placeholder="图片 URL 或上传"
+                      scene="gallery"
+                      folder={gallery?.title ?? ''}
+                    />
                   </div>
                   <button
                     type="button"

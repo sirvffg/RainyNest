@@ -470,7 +470,13 @@ function PostEditorInner({
         )}
 
       <div className="anim-fade-in-up flex min-h-0 min-w-0 flex-1 flex-col" style={{ animationDelay: '0.1s' }}>
-        <MomarkEditor value={content} onChange={setContent} onSave={() => handleSubmit('save')} fill />
+        <MomarkEditor
+          value={content}
+          onChange={setContent}
+          onSave={() => handleSubmit('save')}
+          uploadScene="post"
+          fill
+        />
       </div>
 
       {settingsOpen &&
@@ -728,6 +734,7 @@ function PostEditorInner({
         onClose={() => setCoverDialogOpen(false)}
         title="上传封面图片"
         accept="image/*"
+        scene="post"
         onSelect={(url) => {
           setCoverImage(url);
           toast('已设为封面');

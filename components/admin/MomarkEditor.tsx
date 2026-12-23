@@ -121,6 +121,7 @@ export default function MomarkEditor({
   onSave,
   minHeight = 640,
   fill = false,
+  uploadScene = 'attachment',
 }: {
   value: string;
   onChange: (markdown: string) => void;
@@ -129,6 +130,8 @@ export default function MomarkEditor({
   minHeight?: number;
   /** 填满父容器高度（父容器需为有界的 flex 列布局） 内部面板滚动 页面不出现滚动条 */
   fill?: boolean;
+  /** 图片上传归档场景：文章编辑器传 post，其他保持默认 */
+  uploadScene?: 'attachment' | 'post';
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const elementRef = useRef<MomarkElement | null>(null);
@@ -253,6 +256,7 @@ export default function MomarkEditor({
         }}
         title={uploadTab === 'library' ? '从附件库插入图片' : '上传图片'}
         accept="image/*"
+        scene={uploadScene}
         initialFile={pendingFile}
         initialTab={uploadTab}
         onSelect={(url) => {
