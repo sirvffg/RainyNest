@@ -87,7 +87,7 @@ export const BUILTIN_PROVIDERS: Record<string, StorageDriver> = {
         key: 'subdir',
         label: '存储位置',
         placeholder: '例如 blog',
-        help: '可选 相对数据根 uploads 的子目录 多条本地策略用不同子目录区分',
+        help: '可选 相对数据根 uploads 的子目录 留空保存时自动生成 UUID 目录 不允许与其它本地存储库重复',
       },
       {
         key: 'monthFolder',

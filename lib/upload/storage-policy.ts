@@ -5,6 +5,7 @@
 // 内置后端（阿里云 OSS / 腾讯云 COS / 华为云 OBS / 雨云对象存储）的凭据存在 config JSON 里，
 // 接口对外只返回脱敏后的配置，密钥字段留空表示保留原值。
 import 'server-only';
+import { randomUUID } from 'node:crypto';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
@@ -263,8 +264,7 @@ export async function resolveRequestedPolicy(
   return { policyId: hit.id };
 }
 
-export interface StoragePolicyInput {
-  id?: string;
+export interface StoragePolicyInput {  id?: string;
   name?: string;
   displayName?: string;
   provider?: string;
@@ -275,15 +275,42 @@ export interface StoragePolicyInput {
   config?: Record<string, string>;
 }
 
+/**
+ * 本地库的存储位置规则：
+ * 1. 留空时自动生成 UUID 目录（保证每个库独占一个目录，不跟其它库混放）；
+ * 2. 与其它本地库重复时直接拒绝，避免两套配置写同一目录、删除库时互相影响。
+ * 未提交 subdir 字段（undefined）时不做处理，保持原值。
+ */
+async function normalizeLocalSubdir(
+  config: StorageConfig,
+  selfId?: string
+): Promise<StorageConfig> {
+  if (config.subdir === undefined) return config;
+  const subdir = (config.subdir || '').trim() || randomUUID();
+  const others = await db.storagePolicy.findMany({
+    where: {
+      provider: LOCAL_PROVIDER,
+      ...(selfId ? { id: { not: selfId } } : {}),
+    },
+    select: { config: true, displayName: true },
+  });
+  const conflict = others.find((row) => (parsePolicyConfig(row.config).subdir || '').trim() === subdir);
+  if (conflict) {
+    throw new Error(`存储位置「${subdir}」已被存储库「${conflict.displayName}」使用 请更换`);
+  }
+  return { ...config, subdir };
+}
+
 /** 新建 / 更新策略（只允许改已有提供者，避免写入不存在的后端） */
 export async function saveStoragePolicy(input: StoragePolicyInput): Promise<StoragePolicyView> {
   if (input.id) {
     const row = await db.storagePolicy.findUnique({ where: { id: input.id } });
-    if (!row) throw new Error('策略不存在');
+    if (!row) throw new Error('存储库不存在');
     // 内置后端的配置：合并提交值，密钥留空保留原值，合并后重新校验
     let nextConfig: string | undefined;
     if (isBuiltinProvider(row.provider) && input.config) {
-      const merged = mergeBuiltinConfig(row.provider, parsePolicyConfig(row.config), input.config);
+      let merged = mergeBuiltinConfig(row.provider, parsePolicyConfig(row.config), input.config);
+      if (row.provider === LOCAL_PROVIDER) merged = await normalizeLocalSubdir(merged, row.id);
       const error = validateBuiltinConfig(row.provider, merged);
       if (error) throw new Error(error);
       nextConfig = JSON.stringify(merged);
@@ -327,6 +354,7 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
       if (field.defaultValue) seeded[field.key] = field.defaultValue;
     }
     storedConfig = mergeBuiltinConfig(provider, seeded, input.config ?? {});
+    if (provider === LOCAL_PROVIDER) storedConfig = await normalizeLocalSubdir(storedConfig);
     const error = validateBuiltinConfig(provider, storedConfig);
     if (error) throw new Error(error);
   }
