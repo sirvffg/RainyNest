@@ -546,7 +546,7 @@ export type PluginAttachmentStorage = import('./types').AttachmentStorageProvide
 
 /**
  * 附件存储提供者列表：按插件加载顺序返回全部提供者。
- * 上传时依次尝试（前一个超时/失败换下一个），删除时按记录里的 storage 名称回查。
+ * 上传只用目标策略对应的提供者（不再自动换下一个），删除时按记录里的 storage 名称回查。
  */
 export async function getAttachmentStorageProviders(): Promise<PluginAttachmentStorage[]> {
   if (!g.__rnPlugins) await bootPlugins();

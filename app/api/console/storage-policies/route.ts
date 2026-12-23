@@ -4,12 +4,14 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/api-auth';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
+import { listBuiltinDrivers } from '@/lib/upload/providers';
 import {
-  deleteStoragePolicy,
+  findPolicyConfigForStorage,
   listStoragePolicies,
   saveStoragePolicy,
   setDefaultStoragePolicy,
 } from '@/lib/upload/storage-policy';
+import { deleteStoragePolicyWithAttachments } from '@/lib/upload/policy-migration';
 import { probeStorageProvider } from '@/lib/upload/service';
 
 export const runtime = 'nodejs';
@@ -25,7 +27,9 @@ export async function GET() {
   ]);
   return NextResponse.json({
     policies,
-    // 已注册的提供者（local 之外的都来自插件）
+    // 内置云端驱动：字段声明用于新建向导渲染表单（不含任何凭据）
+    drivers: listBuiltinDrivers(),
+    // 已注册的插件提供者（local 与内置驱动之外的后端）
     providers: providers.map((provider) => ({
       name: provider.name,
       pluginSlug: provider.pluginSlug,
@@ -42,6 +46,8 @@ const saveSchema = z.object({
   maxSize: z.number().int().min(0).max(10 * 1024 * 1024 * 1024).optional(),
   enabled: z.boolean().optional(),
   priority: z.number().int().min(0).max(1000).optional(),
+  /** 内置后端配置：键值都是字符串，密钥字段留空表示保留原值 */
+  config: z.record(z.string(), z.string().max(2000)).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -63,7 +69,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, policy });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '保存策略失败' },
+      { error: err instanceof Error ? err.message : '保存存储库失败' },
       { status: 400 }
     );
   }
@@ -97,11 +103,10 @@ export async function PUT(req: NextRequest) {
     }
     const policies = await listStoragePolicies();
     const target = policies.find((policy) => policy.id === parsed.data.id);
-    if (!target) return NextResponse.json({ error: '策略不存在' }, { status: 404 });
-    if (target.provider === 'local') {
-      return NextResponse.json({ ok: true, message: '本地存储无需探测' });
-    }
-    const result = await probeStorageProvider(target.provider);
+    if (!target) return NextResponse.json({ error: '存储库不存在' }, { status: 404 });
+    // 内置后端（本地 / OSS / COS / OBS / 雨云 / S3）用策略里保存的真实配置构造实例再探测
+    const config = await findPolicyConfigForStorage(target.provider, target.id);
+    const result = await probeStorageProvider(target.provider, config ?? undefined);
     return NextResponse.json(result, { status: result.ok ? 200 : 400 });
   } catch (err) {
     return NextResponse.json(
@@ -111,18 +116,34 @@ export async function PUT(req: NextRequest) {
   }
 }
 
+const deleteSchema = z.object({
+  id: z.string(),
+  /** keep 只删配置 | migrate 迁移附件到目标库 | purge 连文件与记录一起删 */
+  mode: z.enum(['keep', 'migrate', 'purge']).default('keep'),
+  targetId: z.string().optional(),
+});
+
 export async function DELETE(req: NextRequest) {
   const check = await requirePermission('settings:update');
   if (check) return check;
 
-  const id = req.nextUrl.searchParams.get('id');
-  if (!id) return NextResponse.json({ error: '缺少 id' }, { status: 400 });
+  const parsed = deleteSchema.safeParse({
+    id: req.nextUrl.searchParams.get('id') ?? '',
+    mode: req.nextUrl.searchParams.get('mode') ?? 'keep',
+    targetId: req.nextUrl.searchParams.get('targetId') ?? undefined,
+  });
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+  }
   try {
-    await deleteStoragePolicy(id);
-    return NextResponse.json({ ok: true });
+    const result = await deleteStoragePolicyWithAttachments(parsed.data.id, {
+      mode: parsed.data.mode,
+      targetPolicyId: parsed.data.targetId,
+    });
+    return NextResponse.json({ ok: true, result });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '删除策略失败' },
+      { error: err instanceof Error ? err.message : '删除存储库失败' },
       { status: 400 }
     );
   }

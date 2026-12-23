@@ -1,8 +1,10 @@
 'use client';
 
-import { useRef } from 'react';
+import { useState } from 'react';
 import { ImagePlus } from 'lucide-react';
+import UploadDialog from '@/components/shared/UploadDialog';
 
+// 统一图片输入框：既能手填 URL，也能打开全站统一上传弹窗（可选存储库 / 从附件库插入）
 export default function ImageInput({
   value,
   onChange,
@@ -14,16 +16,7 @@ export default function ImageInput({
   placeholder?: string;
   preview?: boolean;
 }) {
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => onChange(String(reader.result ?? ''));
-    reader.readAsDataURL(file);
-    e.target.value = '';
-  }
+  const [open, setOpen] = useState(false);
 
   return (
     <div className="flex items-center gap-2">
@@ -37,13 +30,19 @@ export default function ImageInput({
       <button
         type="button"
         title="上传图片"
-        onClick={() => fileRef.current?.click()}
+        onClick={() => setOpen(true)}
         className="flex shrink-0 items-center gap-1.5 rounded border border-line px-2.5 py-2 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
       >
         <ImagePlus className="h-4 w-4" />
         <span className="hidden sm:inline">上传</span>
       </button>
-      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+      <UploadDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        onSelect={onChange}
+        title="上传图片"
+        accept="image/*"
+      />
       {preview && value ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img

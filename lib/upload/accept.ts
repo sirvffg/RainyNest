@@ -171,6 +171,22 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
         error: err instanceof Error ? err.message : '文件超过存储策略上限',
       };
     }
+    // 目标存储后端写入失败：不自动换后端，按 502 返回具体原因
+    if ((err as { code?: string } | null)?.code === 'UPLOAD_PROVIDER') {
+      return {
+        ok: false,
+        status: 502,
+        error: err instanceof Error ? err.message : '目标存储库写入失败',
+      };
+    }
+    // 存储策略限制的文件类型：400，提示可调整策略
+    if ((err as { code?: string } | null)?.code === 'UPLOAD_TYPE_NOT_ALLOWED') {
+      return {
+        ok: false,
+        status: 400,
+        error: err instanceof Error ? err.message : '当前存储策略不允许该文件类型',
+      };
+    }
     console.error('[upload] store failed:', err);
     return {
       ok: false,

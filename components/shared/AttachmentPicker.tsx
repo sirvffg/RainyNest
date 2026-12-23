@@ -49,8 +49,11 @@ export function AttachmentPickerBody({
   const [q, setQ] = useState('');
   const [keyword, setKeyword] = useState('');
   const [error, setError] = useState('');
+  /** 存储库筛选：空表示全部，其余按附件所属存储过滤 */
+  const [storage, setStorage] = useState('');
+  const [storages, setStorages] = useState<{ storage: string; count: number }[]>([]);
 
-  const load = useCallback(async (targetPage: number, search: string) => {
+  const load = useCallback(async (targetPage: number, search: string, targetStorage: string) => {
     setLoading(true);
     setError('');
     try {
@@ -60,12 +63,17 @@ export function AttachmentPickerBody({
         status: 'active',
       });
       if (search) params.set('q', search);
-      const data = await api<{ list: AttachmentPickerItem[]; total: number; pages: number }>(
-        `/api/console/attachments?${params.toString()}`
-      );
+      if (targetStorage) params.set('storage', targetStorage);
+      const data = await api<{
+        list: AttachmentPickerItem[];
+        total: number;
+        pages: number;
+        storages?: { storage: string; count: number }[];
+      }>(`/api/console/attachments?${params.toString()}`);
       setList(Array.isArray(data.list) ? data.list : []);
       setTotal(data.total ?? 0);
       setPages(data.pages || 1);
+      setStorages(Array.isArray(data.storages) ? data.storages : []);
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载附件失败');
     }
@@ -73,8 +81,8 @@ export function AttachmentPickerBody({
   }, []);
 
   useEffect(() => {
-    void load(page, keyword);
-  }, [page, keyword, load]);
+    void load(page, keyword, storage);
+  }, [page, keyword, storage, load]);
 
   return (
     <div className="space-y-3">
@@ -100,6 +108,47 @@ export function AttachmentPickerBody({
         </button>
       </form>
 
+      {/* 存储库筛选：全部 + 每个已用到的存储 */}
+      {storages.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setStorage('');
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-[11px] transition-all duration-200 active:scale-95 ${
+              storage === ''
+                ? 'border-primary bg-primary/10 font-medium text-primary'
+                : 'border-line text-fg-muted hover:border-primary/50 hover:text-fg'
+            }`}
+          >
+            全部
+          </button>
+          {storages.map((item) => {
+            const active = storage === item.storage;
+            return (
+              <button
+                key={item.storage}
+                type="button"
+                onClick={() => {
+                  setStorage(item.storage);
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-all duration-200 active:scale-95 ${
+                  active
+                    ? 'border-primary bg-primary/10 font-medium text-primary'
+                    : 'border-line text-fg-muted hover:border-primary/50 hover:text-fg'
+                }`}
+              >
+                {item.storage === 'local' ? '本地存储' : item.storage}
+                <span className="text-fg-muted/70">{item.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {error && (
         <div className="anim-fade-in rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
           {error}
@@ -117,7 +166,7 @@ export function AttachmentPickerBody({
           <span className="text-sm">没有可用的附件</span>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
           {list.map((item) => (
             <button
               key={item.id}
@@ -136,20 +185,20 @@ export function AttachmentPickerBody({
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center text-fg-muted/50">
-                    <FileQuestion className="h-8 w-8" />
+                    <FileQuestion className="h-6 w-6" />
                   </div>
                 )}
                 <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-primary/0 text-white opacity-0 transition-all duration-200 group-hover:bg-primary/20 group-hover:opacity-100">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-white shadow">
-                    <Check className="h-4 w-4" />
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-white shadow">
+                    <Check className="h-3.5 w-3.5" />
                   </span>
                 </span>
               </div>
-              <div className="space-y-1 p-2.5">
-                <p className="truncate text-xs font-medium" title={item.name}>
+              <div className="space-y-0.5 p-1.5">
+                <p className="truncate text-[11px] font-medium" title={item.name}>
                   {item.name}
                 </p>
-                <p className="text-[11px] text-fg-muted">
+                <p className="truncate text-[10px] text-fg-muted">
                   {formatSize(item.size)} · {formatDate(item.createdAt)}
                 </p>
               </div>

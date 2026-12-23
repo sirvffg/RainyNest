@@ -409,7 +409,7 @@ model Attachment {
 }
 
 // 存储策略：一个存储后端 = 一条策略（provider 可为 local 或插件提供者名称）
-// 上传按 priority 从大到小依次尝试，enabled=false 的策略直接跳过
+// 上传只写入唯一目标存储库（默认存储库或优先级最高的一条），失败直接报错
 model StoragePolicy {
   id          String   @id @default(cuid())
   // 唯一标识（由提供者名称生成，保证同名策略只有一条）
@@ -719,8 +719,8 @@ model SiteSetting {
   // 附件设置（后台「设置 → 附件」页统一配置，保存后立即生效）
   uploadMaxSizeMb               Int     @default(50)  // 通用附件单文件上限（评论图片仍用评论设置）
   uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
-  // 秒传范围：all 跨后端复用任意已有地址 | policy 只在同一存储后端内复用
-  uploadDedupeScope             String  @default("all")
+  // 秒传范围：policy 只在本次选择的存储库内复用 | all 全站任意存储库复用
+  uploadDedupeScope             String  @default("policy")
   // 默认存储库（StoragePolicy.id）：console 后台上传 | user 个人主页上传；null 表示按策略优先级
   storagePolicyConsole          String?
   storagePolicyUser             String?

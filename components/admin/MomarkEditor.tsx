@@ -3,8 +3,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { uploadFile as uploadToServer } from '@/lib/upload/client';
-import AttachmentPicker from '@/components/shared/AttachmentPicker';
+import UploadDialog from '@/components/shared/UploadDialog';
 
 type MomarkUpload = (file: File, kind: string) => Promise<string> | string;
 
@@ -111,11 +110,6 @@ function loadMomarkEditor(): Promise<void> {
   return loader;
 }
 
-async function uploadFile(file: File): Promise<string> {
-  const data = await uploadToServer(file);
-  return data.url;
-}
-
 function normalizeToolId(pluginSlug: string, key: string): string {
   const raw = `plugin-${pluginSlug}-${key}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
   return raw.startsWith('plugin-') ? raw : `plugin-${raw}`;
@@ -138,8 +132,24 @@ export default function MomarkEditor({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const elementRef = useRef<MomarkElement | null>(null);
-  // 附件库选择器（工具栏「附件库」入口打开）
-  const [pickerOpen, setPickerOpen] = useState(false);
+  // 统一上传弹窗：编辑器内粘贴 / 拖拽的图片也走这里，可先选存储库再上传
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadTab, setUploadTab] = useState<'upload' | 'library'>('upload');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  // 编辑器在等 uploadFile 的返回值：上传成功后 resolve，取消则 reject
+  const pendingRef = useRef<{ resolve: (url: string) => void; reject: (err: Error) => void } | null>(null);
+  const requestUploadRef = useRef<(file: File) => Promise<string>>(() =>
+    Promise.reject(new Error('编辑器未就绪'))
+  );
+  requestUploadRef.current = (file) =>
+    new Promise<string>((resolve, reject) => {
+      // 上一张还没处理完又来了新文件：先让旧的失败，避免编辑器一直等
+      pendingRef.current?.reject(new Error('已有图片在上传'));
+      pendingRef.current = { resolve, reject };
+      setUploadTab('upload');
+      setPendingFile(file);
+      setUploadOpen(true);
+    });
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const lastEmitted = useRef(value);
@@ -185,7 +195,7 @@ export default function MomarkEditor({
           el.style.height = `${minHeight}px`;
           el.style.minHeight = `${minHeight}px`;
         }
-        el.uploadFile = uploadFile;
+        el.uploadFile = (file) => requestUploadRef.current(file);
 
         el.addEventListener('momark:change', (event: Event) => {
           const detail = (event as CustomEvent<{ markdown?: string }>).detail;
@@ -203,7 +213,12 @@ export default function MomarkEditor({
         elementRef.current = el;
 
         mountPluginTools(el);
-        mountAttachmentTool(el, () => setPickerOpen(true));
+        mountAttachmentTool(el, () => {
+          pendingRef.current = null;
+          setPendingFile(null);
+          setUploadTab('library');
+          setUploadOpen(true);
+        });
       })
       .catch((err) => {
         console.error('[MomarkEditor]', err);
@@ -226,12 +241,28 @@ export default function MomarkEditor({
         ref={hostRef}
         className={`momark-editor-host anim-fade-in ${fill ? 'flex min-h-0 flex-1 flex-col' : ''}`}
       />
-      {/* 附件库选择：选中后插入 Markdown 图片语法 */}
-      <AttachmentPicker
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        title="从附件库插入图片"
+      {/* 统一上传弹窗：上传图片 / 从附件库插入（选中后写入 Markdown） */}
+      <UploadDialog
+        open={uploadOpen}
+        onClose={() => {
+          setUploadOpen(false);
+          setPendingFile(null);
+          const pending = pendingRef.current;
+          pendingRef.current = null;
+          pending?.reject(new Error('已取消上传'));
+        }}
+        title={uploadTab === 'library' ? '从附件库插入图片' : '上传图片'}
+        accept="image/*"
+        initialFile={pendingFile}
+        initialTab={uploadTab}
         onSelect={(url) => {
+          const pending = pendingRef.current;
+          pendingRef.current = null;
+          // 编辑器粘贴 / 拖拽：把 URL 交回编辑器，由它自己插入
+          if (pending) {
+            pending.resolve(url);
+            return;
+          }
           const el = elementRef.current;
           if (!el) return;
           el.insertText(`\n![](${url})\n`);

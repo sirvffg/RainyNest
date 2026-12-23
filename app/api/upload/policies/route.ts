@@ -3,6 +3,7 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { getSiteSetting } from '@/lib/site';
+import { getMaxUploadSizeMb, ALLOWED_UPLOAD_EXTS } from '@/lib/upload/policy';
 import { listStoragePolicies } from '@/lib/upload/storage-policy';
 
 export const runtime = 'nodejs';
@@ -11,7 +12,11 @@ export async function GET() {
   const check = await requirePermission('photo:upload');
   if (check) return check;
 
-  const [policies, site] = await Promise.all([listStoragePolicies(), getSiteSetting()]);
+  const [policies, site, maxMb] = await Promise.all([
+    listStoragePolicies(),
+    getSiteSetting(),
+    getMaxUploadSizeMb().catch(() => 0),
+  ]);
   const list = policies
     .filter((policy) => policy.enabled && policy.available)
     .map((policy) => ({
@@ -25,6 +30,10 @@ export async function GET() {
 
   return NextResponse.json({
     list,
+    // 全局单文件上限（MB）：前端选文件时先校验，避免传完才被服务端拒绝
+    maxMb,
+    // 允许的扩展名：前端选文件时就拦掉不支持的类型
+    allowedExts: ALLOWED_UPLOAD_EXTS,
     defaults: {
       console: site.storagePolicyConsole ?? null,
       uc: site.storagePolicyUser ?? null,

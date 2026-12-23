@@ -12,12 +12,27 @@ import type { Attachment } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { uploadsDir } from '@/lib/paths';
-import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
+import { getAttachmentStorageProviders, type PluginAttachmentStorage } from '@/lib/plugin/engine';
 import { getStorageQuotaMb } from '@/lib/upload/policy';
-import { LOCAL_PROVIDER, resolveUploadAttempts } from '@/lib/upload/storage-policy';
-import { UploadQuotaError, UploadSizeLimitError } from '@/lib/upload/errors';
 import {
-  isCoolingDownKey,
+  findPolicyConfigForStorage,
+  LOCAL_PROVIDER,
+  resolveUploadTarget,
+} from '@/lib/upload/storage-policy';
+import { createBuiltinProvider, isBuiltinProvider } from '@/lib/upload/providers';
+import {
+  buildLocalStoredName,
+  isExtensionAllowed,
+  localSegments,
+  randomStoredName,
+} from '@/lib/upload/providers/local';
+import {
+  UploadProviderError,
+  UploadQuotaError,
+  UploadSizeLimitError,
+  UploadTypeNotAllowedError,
+} from '@/lib/upload/errors';
+import {
   loadProviderStates,
   saveProviderState,
 } from '@/lib/upload/provider-state';
@@ -67,27 +82,21 @@ export interface StoredUpload {
 /** 存储配额已满：由调用方按错误码 UPLOAD_QUOTA 转成 413 响应 */
 
 type StorageProviderSet = Awaited<ReturnType<typeof getAttachmentStorageProviders>>;
-type StorageProvider = StorageProviderSet[number];
+/** 运行时提供者：插件提供者带 pluginSlug，内置云端驱动只有 name */
+type StorageProvider = Omit<PluginAttachmentStorage, 'pluginSlug'> & { pluginSlug?: string };
 
 /** 单个存储提供者的单次调用超时：插件挂死时不能把上传请求一起拖住 */
 const PROVIDER_TIMEOUT_MS = 30_000;
 
-/** 提供者失败后的冷却时间：冷却期内直接跳过，避免每次上传都白等一次超时 */
-const PROVIDER_COOLDOWN_MS = 60_000;
-
-/** 提供者唯一键：同名提供者按来源插件区分，避免互相污染冷却状态 */
+/** 提供者唯一键：同名提供者按来源插件区分，避免互相污染状态记录 */
 function providerKey(provider: { pluginSlug?: string; name: string }): string {
   return provider.pluginSlug ? `${provider.pluginSlug}:${provider.name}` : provider.name;
 }
 
-/** 冷却判断：状态持久化在 provider-state，多实例与重启后仍然有效 */
-function isCoolingDown(provider: StorageProvider): boolean {
-  return isCoolingDownKey(providerKey(provider));
-}
-
+/** 记录最近一次失败原因：便于后台排查（不再有冷却跳过行为，失败直接报错） */
 function markProviderFailed(provider: StorageProvider, err: unknown): void {
   saveProviderState(providerKey(provider), {
-    coolingUntil: new Date(Date.now() + PROVIDER_COOLDOWN_MS),
+    coolingUntil: null,
     lastError: err instanceof Error ? err.message : String(err),
     lastErrorAt: new Date(),
   });
@@ -144,10 +153,12 @@ const PROBE_PNG = Buffer.from(
 
 /**
  * 主动探测某个存储提供者：真实上传一张 1x1 PNG，再立刻删除。
+ * 插件提供者按名称查找；内置云端驱动按策略里的凭据现场构造实例。
  * 只有实现了 delete 的提供者才有意义（否则探测文件会残留在远端，只给警告）。
  */
 export async function probeStorageProvider(
-  name: string
+  name: string,
+  config?: Record<string, string>
 ): Promise<{ ok: boolean; message: string; latencyMs?: number }> {
   let providers: StorageProviderSet = [];
   try {
@@ -155,7 +166,15 @@ export async function probeStorageProvider(
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : '读取存储提供者失败' };
   }
-  const provider = providers.find((item) => item.name === name);
+  let provider: StorageProvider | undefined = providers.find((item) => item.name === name);
+  if (!provider && isBuiltinProvider(name)) {
+    if (!config) return { ok: false, message: '该策略尚未配置后端参数' };
+    try {
+      provider = createBuiltinProvider(name, config) ?? undefined;
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : '后端配置不完整' };
+    }
+  }
   if (!provider) return { ok: false, message: '存储提供者未注册' };
 
   const started = Date.now();
@@ -292,13 +311,14 @@ async function logAttachment(data: {
  * 找出可复用的同内容附件：
  * 只认 active 记录；本地存储还要求文件确实还在，否则会复用一个已经丢文件的地址。
  * 私有附件不会复用给公开上传，避免把私有地址暴露出去。
- * preferredStorage 不为空时只在同一后端内复用（对应「秒传范围 = 仅同后端」）。
+ * scope 不为空时只在指定存储库内复用：既要求后端一致，指定了策略还要求策略一致，
+ * 避免在 A 存储库秒传却返回同厂商 B 存储库的地址。
  */
 async function findReusableAttachment(
   hash: string,
   size: number,
   visibility: AttachmentVisibility,
-  preferredStorage?: string | null
+  scope?: { storage: string; policyId: string | null } | null
 ): Promise<Attachment | null> {
   const candidates = await db.attachment.findMany({
     where: {
@@ -306,7 +326,8 @@ async function findReusableAttachment(
       size,
       status: 'active',
       visibility: visibility === 'public' ? 'public' : 'private',
-      ...(preferredStorage ? { storage: preferredStorage } : {}),
+      ...(scope ? { storage: scope.storage } : {}),
+      ...(scope?.policyId ? { policyId: scope.policyId } : {}),
     },
     orderBy: { createdAt: 'desc' },
     take: 5,
@@ -436,9 +457,9 @@ function formatLimitSize(bytes: number): string {
 /**
  * 统一落库存储：
  * 1. 同内容同大小的已有附件直接复用（内容哈希去重，可用后台开关关闭）；
- * 2. 按存储策略的 priority 依次尝试提供者（单个 30 秒超时，失败记冷却 60 秒换下一个），
- *    超时的提供者若稍后仍然写成功，会补一次远端删除，避免产生「记录里没有的孤儿对象」；
- * 3. 全部失败回退本地磁盘；
+ * 2. 只写入唯一目标存储库（显式选择 / 后台默认 / 优先级最高的一条），
+ *    目标后端失败直接报错，不再自动换到其它云端；
+ * 3. 写入目标后端（本地磁盘或云端对象存储），超时的远端写入会补一次删除，避免孤儿对象；
  * 4. 写 Attachment 记录，失败则删除已写入的本地文件 / 远端对象并抛出；
  * 5. 本地文件名使用随机 ID，不接受任何用户可控路径。
  */
@@ -450,26 +471,29 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   const filename = sanitizeFilename(input.filename, input.ext);
   const site = await getSiteSetting();
 
-  // 先解析存储策略：秒传范围若为「仅同后端」，需要知道本次首选后端是哪个
-  let attempts: Awaited<ReturnType<typeof resolveUploadAttempts>> = [];
+  // 先解析唯一目标存储库：秒传范围若为「仅同后端」，需要知道本次目标后端是哪个
   let providers: StorageProviderSet = [];
   try {
     providers = await getAttachmentStorageProviders();
   } catch (err) {
     console.error('[upload] 读取附件存储提供者失败，回退本地存储:', err);
   }
+  let target: Awaited<ReturnType<typeof resolveUploadTarget>>;
   try {
-    attempts = await resolveUploadAttempts(input.policyId ?? null);
+    target = await resolveUploadTarget(input.policyId ?? null);
   } catch (err) {
-    console.error('[upload] 读取存储策略失败，按插件顺序尝试:', err);
+    console.error('[upload] 读取存储策略失败，回退本地存储:', err);
+    target = { policyId: null, providerName: LOCAL_PROVIDER, maxSize: 0, config: {} };
   }
 
   // 秒传 / 去重开关读后台「设置 → 附件」：关闭时跳过复用，照常落盘并新建记录
   if (site.uploadDedupeEnabled !== false) {
-    // 秒传范围：all 跨后端复用 | policy 只在首选后端内复用
-    const preferred =
-      site.uploadDedupeScope === 'policy' ? (attempts[0]?.providerName ?? LOCAL_PROVIDER) : null;
-    const reusable = await findReusableAttachment(hash, buffer.length, visibility, preferred);
+    // 秒传范围：policy 只在本次选择的存储库内查找 | all 全站任意存储库复用
+    const scope =
+      site.uploadDedupeScope === 'all'
+        ? null
+        : { storage: target.providerName, policyId: target.policyId };
+    const reusable = await findReusableAttachment(hash, buffer.length, visibility, scope);
     if (reusable) {
       return {
         url: reusable.url,
@@ -487,13 +511,37 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   // 配额：去重命中不占新空间，所以放在去重之后再校验
   await assertQuota(buffer.length);
 
+  // 目标是本地磁盘：策略里的存储位置 / 命名方式 / 文件类型限制都会生效
+  const isLocalTarget = target.providerName === LOCAL_PROVIDER;
+
+  // 本地策略的文件类型限制：在落盘前拦截，避免写完再回滚
+  if (isLocalTarget && !isExtensionAllowed(input.ext, target.config ?? {})) {
+    throw new UploadTypeNotAllowedError(
+      `当前存储策略不允许上传该类型（${input.ext}） 请在「附件库 → 存储库」中调整文件类型限制`
+    );
+  }
+
   // 本地落盘路径先算出来：pending 记录要带上目标路径，
   // 这样即使写完文件后进程崩溃，清理任务也能按记录找到并复活/清理这个文件
   const now = new Date();
-  const folder = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const segments = scene === 'comment' ? ['comments', folder] : [folder];
-  const stored = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}.${input.ext}`;
-  const localRelativePath = [...segments, stored].join('/');
+  const localFolders = localSegments({
+    subdir: isLocalTarget ? target.config?.subdir : undefined,
+    monthFolder: isLocalTarget ? target.config?.monthFolder !== 'false' : true,
+    scene,
+    now,
+  });
+  let stored = isLocalTarget
+    ? buildLocalStoredName(input.ext, target.config ?? {}, now, input.filename)
+    : randomStoredName(input.ext, now);
+  let localRelativePath = [...localFolders, stored].join('/');
+  // 保留原始文件名时可能撞名：同目录已有同名文件就追加短后缀，避免覆盖
+  if (isLocalTarget && existsSync(path.join(uploadsRoot(), ...localFolders, stored))) {
+    const dot = stored.lastIndexOf('.');
+    const stem = dot > 0 ? stored.slice(0, dot) : stored;
+    const suffix = dot > 0 ? stored.slice(dot) : '';
+    stored = `${stem}-${Date.now().toString(36)}${suffix}`;
+    localRelativePath = [...localFolders, stored].join('/');
+  }
 
   // 先落一条 pending 记录：磁盘上不会出现「没有任何记录的文件」。
   // 进程在中途崩溃时，清理任务会用 pending 记录兜底（文件存在则复活，不存在则删记录）。
@@ -527,40 +575,47 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let storage = LOCAL_PROVIDER;
   let usedProvider: StorageProvider | null = null;
   let policyId: string | null = null;
-  /** 本地策略声明了单文件上限且本次文件超过：没有其它后端接手时直接拒绝 */
-  let localRejectedMaxSize = 0;
 
-  // 策略表为空时按插件注册顺序兜底（兼容未初始化策略的历史库）
-  if (attempts.length === 0) {
-    attempts = [
-      ...providers.map((provider) => ({ policyId: null, providerName: provider.name, maxSize: 0 })),
-      { policyId: null, providerName: LOCAL_PROVIDER, maxSize: 0 },
-    ];
+  /** 上传失败时先清掉 pending 记录，避免留下「有记录没有文件」的残留 */
+  async function failUpload(error: Error): Promise<never> {
+    await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
+    throw error;
   }
 
-  for (const attempt of attempts) {
-    if (attempt.providerName === LOCAL_PROVIDER) {
-      // 本地策略的单文件上限同样要生效：超限时先跳过本地，
-      // 若没有其它后端接手，在循环结束后明确拒绝，不能「配了上限仍然写盘」
-      if (attempt.maxSize > 0 && buffer.length > attempt.maxSize) {
-        localRejectedMaxSize = attempt.maxSize;
-        continue;
+  if (target.providerName === LOCAL_PROVIDER) {
+    // 目标就是本地磁盘：策略级单文件上限同样生效
+    if (target.maxSize > 0 && buffer.length > target.maxSize) {
+      await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
+      throw new UploadSizeLimitError(
+        `文件超过当前存储策略的单文件上限（${formatLimitSize(target.maxSize)}） 请在「设置 → 附件」的存储策略中调整上限`
+      );
+    }
+    policyId = target.policyId;
+  } else {
+    if (target.maxSize > 0 && buffer.length > target.maxSize) {
+      await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
+      throw new UploadSizeLimitError(
+        `文件超过所选存储库的单文件上限（${formatLimitSize(target.maxSize)}） 请更换存储库或调整上限`
+      );
+    }
+
+    let provider: StorageProvider | undefined = providers.find(
+      (item) => item.name === target.providerName
+    );
+    // 内置云端后端（OSS / COS / OBS / 雨云 / S3）：按策略里的凭据现场构造实例
+    if (!provider && isBuiltinProvider(target.providerName)) {
+      try {
+        provider = createBuiltinProvider(target.providerName, target.config ?? {}) ?? undefined;
+      } catch (err) {
+        return failUpload(
+          new UploadProviderError(err instanceof Error ? err.message : '所选存储库配置不完整')
+        );
       }
-      // 落到本地兜底：同样记下策略 ID，便于附件库追溯写入来源
-      policyId = attempt.policyId;
-      break;
     }
-    // 策略级文件上限：当前后端放不下就按顺序换下一个
-    if (attempt.maxSize > 0 && buffer.length > attempt.maxSize) {
-      console.warn(`[upload] 策略 ${attempt.providerName} 上限 ${attempt.maxSize} 字节，跳过`);
-      continue;
+    if (!provider) {
+      return failUpload(new UploadProviderError('所选存储库的后端未注册 请检查插件是否仍在启用'));
     }
-    const provider = providers.find((item) => item.name === attempt.providerName);
-    if (!provider) continue;
-    if (isCoolingDown(provider)) {
-      console.warn(`[upload] 存储提供者 ${providerKey(provider)} 冷却中，跳过`);
-      continue;
-    }
+
     const task = provider.upload({
       filename,
       mimeType: input.mimeType,
@@ -575,18 +630,14 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
       url = result.url;
       storage = provider.name;
       usedProvider = provider;
-      policyId = attempt.policyId;
+      policyId = target.policyId;
       markProviderSucceeded(provider);
-      break;
     } catch (err) {
-      // 插件异常不阻断上传：记日志 + 冷却，继续试下一个提供者
-      console.warn(
-        `[upload] 存储提供者 ${providerKey(provider)} 不可用，冷却 ${PROVIDER_COOLDOWN_MS / 1000} 秒:`,
-        err
-      );
+      // 只写选定的存储库：失败直接报错，不再自动换到其它后端
       markProviderFailed(provider, err);
+      console.warn(`[upload] 存储提供者 ${providerKey(provider)} 上传失败:`, err);
       if (err instanceof ProviderTimeoutError) {
-        // 超时后插件可能仍在写：等它写完立刻删掉，避免远端出现无人认领的对象
+        // 超时后远端可能仍在写：等它写完立刻删掉，避免远端出现无人认领的对象
         task
           .then(async (late) => {
             if (!late?.url || !provider.delete) return;
@@ -596,21 +647,15 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
           .catch(() => {});
       }
       task.catch(() => {});
+      const reason = err instanceof Error ? err.message : String(err);
+      return failUpload(new UploadProviderError(`上传到 ${provider.name} 失败：${reason}`));
     }
   }
 
   let localPath: string | null = null;
   let relativePath: string | null = null;
   if (!url) {
-    // 本地策略放不下且没有插件后端接手：清掉 pending 记录并明确拒绝，
-    // 不再像以前那样忽略上限直接写盘
-    if (localRejectedMaxSize > 0) {
-      await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
-      throw new UploadSizeLimitError(
-        `文件超过当前存储策略的单文件上限（${formatLimitSize(localRejectedMaxSize)}） 请在「设置 → 附件」的存储策略中调整上限`
-      );
-    }
-    const dir = path.join(uploadsRoot(), ...segments);
+    const dir = path.join(uploadsRoot(), ...localFolders);
     try {
       await mkdir(dir, { recursive: true });
       localPath = path.join(dir, stored);
@@ -1020,6 +1065,7 @@ async function markDeleteFailed(
 async function removePhysicalFile(attachment: {
   url: string;
   storage: string;
+  policyId?: string | null;
 }): Promise<AttachmentOperationResult> {
   if (attachment.storage === LOCAL_PROVIDER) {
     // 本地记录但地址不是站内上传目录（外链等）：没有本机文件可删
@@ -1046,7 +1092,20 @@ async function removePhysicalFile(attachment: {
     return { ok: false, status: 502, error: '存储提供者不可用，无法删除远端文件' };
   }
   // 必须由写入时的同一个 provider 删除，否则远端对象会变成孤儿
-  const provider = providers.find((p) => p.name === attachment.storage);
+  let provider: StorageProvider | undefined = providers.find((p) => p.name === attachment.storage);
+  if (!provider && isBuiltinProvider(attachment.storage)) {
+    const config = await findPolicyConfigForStorage(attachment.storage, attachment.policyId ?? null);
+    if (!config) return { ok: false, status: 400, error: '存储策略已删除，无法确认远端对象地址' };
+    try {
+      provider = createBuiltinProvider(attachment.storage, config) ?? undefined;
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        error: err instanceof Error ? err.message : '存储配置不完整，无法删除远端文件',
+      };
+    }
+  }
   if (!provider) return { ok: false, status: 502, error: '存储提供者不可用，无法删除远端文件' };
   if (!provider.delete) {
     return { ok: false, status: 400, error: '当前存储提供者不支持删除，请在其管理端清理' };
@@ -1324,7 +1383,13 @@ export async function cleanupPendingAttachments(
       // 远端对象：记录里已有 URL 时尽力删除
       if (row.url && row.storage !== LOCAL_PROVIDER) {
         providers ??= await getAttachmentStorageProviders().catch(() => []);
-        const provider = providers.find((item) => item.name === row.storage);
+        let provider: StorageProvider | undefined = providers.find((item) => item.name === row.storage);
+        if (!provider && isBuiltinProvider(row.storage)) {
+          const config = await findPolicyConfigForStorage(row.storage, row.policyId);
+          if (config) {
+            provider = createBuiltinProvider(row.storage, config) ?? undefined;
+          }
+        }
         if (provider?.delete) {
           await withTimeout(provider.delete(row.url), `[upload] 清理 pending 远端对象`).catch(() => {});
         }

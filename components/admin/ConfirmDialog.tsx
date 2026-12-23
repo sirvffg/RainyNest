@@ -61,7 +61,7 @@ export default function ConfirmDialog({
   if (phase === 'closed' || !mounted) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <div
         className={`absolute inset-0 bg-black/30 backdrop-blur-md ${phase === 'out' ? 'anim-fade-out [animation-duration:180ms]' : 'anim-fade-in [animation-duration:250ms]'}`}
         onClick={onCancel}

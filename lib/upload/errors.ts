@@ -25,3 +25,25 @@ export class UploadSizeLimitError extends Error {
     this.name = 'UploadSizeLimitError';
   }
 }
+
+/** 目标存储后端写入失败：不会自动换到其它后端，由调用方按错误码 UPLOAD_PROVIDER 转成 502 */
+export class UploadProviderError extends Error {
+  /** 固定 code，跨模块判断时优先用它而不是 instanceof */
+  readonly code = 'UPLOAD_PROVIDER';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'UploadProviderError';
+  }
+}
+
+/** 存储策略限制的文件类型：由调用方按错误码 UPLOAD_TYPE_NOT_ALLOWED 转成 400 */
+export class UploadTypeNotAllowedError extends Error {
+  /** 固定 code，跨模块判断时优先用它而不是 instanceof */
+  readonly code = 'UPLOAD_TYPE_NOT_ALLOWED';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'UploadTypeNotAllowedError';
+  }
+}

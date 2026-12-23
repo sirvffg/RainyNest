@@ -90,6 +90,9 @@ const EXT_FALLBACK = new Set([
   'zip', '7z', 'rar',
 ]);
 
+/** 允许的扩展名清单（不含点）：前端选文件时先用它拦掉不支持的类型 */
+export const ALLOWED_UPLOAD_EXTS = [...EXT_FALLBACK];
+
 /** 这些后缀仍需按真实字节做图片嗅探 */
 export const IMAGE_FILE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']);
 

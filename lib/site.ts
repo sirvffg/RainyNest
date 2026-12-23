@@ -54,7 +54,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   // 附件设置（后台「设置 → 附件」）
   uploadMaxSizeMb: 50,
   uploadDedupeEnabled: true,
-  uploadDedupeScope: 'all',
+  uploadDedupeScope: 'policy',
   // 默认存储库：null 表示按存储策略优先级
   storagePolicyConsole: null,
   storagePolicyUser: null,
