@@ -17,7 +17,7 @@ export interface UploadOptions {
   /** 指定首选存储库（StoragePolicy.id）；不传则用该场景配置的库，再按优先级（0 最高）自动选 */
   policyId?: string | null;
   /** 上传场景：gallery / friend_link / moment / post 决定本地根目录库的归档子目录 */
-  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  scene?: string;
   /** 场景目录名：相册上传传相册名称 */
   folder?: string;
 }
@@ -89,7 +89,8 @@ function randomId(): string {
 /** 把存储库与场景写进表单：服务端据此决定目标存储后端与本地归档目录 */
 function appendStorage(form: FormData, options: UploadOptions): void {
   if (options.policyId) form.append('policyId', options.policyId);
-  if (options.scene && options.scene !== 'attachment') form.append('scene', options.scene);
+  // 场景一律带上：服务端据此选「普通附件 / 相册 / 友链 / 说说 / 文章」对应的场景存储库
+  if (options.scene) form.append('scene', options.scene);
   if (options.folder) form.append('folder', options.folder);
 }
 

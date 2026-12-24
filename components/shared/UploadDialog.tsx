@@ -62,7 +62,7 @@ export default function UploadDialog({
   accept,
   multiple = false,
   showLibrary = true,
-  showUrlImport = false,
+  showUrlImport = true,
   initialFile,
   initialTab,
   scene,
@@ -77,8 +77,8 @@ export default function UploadDialog({
   accept?: string;
   /** 允许一次选多个文件（附件管理页用），默认单选，成功后自动关闭 */
   multiple?: boolean;
-  /** 上传场景：决定本地根目录库的归档子目录（相册 / 友链 / 说说 / 文章） */
-  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  /** 上传场景：内置场景或插件页面场景（plugin:admin|uc|frontend:<slug>:<path>） */
+  scene?: string;
   /** 场景目录名，相册上传时传相册名称 */
   folder?: string;
   /** 是否显示「从附件库选择」页签 */
@@ -128,9 +128,8 @@ export default function UploadDialog({
         setPolicies(list);
         setMaxMb(Number(data.maxMb) || 0);
         setAllowedExts(Array.isArray(data.allowedExts) ? data.allowedExts : []);
-        // 优先用该场景在设置里指定的库，其次用存储库里「已激活」的库，最后取列表首项（优先级 0 最高）
-        const preferred =
-          data.defaults?.scene || list.find((item) => item.isDefault)?.id || list[0]?.id || '';
+        // 优先用该场景在设置里指定的库，否则用列表首项（优先级 0 最高）
+        const preferred = data.defaults?.scene || list[0]?.id || '';
         setPolicyId(preferred && list.some((item) => item.id === preferred) ? preferred : '');
       })
       .catch((err) => {
@@ -265,7 +264,12 @@ export default function UploadDialog({
     try {
       const data = await api<{ url: string }>('/api/upload/from-url', {
         method: 'POST',
-        body: JSON.stringify({ url: target, policyId: policyId || null }),
+        body: JSON.stringify({
+          url: target,
+          policyId: policyId || null,
+          scene,
+          folder,
+        }),
       });
       onSelect(data.url, 'upload');
       setUrlValue('');
@@ -290,12 +294,13 @@ export default function UploadDialog({
   return (
     <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-4xl">
       <div className="space-y-3">
-        {/* 存储库选择：平铺徽章，选中打勾 */}
-        <div className="space-y-1.5">
+        {/* 存储库选择：平铺徽章，选中打勾；从附件库选择时不需要选落点，隐藏 */}
+        {tab !== 'library' && (
+          <div className="anim-fade-in space-y-1.5">
           <div className="flex items-center gap-1.5 text-xs text-fg-muted">
             <Database className="h-3.5 w-3.5" />
             存储库
-            <span className="text-fg-muted/70">（默认库由后台「设置 → 附件 → 存储」决定）</span>
+            <span className="text-fg-muted/70">（默认选中「设置 → 附件 → 存储」里为该场景指定的库）</span>
           </div>
           {policyLoading ? (
             <div className="flex items-center gap-2 py-1 text-xs text-fg-muted">
@@ -330,6 +335,7 @@ export default function UploadDialog({
             </div>
           )}
         </div>
+        )}
 
         {/* 页签：与设置页同一套分段按钮，只渲染当前场景可用的方式 */}
         {visibleTabs.length > 1 && (
@@ -390,7 +396,7 @@ export default function UploadDialog({
               </div>
             )}
             <p className="text-xs leading-relaxed text-fg-muted">
-              服务端会安全抓取该地址 拒绝内网地址与超大文件 下载后按附件规则校验类型并入库 落点跟随后台上传默认存储库
+              服务端会安全抓取该地址 拒绝内网地址与超大文件 下载后按附件规则校验类型并入库 落点用上方选择的存储库
             </p>
           </div>
         ) : (

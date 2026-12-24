@@ -7,6 +7,7 @@ import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
 import { acceptUpload } from '@/lib/upload/accept';
 import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
+import { normalizeUploadScene } from '@/lib/upload/service';
 import {
   assembleChunks,
   discardChunkSession,
@@ -72,13 +73,7 @@ export async function POST(req: NextRequest) {
   const policyId = String(form.get('policyId') ?? '') || null;
   // 场景与场景目录：与单请求上传保持一致，相册图片才能落到 gallery/<相册名称>
   const sceneRaw = String(form.get('scene') ?? '');
-  const scene =
-    sceneRaw === 'gallery' ||
-    sceneRaw === 'friend_link' ||
-    sceneRaw === 'moment' ||
-    sceneRaw === 'post'
-      ? sceneRaw
-      : 'attachment';
+  const scene = normalizeUploadScene(sceneRaw, 'attachment');
   const sceneFolder = String(form.get('folder') ?? '').slice(0, 80);
 
   try {

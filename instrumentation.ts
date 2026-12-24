@@ -19,6 +19,14 @@ export async function register() {
       console.error('[Instrumentation] bootPlugins failed:', err);
     }
 
+    // 预建上传目录（other / gallery / friend_link / shuoshuo / posts / comments）
+    try {
+      const { ensureUploadSceneDirs } = await import('./lib/upload/providers/local');
+      await ensureUploadSceneDirs();
+    } catch (err) {
+      console.error('[Instrumentation] ensureUploadSceneDirs failed:', err);
+    }
+
     try {
       const { checkRuntimeEnv, startBackgroundJobs } = await import('./lib/background');
       await checkRuntimeEnv();

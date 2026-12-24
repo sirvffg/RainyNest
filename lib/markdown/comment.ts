@@ -50,10 +50,12 @@ function pickProperties(el: HastElement): Properties {
     if (typeof src.title === 'string') out.title = src.title.slice(0, 200);
   }
 
-  // 图片仅允许站内上传目录，避免外链追踪与混合内容
+  // 图片：允许站内上传目录，以及 OSS 等存储库返回的 http(s) 绝对地址
   if (el.tagName === 'img') {
     const raw = typeof src.src === 'string' ? src.src.trim() : '';
-    if (/^\/uploads\/[A-Za-z0-9/_.-]+$/.test(raw)) {
+    const allowed =
+      /^\/uploads\/[A-Za-z0-9/_.-]+$/.test(raw) || /^https?:\/\/[^\s"'<>]+$/i.test(raw);
+    if (allowed) {
       out.src = raw;
       out.loading = 'lazy';
       out.decoding = 'async';
@@ -99,7 +101,7 @@ function cleanChildren(parent: HastRoot | HastElement): void {
     cleanChildren(el);
     el.properties = pickProperties(el);
 
-    // 图片地址不在站内上传目录时整张丢弃
+    // 图片地址不合法（非站内上传目录且非 http(s)）时整张丢弃
     if (el.tagName === 'img' && !(el.properties as Record<string, unknown>).src) {
       continue;
     }

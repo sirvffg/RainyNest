@@ -203,6 +203,24 @@ function SettingsContent() {
   const [tabsAnimated, setTabsAnimated] = useState(false);
   /** 附件页二级分类 */
   const [attachTab, setAttachTab] = useState<AttachTabKey>('upload');
+  // 声明了上传的插件页面场景（设置 → 附件 → 存储 → 插件页面上传）
+  const [pluginSceneList, setPluginSceneList] = useState<
+    Array<{ key: string; label: string; pluginName?: string; href?: string }>
+  >([]);
+
+  useEffect(() => {
+    if (activeTab !== 'attachment' || attachTab !== 'storage') return;
+    let alive = true;
+    fetch('/api/console/storage-policies', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (alive) setPluginSceneList(Array.isArray(d.pluginScenes) ? d.pluginScenes : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeTab, attachTab]);
 
   const measureTab = useCallback(() => {
     const nav = tabsNavRef.current;
@@ -342,6 +360,30 @@ function SettingsContent() {
 
   function set(key: string, value: unknown) {
     setSettings((s) => ({ ...s, [key]: value }));
+  }
+
+  /** 解析插件页面场景 → 存储库映射（settings.storagePolicyScenes 存 JSON 字符串） */
+  function pluginScenePolicyMap(): Record<string, string> {
+    const raw = settings.storagePolicyScenes;
+    if (!raw) return {};
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const map: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === 'string' && value.trim()) map[key] = value.trim();
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
+  function setPluginScenePolicy(sceneKey: string, policyId: string) {
+    const next = { ...pluginScenePolicyMap() };
+    if (policyId) next[sceneKey] = policyId;
+    else delete next[sceneKey];
+    set('storagePolicyScenes', Object.keys(next).length > 0 ? JSON.stringify(next) : '');
   }
 
   async function handleSave() {
@@ -1550,10 +1592,24 @@ function SettingsContent() {
               {attachTab === 'storage' && (
                 <>
               <p className="text-xs text-fg-muted">
-                存储库的新建 编辑 测试 删除与激活统一在「附件库 → 存储库」里管理 上传时在弹窗里自主选择存储库
+                存储库的新建 编辑 测试 删除统一在「附件库 → 存储库」里管理 上传时在弹窗里自主选择存储库
               </p>
               <p className="pt-2 text-sm font-medium">按场景指定存储库</p>
               <div className="grid gap-4 sm:grid-cols-2">
+                {selectField(
+                  'storagePolicyOther',
+                  '普通附件',
+                  '附件库上传与页面里的普通图片默认落到这个存储库 留空按优先级（0 最高）自动选一条',
+                  defaultPolicyOptions,
+                  ''
+                )}
+                {selectField(
+                  'storagePolicyComment',
+                  '评论图片',
+                  '评论框里上传的图片默认落到这个存储库 留空按优先级（0 最高）自动选一条',
+                  defaultPolicyOptions,
+                  ''
+                )}
                 {selectField(
                   'storagePolicyGallery',
                   '相册图片',
@@ -1583,8 +1639,35 @@ function SettingsContent() {
                   ''
                 )}
               </div>
+              {pluginSceneList.length > 0 && (
+                <>
+                  <p className="pt-2 text-sm font-medium">插件页面上传</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {pluginSceneList.map((scene) => {
+                      const value = pluginScenePolicyMap()[scene.key] ?? '';
+                      return (
+                        <div key={scene.key} className="space-y-1.5">
+                          <label className="flex items-center gap-1.5 text-sm text-fg-muted">
+                            <span className="truncate">{scene.label}</span>
+                          </label>
+                          <Select
+                            value={value}
+                            onChange={(next) => setPluginScenePolicy(scene.key, next)}
+                            options={defaultPolicyOptions}
+                            ariaLabel={scene.label}
+                            className="w-full"
+                          />
+                          <p className="text-xs text-fg-muted">
+                            该插件页面里的上传默认落到这个存储库 留空按优先级自动选一条
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <p className="text-xs text-fg-muted">
-                上传弹窗里可自主选择存储库 本地根目录库会按场景自动分目录（相册 友链 说说 文章 其他）
+                上传弹窗里可自主选择存储库 本地根目录库会按场景自动分目录（相册 友链 说说 文章 评论 其他）
               </p>
               <p className="pt-2 text-sm font-medium">存储运维</p>
               <div className="space-y-2 rounded border border-line bg-bg px-3.5 py-3">

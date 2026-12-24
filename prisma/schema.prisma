@@ -726,6 +726,12 @@ model SiteSetting {
   storagePolicyFriendLink       String?
   storagePolicyMoment           String?
   storagePolicyPost             String?
+  // 普通附件（附件库上传 / 页面图片）单独指定的存储库
+  storagePolicyOther            String?
+  // 评论图片（评论框上传）单独指定的存储库
+  storagePolicyComment          String?
+  // 插件页面场景指定的存储库：JSON 对象，键为 plugin:admin|uc|frontend:<slug>:<path>
+  storagePolicyScenes           String?
   attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时
   attachmentOrphanRetentionHours Int    @default(24)  // 孤儿附件移入回收站前保留小时
   // 全站附件存储配额（MB，0 表示不限制）；按附件记录大小累加，含回收站

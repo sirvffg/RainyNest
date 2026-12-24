@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import ContentTabs from '@/components/admin/ContentTabs';
+import UploadBridge from '@/components/shared/UploadBridge';
 import {
   AlarmClock,
   BarChart3,
@@ -746,6 +747,7 @@ export default function ConsoleShell({
           </div>
         </main>
       </div>
+      <UploadBridge />
     </div>
   );
 }

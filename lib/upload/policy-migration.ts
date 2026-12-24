@@ -3,13 +3,16 @@
 // migrate：把该库附件逐个迁移到目标存储库并更新记录，再删除原库（有失败则中止删除）
 // purge：删除该库附件对应的物理文件/远端对象与记录，再删除原库（有失败则中止删除）
 import 'server-only';
-import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { readFile, readdir, rmdir } from 'node:fs/promises';
 import type { Attachment, StoragePolicy } from '@prisma/client';
 import { db } from '@/lib/prisma';
+import { uploadsDir } from '@/lib/paths';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
 import { createBuiltinProvider, isBuiltinProvider } from '@/lib/upload/providers';
-import { resolveLocalUploadFile } from '@/lib/upload/providers/local';
+import { normalizeLocalSubdir, resolveLocalUploadFile } from '@/lib/upload/providers/local';
 import { LOCAL_PROVIDER } from '@/lib/upload/storage-policy';
+import { normalizeReferenceUrl } from '@/lib/upload/url-index';
 
 export type StorageDeleteMode = 'keep' | 'migrate' | 'purge';
 
@@ -88,6 +91,10 @@ export async function deleteStoragePolicyWithAttachments(
 ): Promise<StorageDeleteResult> {
   const source = await db.storagePolicy.findUnique({ where: { id } });
   if (!source) throw new Error('存储库不存在');
+  // 系统保留库（初始化生成的根目录本地库）是其它本地库删除时的兜底落点，不允许删除
+  if (source.provider === LOCAL_PROVIDER && source.name === LOCAL_PROVIDER) {
+    throw new Error('系统保留的本地存储库不能删除');
+  }
   const result: StorageDeleteResult = { mode: options.mode, handled: 0, failed: 0, warnings: [] };
 
   if (options.mode === 'keep') {
@@ -139,6 +146,14 @@ export async function deleteStoragePolicyWithAttachments(
           },
         });
         result.handled += 1;
+        // 内容里的旧地址必须同步改写，否则迁移后文章 / 说说等引用的图片会全部失效
+        try {
+          await rewriteAttachmentUrlReferences(attachment.url, uploaded.url);
+        } catch (err) {
+          result.warnings.push(
+            `${attachment.name} 内容中的地址改写失败：${err instanceof Error ? err.message : '未知错误'}`
+          );
+        }
         // 复制成功后尽力清掉源文件，失败只记警告
         if (sourceProvider?.delete) {
           const removed = await sourceProvider.delete(attachment.url).catch(() => false);
@@ -158,6 +173,7 @@ export async function deleteStoragePolicyWithAttachments(
       );
     }
     await deletePolicyRow(id);
+    await cleanupLocalPolicyDir(source, result);
     return result;
   }
 
@@ -185,12 +201,154 @@ export async function deleteStoragePolicyWithAttachments(
     throw new Error(`有 ${result.failed} 个附件清理失败 存储库未删除 可修复后重试`);
   }
   await deletePolicyRow(id);
+  await cleanupLocalPolicyDir(source, result);
   return result;
 }
 
+/**
+ * 迁移附件后把内容里引用的旧地址改写成新地址。
+ * 正文 / 封面 / 说说配图 / 评论 / 图库 / 头像 / 友链 / 菜单 / 站点设置 / 主题与插件配置都会同步；
+ * 同时更新引用索引，避免迁移后原地址失效导致图片全部 404。
+ */
+async function rewriteAttachmentUrlReferences(oldUrl: string, newUrl: string): Promise<void> {
+  if (!oldUrl || !newUrl || oldUrl === newUrl) return;
+  // 正文里可能出现 JSON 转义后的地址（\/uploads\/...），两种写法都要替换
+  const pairs: Array<[string, string]> = [
+    [oldUrl, newUrl],
+    [oldUrl.replace(/\//g, '\\/'), newUrl.replace(/\//g, '\\/')],
+  ];
+  const replace = (text: string | null | undefined): string | null => {
+    if (!text) return null;
+    let next = text;
+    for (const [from, to] of pairs) {
+      if (from !== to && next.includes(from)) next = next.split(from).join(to);
+    }
+    return next === text ? null : next;
+  };
+
+  const posts = await db.post.findMany({
+    where: { OR: [{ content: { contains: oldUrl } }, { coverImage: oldUrl }] },
+    select: { id: true, content: true, coverImage: true },
+  });
+  for (const row of posts) {
+    const content = replace(row.content);
+    const coverImage = row.coverImage === oldUrl ? newUrl : row.coverImage;
+    if (content === null && coverImage === row.coverImage) continue;
+    await db.post.update({
+      where: { id: row.id },
+      data: { content: content ?? row.content, coverImage },
+    });
+  }
+
+  const pages = await db.page.findMany({
+    where: { content: { contains: oldUrl } },
+    select: { id: true, content: true },
+  });
+  for (const row of pages) {
+    const content = replace(row.content);
+    if (content !== null) await db.page.update({ where: { id: row.id }, data: { content } });
+  }
+
+  const moments = await db.moment.findMany({
+    where: { OR: [{ images: { contains: oldUrl } }, { content: { contains: oldUrl } }] },
+    select: { id: true, content: true, images: true },
+  });
+  for (const row of moments) {
+    const content = replace(row.content);
+    const images = replace(row.images);
+    if (content === null && images === null) continue;
+    await db.moment.update({
+      where: { id: row.id },
+      data: { content: content ?? row.content, images: images ?? row.images },
+    });
+  }
+
+  const comments = await db.comment.findMany({
+    where: { content: { contains: oldUrl } },
+    select: { id: true, content: true },
+  });
+  for (const row of comments) {
+    const content = replace(row.content);
+    if (content !== null) await db.comment.update({ where: { id: row.id }, data: { content } });
+  }
+
+  // 小表是整字段引用，直接按值替换
+  await db.photo.updateMany({ where: { url: oldUrl }, data: { url: newUrl } });
+  await db.gallery.updateMany({ where: { coverImage: oldUrl }, data: { coverImage: newUrl } });
+  await db.user.updateMany({ where: { avatar: oldUrl }, data: { avatar: newUrl } });
+  await db.link.updateMany({ where: { logo: oldUrl }, data: { logo: newUrl } });
+  await db.menu.updateMany({ where: { icon: oldUrl }, data: { icon: newUrl } });
+  await db.siteSetting.updateMany({ where: { logo: oldUrl }, data: { logo: newUrl } });
+  await db.siteSetting.updateMany({ where: { favicon: oldUrl }, data: { favicon: newUrl } });
+
+  const themes = await db.theme.findMany({
+    where: { config: { contains: oldUrl } },
+    select: { id: true, config: true },
+  });
+  for (const row of themes) {
+    const config = replace(row.config);
+    if (config !== null) await db.theme.update({ where: { id: row.id }, data: { config } });
+  }
+  const plugins = await db.plugin.findMany({
+    where: { config: { contains: oldUrl } },
+    select: { id: true, config: true },
+  });
+  for (const row of plugins) {
+    const config = replace(row.config);
+    if (config !== null) await db.plugin.update({ where: { id: row.id }, data: { config } });
+  }
+
+  // 引用索引跟着改，否则附件库的「使用中」判断会错
+  const oldNormalized = normalizeReferenceUrl(oldUrl);
+  const newNormalized = normalizeReferenceUrl(newUrl);
+  if (oldNormalized && newNormalized && oldNormalized !== newNormalized) {
+    await db.contentUrl.updateMany({
+      where: { url: oldNormalized },
+      data: { url: newNormalized },
+    });
+  }
+}
+
+/** 递归删除空目录：子目录全部为空时逐层删掉，遇到文件保留整条上层目录 */
+async function pruneEmptyDirs(dir: string): Promise<boolean> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  let empty = true;
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (!(await pruneEmptyDirs(path.join(dir, entry.name)))) empty = false;
+    } else {
+      empty = false;
+    }
+  }
+  if (empty) await rmdir(dir).catch(() => {});
+  return empty;
+}
+
+/**
+ * 删除本地存储库时顺带清掉它专属的存储目录。
+ * 只处理配置了存储位置的本地库（根目录库会与其它库共用目录，不能删）；
+ * 目录里还有未跟踪的文件时只保留并给出警告，不做强制删除。
+ */
+async function cleanupLocalPolicyDir(
+  policy: StoragePolicy,
+  result: StorageDeleteResult
+): Promise<void> {
+  if (policy.provider !== LOCAL_PROVIDER) return;
+  const subdir = normalizeLocalSubdir(parseConfig(policy.config).subdir);
+  if (!subdir) return;
+  const dir = path.join(uploadsDir(), ...subdir.split('/'));
+  if (!(await pruneEmptyDirs(dir))) {
+    result.warnings.push(`目录 ${subdir} 内仍有文件 已保留`);
+  }
+}
+
 /** 删除策略行：仍然要求至少保留一条，避免系统没有任何可用存储库 */
-async function deletePolicyRow(id: string): Promise<void> {
-  const total = await db.storagePolicy.count();
+async function deletePolicyRow(id: string): Promise<void> {  const total = await db.storagePolicy.count();
   if (total <= 1) throw new Error('至少保留一条存储库');
   await db.storagePolicy.delete({ where: { id } });
 }

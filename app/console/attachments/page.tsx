@@ -12,7 +12,6 @@ import {
   LockOpen,
   Pencil,
   Plus,
-  Power,
   Search,
   ShieldCheck,
   ShieldOff,
@@ -30,7 +29,7 @@ import ToastProvider, { useToast } from '@/components/admin/Toast';
 import CopyButton from '@/components/markdown/CopyButton';
 import { api, formatDate } from '@/components/admin/utils';
 import UploadDialog from '@/components/shared/UploadDialog';
-import { VARIANT_WIDTHS, isBitmapUrl, variantUrl } from '@/lib/upload/variant-url';
+import { VARIANT_WIDTHS, canVariant, isNativeVariantStorage, variantUrl } from '@/lib/upload/variant-url';
 
 interface AttachmentItem {
   id: string;
@@ -39,6 +38,8 @@ interface AttachmentItem {
   mimeType: string | null;
   size: number;
   storage: string;
+  /** 所属存储库（策略），历史附件可能为空 */
+  policy?: { displayName: string } | null;
   scene?: string;
   visibility?: string;
   /** 豁免自动清理：不再被孤儿清理与回收站过期清理处理 */
@@ -106,9 +107,15 @@ const PROVIDER_LABELS: Record<string, string> = {
   'rainyun-oss': '雨云对象存储',
 };
 
-/** 表格视图的「存储」列 */
-function storageLabel(storage: string): string {
-  return storage === 'local' ? '本地' : (PROVIDER_LABELS[storage] ?? storage);
+/** 附件所属存储库的展示名：优先策略名，历史未关联策略的标注出来 */
+function attachmentStorageLabel(item: {
+  storage: string;
+  policy?: { displayName: string } | null;
+}): string {
+  if (item.policy?.displayName) return item.policy.displayName;
+  // 没有策略的本地附件物理上就在系统保留的本地库（根目录）里
+  if (item.storage === 'local') return PROVIDER_LABELS.local;
+  return `${PROVIDER_LABELS[item.storage] ?? item.storage}（未关联存储库）`;
 }
 
 /** 详情弹窗里的一行信息 */
@@ -140,6 +147,7 @@ function AttachmentsPageInner() {
   const [keyword, setKeyword] = useState('');
   const [view, setView] = useState<AttachmentView>('active');
   const [kind, setKind] = useState<string>('');
+  /** 存储库筛选：策略 ID / none（未关联存储库）/ 空（全部） */
   const [storage, setStorage] = useState<string>('');
   // 使用中筛选：空 / used / unused（按当页做引用检查）
   const [usageFilter, setUsageFilter] = useState<'' | 'used' | 'unused'>('');
@@ -156,7 +164,9 @@ function AttachmentsPageInner() {
     Record<number, { width: number; height: number | null; bytes: number }>
   >({});
   const [usage, setUsage] = useState({ usedBytes: 0, quotaMb: 0 });
-  const [storages, setStorages] = useState<{ storage: string; count: number }[]>([]);
+  const [storages, setStorages] = useState<
+    { policyId: string; storage: string; displayName: string; count: number }[]
+  >([]);
   const [error, setError] = useState('');
   const [confirmTarget, setConfirmTarget] = useState<AttachmentItem | null>(null);
   const [confirmMode, setConfirmMode] = useState<ConfirmMode>('trash');
@@ -218,8 +228,6 @@ function AttachmentsPageInner() {
   const [policyLoading, setPolicyLoading] = useState(false);
   /** 正在测试连接的策略 ID */
   const [testingPolicyId, setTestingPolicyId] = useState<string | null>(null);
-  /** 正在激活为默认存储库的策略 ID */
-  const [activatingPolicyId, setActivatingPolicyId] = useState<string | null>(null);
 
   const inUseSet = useMemo(() => new Set(inUse), [inUse]);
   // 请求序号：快速切筛选时丢弃过期响应，避免旧列表覆盖新结果
@@ -245,7 +253,7 @@ function AttachmentsPageInner() {
         });
         if (search) params.set('q', search);
         if (targetKind) params.set('kind', targetKind);
-        if (targetStorage) params.set('storage', targetStorage);
+        if (targetStorage) params.set('policy', targetStorage);
         if (targetUsage) params.set('usage', targetUsage);
         const data = await api<{
           list: AttachmentItem[];
@@ -256,7 +264,7 @@ function AttachmentsPageInner() {
           counts?: { active: number; trashed: number };
           inUse?: string[];
           storageUsage?: { usedBytes: number; quotaMb: number };
-          storages?: { storage: string; count: number }[];
+          storages?: { policyId: string; storage: string; displayName: string; count: number }[];
         }>(`/api/console/attachments?${params.toString()}`);
         if (seq !== loadSeq.current) return;
         setList(data.list ?? []);
@@ -625,31 +633,19 @@ function AttachmentsPageInner() {
     }
   }
 
-  /** 激活为默认存储库：后台上传没选库时用它（同一时间只有一条激活） */
-  async function activatePolicy(policy: { id: string; displayName: string }) {
-    if (activatingPolicyId) return;
-    setActivatingPolicyId(policy.id);
-    try {
-      await api('/api/console/storage-policies', {
-        method: 'PUT',
-        body: JSON.stringify({ id: policy.id, action: 'default' }),
-      });
-      toast(`已激活「${policy.displayName}」为上传默认存储库`, 'success');
-      await loadPolicyData();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : '激活失败', 'error');
-    } finally {
-      setActivatingPolicyId(null);
-    }
-  }
-
   /** 打开删除确认：有附件时提供迁移 / 仅删库 / 连文件删除三种处置 */
   function openDeletePolicy(policy: {
     id: string;
     displayName: string;
     provider: string;
     attachmentCount?: number;
+    systemReserved?: boolean;
   }) {
+    // 系统保留库不允许删除：它承担本地根目录落盘与其它本地库的迁移兜底
+    if (policy.systemReserved) {
+      toast('系统保留的本地存储库不能删除', 'error');
+      return;
+    }
     const others = policyList.filter((item) => item.id !== policy.id);
     setPolicyDeleteTarget({
       id: policy.id,
@@ -754,8 +750,9 @@ function AttachmentsPageInner() {
     !!detail && isImage(detail.mimeType) && detail.visibility !== 'private' && !detail.deletedAt;
 
   // 可在详情里直接复制的尺寸档位：只保留小于原图宽度的档位
+  // 本地库由服务端 sharp 生成，OSS / COS / OBS 由对象存储原生图片处理生成
   const detailVariantWidths =
-    detail && detailPreviewable && isBitmapUrl(detail.url)
+    detail && detailPreviewable && canVariant(detail.url, detail.storage)
       ? VARIANT_WIDTHS.filter((width) => !detail.width || width < detail.width)
       : [];
 
@@ -767,7 +764,11 @@ function AttachmentsPageInner() {
       return;
     }
     let cancelled = false;
-    const params = new URLSearchParams({ url: detail.url, widths: detailWidthKey });
+    const params = new URLSearchParams({
+      url: detail.url,
+      widths: detailWidthKey,
+      storage: detail.storage ?? '',
+    });
     fetch(`/api/console/attachments/variant-meta?${params.toString()}`)
       .then((res) => (res.ok ? res.json() : null))
       .then(
@@ -795,8 +796,14 @@ function AttachmentsPageInner() {
 
   // 尺寸预览当前选中的地址与说明（null 表示原图）
   const detailVariantActive =
-    detail && detailSize ? variantUrl(detail.url, detailSize) : null;
+    detail && detailSize ? variantUrl(detail.url, detailSize, detail.storage) : null;
   const detailActiveUrl = detailVariantActive ?? detail?.url ?? '';
+  // 详情里展示 / 复制的变体地址：站内代理是相对路径，补上当前站点域名
+  const detailActiveDisplayUrl = /^https?:\/\//i.test(detailActiveUrl)
+    ? detailActiveUrl
+    : typeof window !== 'undefined'
+      ? `${window.location.origin}${detailActiveUrl}`
+      : detailActiveUrl;
   const detailActiveHeight =
     detail && detailSize && detail.width && detail.height
       ? Math.round((detail.height * detailSize) / detail.width)
@@ -946,7 +953,7 @@ function AttachmentsPageInner() {
                     )}
                     {policy.isDefault && (
                       <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-                        已激活
+                        默认
                       </span>
                     )}
                     {!policy.enabled && (
@@ -965,22 +972,6 @@ function AttachmentsPageInner() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-xs text-fg-muted">优先级 {policy.priority}</span>
-                  {!policy.isDefault && (
-                    <button
-                      type="button"
-                      onClick={() => void activatePolicy(policy)}
-                      disabled={activatingPolicyId === policy.id}
-                      title="激活为上传默认存储库"
-                      aria-label={`激活存储库 ${policy.displayName}`}
-                      className="rounded border border-line p-1.5 text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-90 disabled:opacity-50"
-                    >
-                      {activatingPolicyId === policy.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Power className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => void testPolicy(policy)}
@@ -1007,8 +998,14 @@ function AttachmentsPageInner() {
                   <button
                     type="button"
                     onClick={() => openDeletePolicy(policy)}
-                    disabled={policyList.length <= 1}
-                    title={policyList.length <= 1 ? '至少保留一条存储库' : '删除存储库'}
+                    disabled={policyList.length <= 1 || policy.systemReserved}
+                    title={
+                      policy.systemReserved
+                        ? '系统保留的本地存储库不能删除'
+                        : policyList.length <= 1
+                          ? '至少保留一条存储库'
+                          : '删除存储库'
+                    }
                     aria-label={`删除存储库 ${policy.displayName}`}
                     className="rounded border border-line p-1.5 text-fg-muted transition-all duration-200 hover:border-red-300 hover:text-red-500 active:scale-90 disabled:opacity-40"
                   >
@@ -1100,7 +1097,7 @@ function AttachmentsPageInner() {
           ]}
         />
 
-        {/* 存储后端筛选：只列实际出现过的后端 */}
+        {/* 存储库筛选：按具体存储库列出（同一个后端下的多个库分开显示） */}
         <Select
           value={storage}
           onChange={(next) => {
@@ -1112,8 +1109,8 @@ function AttachmentsPageInner() {
           options={[
             { value: '', label: '全部存储' },
             ...storages.map((item) => ({
-              value: item.storage,
-              label: `${item.storage === 'local' ? '本地存储' : item.storage}（${item.count}）`,
+              value: item.policyId || 'none',
+              label: `${item.displayName}（${item.count}）`,
             })),
           ]}
         />
@@ -1315,32 +1312,32 @@ function AttachmentsPageInner() {
                         {item.width && item.height ? `${item.width}×${item.height}` : '—'}
                       </td>
                       <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-fg-muted xl:table-cell">
-                        {storageLabel(item.storage)}
+                        {attachmentStorageLabel(item)}
                       </td>
                       <td className="hidden max-w-[120px] truncate px-3 py-2 text-xs text-fg-muted md:table-cell">
                         {item.uploader?.displayName || item.uploader?.username || '—'}
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1">
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
                           {used && (
-                            <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            <span className="shrink-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white">
                               使用中
                             </span>
                           )}
                           {isPrivate && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
+                            <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
                               <Lock className="h-2.5 w-2.5" />
                               私密
                             </span>
                           )}
                           {!used && !isPrivate && (
-                            <span className="rounded border border-line px-1.5 py-0.5 text-[10px] text-fg-muted">
+                            <span className="shrink-0 whitespace-nowrap rounded border border-line px-1.5 py-0.5 text-[10px] text-fg-muted">
                               公开
                             </span>
                           )}
                           {item.cleanupExempt && (
                             <span
-                              className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700"
+                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700"
                               title="已豁免自动清理 不会被孤儿清理与回收站过期删除"
                             >
                               <ShieldCheck className="h-2.5 w-2.5" />
@@ -1578,7 +1575,7 @@ function AttachmentsPageInner() {
                   label="尺寸"
                   value={detail.width && detail.height ? `${detail.width}×${detail.height}` : '—'}
                 />
-                <DetailRow label="存储" value={storageLabel(detail.storage)} />
+                <DetailRow label="存储" value={attachmentStorageLabel(detail)} />
                 <DetailRow
                   label="上传者"
                   value={detail.uploader?.displayName || detail.uploader?.username || '—'}
@@ -1655,33 +1652,38 @@ function AttachmentsPageInner() {
                         </p>
                         <p
                           className="truncate font-mono text-[10px] text-fg-muted"
-                          title={detailActiveUrl}
+                          title={detailActiveDisplayUrl}
                         >
-                          {detailActiveUrl}
+                          {detailActiveDisplayUrl}
                         </p>
                       </div>
                       <CopyButton
-                        text={detailActiveUrl}
+                        text={detailActiveDisplayUrl}
                         label="URL"
                         className="shrink-0 text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
                       />
                     </div>
 
                     <p className="mt-2 text-[11px] text-fg-muted">
-                      预览按实际像素比例展示 小尺寸会明显更小 变体为 WebP 首次访问自动生成并缓存
+                      {detail && /^https?:\/\//i.test(detail.url)
+                        ? isNativeVariantStorage(detail.storage)
+                          ? '预览按实际像素比例展示 小尺寸会明显更小 变体由对象存储原生处理生成 WebP'
+                          : '预览按实际像素比例展示 小尺寸会明显更小 该存储无原生图片处理 变体由站内代理生成 WebP'
+                        : '预览按实际像素比例展示 小尺寸会明显更小 变体为 WebP 首次访问自动生成并缓存'}
                     </p>
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3">
-              <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
-                <span className="truncate font-mono" title={detail.url}>
-                  {detail.url}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3 sm:flex-nowrap">
+              <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-fg-muted">
+                {/* 跟随尺寸切换：显示当前档位的地址（含域名与尺寸参数），未选档位时是原图地址 */}
+                <span className="min-w-0 flex-1 truncate font-mono" title={detailActiveDisplayUrl}>
+                  {detailActiveDisplayUrl}
                 </span>
                 <CopyButton
-                  text={detail.url}
+                  text={detailActiveDisplayUrl}
                   label="URL"
                   className="shrink-0 text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary"
                 />
@@ -1689,7 +1691,7 @@ function AttachmentsPageInner() {
               <button
                 type="button"
                 onClick={() => setDetail(null)}
-                className="rounded border border-line px-3 py-1.5 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+                className="shrink-0 rounded border border-line px-3 py-1.5 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
               >
                 关闭
               </button>
@@ -1751,6 +1753,7 @@ function AttachmentsPageInner() {
         open={uploadOpen}
         multiple
         title="上传附件"
+        scene="attachment"
         showLibrary={false}
         showUrlImport
         onSelect={(_url, source) => {

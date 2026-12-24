@@ -5,15 +5,12 @@
 // 鉴权、类型嗅探、存储提供者、落盘与落库回滚统一由 lib/upload/handler.ts + service.ts 处理
 import { NextRequest } from 'next/server';
 import { handleUpload } from '@/lib/upload/handler';
-import type { UploadScene } from '@/lib/upload/service';
+import { normalizeUploadScene } from '@/lib/upload/service';
 
 export const runtime = 'nodejs';
-
-const CONSOLE_SCENES: UploadScene[] = ['attachment', 'gallery', 'friend_link', 'moment', 'post'];
 
 export async function POST(req: NextRequest) {
   const raw = new URL(req.url).searchParams.get('scene');
   if (raw === 'comment') return handleUpload(req, 'comment');
-  const scene = CONSOLE_SCENES.find((item) => item === raw) ?? 'attachment';
-  return handleUpload(req, scene);
+  return handleUpload(req, normalizeUploadScene(raw, 'attachment'));
 }

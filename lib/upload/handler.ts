@@ -13,6 +13,7 @@ import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
 import { acceptUpload } from '@/lib/upload/accept';
 import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
+import { normalizeUploadScene } from '@/lib/upload/service';
 import type { AttachmentVisibility, UploadScene } from '@/lib/upload/service';
 
 async function readForm(req: NextRequest): Promise<FormData | Response> {
@@ -59,6 +60,9 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
       return NextResponse.json({ error: '缺少 file 字段' }, { status: 400 });
     }
 
+    // 目标存储库：设置里评论场景指定的库，未配置时按优先级（0 最高）自动选
+    const policy = await resolveRequestedPolicy(null, 'comment');
+
     const result = await acceptUpload({
       buffer: Buffer.from(await file.arrayBuffer()),
       filename: file.name || 'image',
@@ -66,6 +70,7 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
       scene: 'comment',
       uploaderId: session?.user?.id ?? null,
       commentMaxMb: config.uploadMaxSize,
+      policyId: policy.policyId,
     });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({ url: result.url }, { status: 201 });
@@ -83,15 +88,17 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
   }
 
   const session = await auth();
+  // 表单里的场景可能是插件页面场景（plugin:admin:<slug>:<path>）或内置场景，优先使用表单声明
+  const resolvedScene = normalizeUploadScene(String(form.get('scene') ?? ''), scene);
   // 目标存储库：上传弹窗显式选择优先，其次是该场景配置的存储库，都没有按优先级自动选
-  const policy = await resolveRequestedPolicy(String(form.get('policyId') ?? '') || null, scene);
+  const policy = await resolveRequestedPolicy(String(form.get('policyId') ?? '') || null, resolvedScene);
   if (policy.error) return NextResponse.json({ error: policy.error }, { status: 400 });
 
   const result = await acceptUpload({
     buffer: Buffer.from(await file.arrayBuffer()),
     filename: file.name || 'upload',
     declaredMime: file.type,
-    scene,
+    scene: resolvedScene,
     sceneFolder: String(form.get('folder') ?? '').slice(0, 80),
     uploaderId: session?.user?.id ?? null,
     // 私有附件需要签名地址访问，仅后台显式选择时才使用

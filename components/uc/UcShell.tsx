@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
+import UploadBridge from '@/components/shared/UploadBridge';
 import {
   Activity,
   Bell,
@@ -314,6 +315,7 @@ export default function UcShell({
           {children}
         </div>
       </main>
+      <UploadBridge />
     </div>
   );
 }

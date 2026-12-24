@@ -133,6 +133,12 @@ const settingSchema = z
     storagePolicyFriendLink: z.string().max(64).optional().nullable(),
     storagePolicyMoment: z.string().max(64).optional().nullable(),
     storagePolicyPost: z.string().max(64).optional().nullable(),
+    // 普通附件（附件库上传 / 页面图片）单独指定的存储库
+    storagePolicyOther: z.string().max(64).optional().nullable(),
+    // 评论图片单独指定的存储库
+    storagePolicyComment: z.string().max(64).optional().nullable(),
+    // 插件页面场景指定的存储库：JSON 对象（sceneKey → 存储库 ID）
+    storagePolicyScenes: z.string().max(8000).optional().nullable(),
     // 全站附件存储配额（MB，0 表示不限制）
     storageQuotaMb: z.number().int().min(0).max(1048576).optional(),
     uploadDedupeEnabled: z.boolean().optional(),
@@ -243,6 +249,9 @@ export async function PUT(req: NextRequest) {
       'storagePolicyFriendLink',
       'storagePolicyMoment',
       'storagePolicyPost',
+      'storagePolicyOther',
+      'storagePolicyComment',
+      'storagePolicyScenes',
     ] as const) {
       if (data[key] === '') data[key] = null;
     }

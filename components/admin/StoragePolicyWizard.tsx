@@ -19,6 +19,9 @@ interface DriverMeta {
 
 interface PluginProviderMeta {
   name: string;
+  label?: string;
+  description?: string;
+  fields?: StorageDriverField[];
   pluginSlug: string;
 }
 
@@ -91,10 +94,14 @@ export default function StoragePolicyWizard({
         );
         if (!alive) return;
         const list = Array.isArray(data.drivers) ? data.drivers : [];
+        const pluginList = Array.isArray(data.providers) ? data.providers : [];
         setDrivers(list);
-        setPlugins(Array.isArray(data.providers) ? data.providers : []);
+        setPlugins(pluginList);
         if (editMode && policy) {
-          const fields = list.find((item) => item.key === policy.provider)?.fields ?? [];
+          const fields =
+            list.find((item) => item.key === policy.provider)?.fields ??
+            pluginList.find((item) => item.name === policy.provider)?.fields ??
+            [];
           setConfig(seedConfig(fields, policy.config));
         }
       } catch (err) {
@@ -112,14 +119,22 @@ export default function StoragePolicyWizard({
     () => drivers.find((item) => item.key === provider) ?? null,
     [drivers, provider]
   );
+  const activePlugin = useMemo(
+    () => plugins.find((item) => item.name === provider) ?? null,
+    [plugins, provider]
+  );
+  /** 当前后端可渲染的配置字段：内置驱动取自身声明，插件提供者取插件声明的字段 */
+  const activeFields = activeDriver?.fields ?? activePlugin?.fields ?? [];
   /** 本地策略表单按 Halo 的顺序排：显示名称 → 存储位置 → 单文件大小 → 文件类型 → 命名 */
   const haloLocal = provider === 'local';
 
-  /** 选择后端类型：内置驱动按字段默认值初始化配置，本地与插件后端没有额外字段 */
+  /** 选择后端类型：按字段声明（内置驱动或插件类型）的默认值初始化配置 */
   function chooseProvider(key: string) {
     const driver = drivers.find((item) => item.key === key) ?? null;
+    const plugin = plugins.find((item) => item.name === key) ?? null;
+    const fields = driver?.fields ?? plugin?.fields ?? [];
     setProvider(key);
-    setConfig(seedConfig(driver?.fields ?? []));
+    setConfig(seedConfig(fields));
     setStep('form');
     setError('');
     setTestResult(null);
@@ -130,7 +145,7 @@ export default function StoragePolicyWizard({
     const driver = drivers.find((item) => item.key === key);
     if (driver) return driver.label;
     const plugin = plugins.find((item) => item.name === key);
-    return plugin ? `${plugin.name}（${plugin.pluginSlug}）` : key;
+    return plugin ? `${plugin.label || plugin.name}（${plugin.pluginSlug}）` : key;
   }
 
   async function handleSave() {
@@ -232,9 +247,9 @@ export default function StoragePolicyWizard({
                 <Plug className="h-4 w-4" />
               </span>
               <span className="min-w-0">
-                <span className="block text-sm font-medium">{plugin.name}</span>
+                <span className="block text-sm font-medium">{plugin.label || plugin.name}</span>
                 <span className="mt-0.5 block text-xs leading-relaxed text-fg-muted">
-                  插件提供者 {plugin.pluginSlug}
+                  {plugin.description || `插件存储库类型 · ${plugin.pluginSlug}`}
                 </span>
               </span>
             </button>
@@ -287,7 +302,7 @@ export default function StoragePolicyWizard({
         </div>
       )}
 
-      {activeDriver?.fields.map((field) => {
+      {activeFields.map((field) => {
         // 随机文件名长度只在「随机字符串」方式下需要
         if (
           haloLocal &&
@@ -359,7 +374,13 @@ export default function StoragePolicyWizard({
             </div>
           ) : (
             <input
-              type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'}
+              type={
+                field.type === 'password' || field.secret
+                  ? 'password'
+                  : field.type === 'number'
+                    ? 'number'
+                    : 'text'
+              }
               value={config[field.key] ?? ''}
               onChange={(e) => {
                 setConfig((form) => ({ ...form, [field.key]: e.target.value }));

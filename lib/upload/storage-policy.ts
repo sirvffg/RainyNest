@@ -9,7 +9,11 @@ import { randomUUID } from 'node:crypto';
 import type { SiteSetting } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
+import {
+  getAttachmentStorageProviders,
+  type PluginAttachmentStorage,
+  type PluginStorageField,
+} from '@/lib/plugin/engine';
 import {
   getBuiltinDriver,
   isBuiltinProvider,
@@ -64,14 +68,19 @@ function parsePolicyConfig(raw: string | null | undefined): StorageConfig {
   }
 }
 
+/** 已注册的插件提供者列表（失败返回空，不让存储页崩掉） */
+async function pluginProviders(): Promise<PluginAttachmentStorage[]> {
+  try {
+    return await getAttachmentStorageProviders();
+  } catch {
+    return [];
+  }
+}
+
 /** 已注册的插件提供者名称集合 */
 async function pluginProviderNames(): Promise<Set<string>> {
-  try {
-    const providers = await getAttachmentStorageProviders();
-    return new Set(providers.map((provider) => provider.name));
-  } catch {
-    return new Set();
-  }
+  const providers = await pluginProviders();
+  return new Set(providers.map((provider) => provider.name));
 }
 
 /** 提供者可不可用：本地恒可用，内置驱动恒可用，插件提供者要求已注册 */
@@ -79,9 +88,83 @@ function isProviderAvailable(provider: string, plugins: Set<string>): boolean {
   return provider === LOCAL_PROVIDER || isBuiltinProvider(provider) || plugins.has(provider);
 }
 
+/** 查找插件提供者的字段声明与校验函数 */
+function findPluginProvider(
+  providers: PluginAttachmentStorage[],
+  provider: string
+): PluginAttachmentStorage | null {
+  return providers.find((item) => item.name === provider) ?? null;
+}
+
+/** 脱敏策略配置：内置后端复用原有脱敏；插件提供者按字段里的 secret 标记清空密钥 */
+function maskPolicyConfig(
+  provider: string,
+  config: StorageConfig,
+  plugin?: PluginAttachmentStorage | null
+): StorageConfig {
+  if (isBuiltinProvider(provider)) return maskBuiltinConfig(provider, config);
+  const fields = plugin?.fields;
+  if (!fields || fields.length === 0) return {};
+  const masked: StorageConfig = {};
+  for (const field of fields) {
+    if (!(field.key in config)) continue;
+    masked[field.key] = field.secret ? '' : (config[field.key] ?? '');
+  }
+  return masked;
+}
+
+/**
+ * 合并插件提供者提交的配置：只接受字段声明里出现过的键；
+ * 密钥字段留空表示保留已保存的原值；取消勾选 / 清空非密钥字段直接生效。
+ */
+function mergePluginConfig(
+  fields: PluginStorageField[] | undefined,
+  saved: StorageConfig,
+  submitted: StorageConfig
+): StorageConfig {
+  if (!fields || fields.length === 0) return {};
+  const merged: StorageConfig = {};
+  for (const field of fields) {
+    const next = submitted[field.key];
+    if (field.secret && (!next || !String(next).trim())) {
+      if (saved[field.key]) merged[field.key] = saved[field.key];
+      continue;
+    }
+    if (next === undefined) {
+      if (saved[field.key] !== undefined) merged[field.key] = saved[field.key];
+      continue;
+    }
+    merged[field.key] = String(next);
+  }
+  return merged;
+}
+
+/** 校验插件提供者配置：先看必填字段，再调用插件自己的 validate */
+function validatePluginConfig(
+  plugin: PluginAttachmentStorage | null | undefined,
+  fields: PluginStorageField[] | undefined,
+  config: StorageConfig
+): string | null {
+  for (const field of fields ?? []) {
+    if (!field.required) continue;
+    if (!String(config[field.key] ?? '').trim()) {
+      return `请填写「${field.label}」`;
+    }
+  }
+  if (plugin?.validate) {
+    try {
+      const error = plugin.validate(config);
+      if (error) return error;
+    } catch (err) {
+      return err instanceof Error ? err.message : '存储库配置校验失败';
+    }
+  }
+  return null;
+}
+
 /**
  * 补齐策略记录：
- * 1. 库里一条策略都没有时插入默认本地策略（本地也可配置，后续允许再建多条）；
+ * 1. 系统保留的本地库（name=local）始终存在：初始化时自动建一条，之后被误删也会补回；
  * 2. 已注册但库里没有记录的插件提供者补一条启用策略（默认最低优先级）。
  */
 export async function ensureStoragePolicies(): Promise<void> {
@@ -95,14 +178,15 @@ export async function ensureStoragePolicies(): Promise<void> {
   const existing = await db.storagePolicy.findMany({ select: { name: true, provider: true } });
   const names = new Set(existing.map((row) => row.name));
 
-  if (existing.length === 0) {
+  // 系统保留库：没有就补一条（首条策略同时设为默认），保证本地根目录库始终可用
+  if (!existing.some((row) => row.provider === LOCAL_PROVIDER && row.name === LOCAL_PROVIDER)) {
     await db.storagePolicy
       .create({
         data: {
           name: LOCAL_PROVIDER,
           displayName: '本地存储',
           provider: LOCAL_PROVIDER,
-          isDefault: true,
+          isDefault: existing.length === 0,
           enabled: true,
           priority: 0,
         },
@@ -112,27 +196,31 @@ export async function ensureStoragePolicies(): Promise<void> {
   }
 
   for (const provider of providers) {
-    if (names.has(provider.name)) continue;
+    // 声明了必填配置字段的存储库类型不自动建库：需要管理员在「附件库 → 新建存储库」里填完配置再创建
+    if (provider.fields?.some((field) => field.required)) continue;
+    const policyName = `${provider.pluginSlug}:${provider.name}`;
+    if (names.has(policyName)) continue;
     await db.storagePolicy
       .create({
         data: {
           // 插件提供者可能同名，名称里带上插件 slug 保证唯一
-          name: `${provider.pluginSlug}:${provider.name}`,
-          displayName: provider.name,
+          name: policyName,
+          displayName: provider.label || provider.name,
           provider: provider.name,
           enabled: true,
           priority: 10,
         },
       })
       .catch((err) => console.error('[storage-policy] 初始化插件策略失败:', err));
-    names.add(`${provider.pluginSlug}:${provider.name}`);
+    names.add(policyName);
   }
 }
 
 /** 列出所有策略（含提供者可用状态），供后台展示与上传解析共用 */
 export async function listStoragePolicies(): Promise<StoragePolicyView[]> {
   await ensureStoragePolicies();
-  const plugins = await pluginProviderNames();
+  const providers = await pluginProviders();
+  const plugins = new Set(providers.map((provider) => provider.name));
   const rows = await db.storagePolicy.findMany({
     orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
   });
@@ -144,29 +232,33 @@ export async function listStoragePolicies(): Promise<StoragePolicyView[]> {
   for (const item of grouped) {
     if (item.policyId) counts.set(item.policyId, item._count._all);
   }
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    displayName: row.displayName,
-    provider: row.provider,
-    config: maskBuiltinConfig(row.provider, parsePolicyConfig(row.config)),
-    maxSize: row.maxSize,
-    isDefault: row.isDefault,
-    enabled: row.enabled,
-    priority: row.priority,
-    available: isProviderAvailable(row.provider, plugins),
-    attachmentCount: counts.get(row.id) ?? 0,
-    // 初始化时插入的根目录本地库（name=local）：系统保留库，按场景自动分目录
-    systemReserved: row.provider === LOCAL_PROVIDER && row.name === LOCAL_PROVIDER,
-  }));
+  return rows.map((row) => {
+    const plugin = isBuiltinProvider(row.provider)
+      ? null
+      : findPluginProvider(providers, row.provider);
+    return {
+      id: row.id,
+      name: row.name,
+      displayName: row.displayName,
+      provider: row.provider,
+      config: maskPolicyConfig(row.provider, parsePolicyConfig(row.config), plugin),
+      maxSize: row.maxSize,
+      isDefault: row.isDefault,
+      enabled: row.enabled,
+      priority: row.priority,
+      available: isProviderAvailable(row.provider, plugins),
+      attachmentCount: counts.get(row.id) ?? 0,
+      // 初始化时插入的根目录本地库（name=local）：系统保留库，按场景自动分目录
+      systemReserved: row.provider === LOCAL_PROVIDER && row.name === LOCAL_PROVIDER,
+    };
+  });
 }
 
 /**
  * 解析本次上传的唯一目标存储库：
  * 1. 显式指定的策略（上传弹窗选择 / 场景配置）且启用可用时优先；
- * 2. 没有就用存储库列表里「已激活」的那条；
- * 3. 都没有就取启用可用策略里优先级最高的一条（优先级数字越小越优先，0 最高）；
- * 4. 什么都没有就写本地磁盘。
+ * 2. 没有就取启用可用策略里优先级最高的一条（优先级数字越小越优先，0 最高）；
+ * 3. 什么都没有就写本地磁盘。
  * 上传只写入这一个后端，失败直接报错，不再顺延到其它云端。
  */
 export async function resolveUploadTarget(
@@ -186,9 +278,6 @@ export async function resolveUploadTarget(
   });
   const preferred = preferredPolicyId ? usable.find((row) => row.id === preferredPolicyId) : null;
   if (preferred) return toAttempt(preferred);
-  // 存储库列表里「已激活」的那条：没显式选库时用它
-  const activated = usable.find((row) => row.isDefault);
-  if (activated) return toAttempt(activated);
   const top = usable[0];
   if (top) return toAttempt(top);
   return { policyId: null, providerName: LOCAL_PROVIDER, maxSize: 0, config: {} };
@@ -215,23 +304,37 @@ export async function findPolicyConfigForStorage(
 
 /**
  * 测试连接用的配置：编辑已有策略时把表单值合并到已保存配置（密钥留空保留原值），
- * 新建时直接使用表单值；插件提供者不需要配置，只校验是否已注册。
+ * 新建时直接使用表单值；插件提供者按字段声明合并并校验。
  */
 export async function resolveTestProviderConfig(
   provider: string,
   config: Record<string, string>,
   policyId?: string
 ): Promise<{ provider: string; config: StorageConfig }> {
+  const providers = await pluginProviders();
   if (!policyId) {
     if (provider !== LOCAL_PROVIDER && !isBuiltinProvider(provider)) {
-      const plugins = await pluginProviderNames();
-      if (!plugins.has(provider)) throw new Error('提供者未注册');
+      const plugin = findPluginProvider(providers, provider);
+      if (!plugin) throw new Error('提供者未注册');
+      if (plugin.fields && plugin.fields.length > 0) {
+        const merged = mergePluginConfig(plugin.fields, {}, config);
+        const error = validatePluginConfig(plugin, plugin.fields, merged);
+        if (error) throw new Error(error);
+        return { provider, config: merged };
+      }
     }
     return { provider, config };
   }
   const row = await db.storagePolicy.findUnique({ where: { id: policyId } });
   if (!row) throw new Error('策略不存在');
-  if (!isBuiltinProvider(row.provider)) return { provider: row.provider, config: {} };
+  if (!isBuiltinProvider(row.provider)) {
+    const plugin = findPluginProvider(providers, row.provider);
+    if (!plugin) throw new Error('提供者未注册');
+    const merged = mergePluginConfig(plugin.fields, parsePolicyConfig(row.config), config);
+    const error = validatePluginConfig(plugin, plugin.fields, merged);
+    if (error) throw new Error(error);
+    return { provider: row.provider, config: merged };
+  }
   const merged = mergeBuiltinConfig(row.provider, parsePolicyConfig(row.config), config);
   const error = validateBuiltinConfig(row.provider, merged);
   if (error) throw new Error(error);
@@ -265,11 +368,29 @@ export async function resolveRequestedPolicy(
 }
 
 /** 支持在设置里单独指定存储库的上传场景 */
-export type ScenePolicyScene = 'gallery' | 'friend_link' | 'moment' | 'post';
+export type ScenePolicyScene = 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post' | 'comment';
+
+/** 解析插件页面场景映射（storagePolicyScenes 存 JSON 对象：sceneKey → 存储库 ID） */
+export function parseScenePolicyMap(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const map: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) map[key] = value.trim();
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
 
 /** 读取某个场景配置的存储库 ID：未配置或非场景返回 null（表示按优先级自动选） */
 export function scenePolicyId(site: SiteSetting, scene?: string | null): string | null {
   switch (scene) {
+    case 'attachment':
+      return site.storagePolicyOther ?? null;
     case 'gallery':
       return site.storagePolicyGallery ?? null;
     case 'friend_link':
@@ -278,8 +399,15 @@ export function scenePolicyId(site: SiteSetting, scene?: string | null): string 
       return site.storagePolicyMoment ?? null;
     case 'post':
       return site.storagePolicyPost ?? null;
-    default:
-      return null;
+    case 'comment':
+      return site.storagePolicyComment ?? null;
+    default: {
+      if (!scene || !scene.startsWith('plugin:')) return null;
+      const map = parseScenePolicyMap(
+        (site as SiteSetting & { storagePolicyScenes?: string | null }).storagePolicyScenes
+      );
+      return map[scene] ?? null;
+    }
   }
 }
 
@@ -322,15 +450,24 @@ async function normalizeLocalSubdir(
 
 /** 新建 / 更新策略（只允许改已有提供者，避免写入不存在的后端） */
 export async function saveStoragePolicy(input: StoragePolicyInput): Promise<StoragePolicyView> {
+  const providers = await pluginProviders();
   if (input.id) {
     const row = await db.storagePolicy.findUnique({ where: { id: input.id } });
     if (!row) throw new Error('存储库不存在');
-    // 内置后端的配置：合并提交值，密钥留空保留原值，合并后重新校验
+    const plugin = isBuiltinProvider(row.provider)
+      ? null
+      : findPluginProvider(providers, row.provider);
+    // 配置：内置后端按内置字段合并校验；插件提供者按声明字段合并校验
     let nextConfig: string | undefined;
     if (isBuiltinProvider(row.provider) && input.config) {
       let merged = mergeBuiltinConfig(row.provider, parsePolicyConfig(row.config), input.config);
       if (row.provider === LOCAL_PROVIDER) merged = await normalizeLocalSubdir(merged, row.id);
       const error = validateBuiltinConfig(row.provider, merged);
+      if (error) throw new Error(error);
+      nextConfig = JSON.stringify(merged);
+    } else if (!isBuiltinProvider(row.provider) && input.config && plugin?.fields?.length) {
+      const merged = mergePluginConfig(plugin.fields, parsePolicyConfig(row.config), input.config);
+      const error = validatePluginConfig(plugin, plugin.fields, merged);
       if (error) throw new Error(error);
       nextConfig = JSON.stringify(merged);
     }
@@ -349,7 +486,7 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
       name: updated.name,
       displayName: updated.displayName,
       provider: updated.provider,
-      config: maskBuiltinConfig(updated.provider, parsePolicyConfig(updated.config)),
+      config: maskPolicyConfig(updated.provider, parsePolicyConfig(updated.config), plugin),
       maxSize: updated.maxSize,
       isDefault: updated.isDefault,
       enabled: updated.enabled,
@@ -362,8 +499,10 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
 
   const provider = (input.provider || '').trim();
   if (!provider) throw new Error('缺少提供者');
-  const plugins = await pluginProviderNames();
-  if (!isProviderAvailable(provider, plugins)) throw new Error('提供者未注册');
+  if (!isProviderAvailable(provider, new Set(providers.map((item) => item.name)))) {
+    throw new Error('提供者未注册');
+  }
+  const plugin = isBuiltinProvider(provider) ? null : findPluginProvider(providers, provider);
 
   let storedConfig: StorageConfig = {};
   if (isBuiltinProvider(provider)) {
@@ -377,12 +516,24 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
     if (provider === LOCAL_PROVIDER) storedConfig = await normalizeLocalSubdir(storedConfig);
     const error = validateBuiltinConfig(provider, storedConfig);
     if (error) throw new Error(error);
+  } else if (plugin?.fields?.length) {
+    const seeded: StorageConfig = {};
+    for (const field of plugin.fields) {
+      if (field.defaultValue) seeded[field.key] = field.defaultValue;
+    }
+    storedConfig = mergePluginConfig(plugin.fields, seeded, input.config ?? {});
+    const error = validatePluginConfig(plugin, plugin.fields, storedConfig);
+    if (error) throw new Error(error);
   }
 
   const created = await db.storagePolicy.create({
     data: {
       name: input.name?.trim() || `${provider}-${Date.now().toString(36)}`,
-      displayName: input.displayName?.trim() || getBuiltinDriver(provider)?.label || provider,
+      displayName:
+        input.displayName?.trim() ||
+        getBuiltinDriver(provider)?.label ||
+        plugin?.label ||
+        provider,
       provider,
       config: JSON.stringify(storedConfig),
       maxSize: typeof input.maxSize === 'number' ? input.maxSize : 0,
@@ -395,7 +546,7 @@ export async function saveStoragePolicy(input: StoragePolicyInput): Promise<Stor
     name: created.name,
     displayName: created.displayName,
     provider: created.provider,
-    config: maskBuiltinConfig(created.provider, parsePolicyConfig(created.config)),
+    config: maskPolicyConfig(created.provider, parsePolicyConfig(created.config), plugin),
     maxSize: created.maxSize,
     isDefault: created.isDefault,
     enabled: created.enabled,

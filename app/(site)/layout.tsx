@@ -6,6 +6,7 @@ import Footer from '@/components/layout/Footer';
 import Sidebar from '@/components/layout/Sidebar';
 import LinkApplyLauncher from '@/components/link/LinkApplyLauncher';
 import CaptchaBridge from '@/components/shared/CaptchaBridge';
+import UploadBridge from '@/components/shared/UploadBridge';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { collectInjectFooter, collectHeaderActions } from '@/lib/plugin/ui';
@@ -95,6 +96,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
         </Template>
         <LinkApplyLauncher />
         <CaptchaBridge />
+        <UploadBridge />
         <MomarkEnhancer />
       </>
     );
@@ -113,6 +115,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
       {footerContent}
       <LinkApplyLauncher />
       <CaptchaBridge />
+      <UploadBridge />
       <MomarkEnhancer />
     </div>
   );

@@ -52,6 +52,18 @@ export function normalizeAlbumFolder(raw?: string): string {
   return name || 'album';
 }
 
+/** 初始化时预建的固定归档目录（相册子目录与年月目录仍在上传时按需创建） */
+const SCENE_UPLOAD_DIRS = ['other', 'gallery', 'friend_link', 'shuoshuo', 'posts', 'comments'] as const;
+
+/** 启动时预建上传目录结构：空站点也能直接看到分类目录 */
+export async function ensureUploadSceneDirs(): Promise<void> {
+  const root = uploadsDir();
+  await mkdir(root, { recursive: true });
+  await Promise.all(
+    SCENE_UPLOAD_DIRS.map((dir) => mkdir(path.join(root, dir), { recursive: true }))
+  );
+}
+
 /**
  * 本地上传的目录段：
  * - 策略配置了子目录：子目录 / comments（评论图）/ 年月，完全按存储库配置走；

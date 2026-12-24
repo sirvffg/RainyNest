@@ -1,6 +1,6 @@
 // app/api/upload/from-url/route.ts — 按 URL 下载远程文件到附件库（需要 photo:upload）
-// 附件页「URL 下载」专用：先 SSRF 校验并限体积下载，再走 acceptUpload 的统一校验与落库。
-// 目标存储库跟随后台「后台上传默认存储库」，不在这个入口单独选择。
+// 所有上传弹窗的「URL 下载」页签共用：先 SSRF 校验并限体积下载，再走 acceptUpload 的统一校验与落库。
+// 目标存储库与场景目录跟弹窗里选择的一致（相册图片仍落 gallery/<相册名>）。
 import { NextResponse, type NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
@@ -9,11 +9,15 @@ import { acceptUpload } from '@/lib/upload/accept';
 import { getMaxUploadSizeMb } from '@/lib/upload/policy';
 import { fetchRemoteFile } from '@/lib/upload/remote';
 import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
+import type { UploadScene } from '@/lib/upload/service';
 import { UnsafeUrlError } from '@/lib/link/safe-fetch';
 
 export const runtime = 'nodejs';
 /** 远端下载可能较慢，给足超时时间 */
 export const maxDuration = 60;
+
+/** 与统一上传入口一致的场景白名单 */
+const SCENES: UploadScene[] = ['attachment', 'gallery', 'friend_link', 'moment', 'post'];
 
 export async function POST(req: NextRequest) {
   const check = await requirePermission('photo:upload');
@@ -25,15 +29,20 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: '请求体不是合法 JSON' }, { status: 400 });
   }
-  const url = typeof (body as { url?: unknown })?.url === 'string' ? String((body as { url: string }).url).trim() : '';
+  const payload = body as Record<string, unknown> | null;
+  const url = typeof payload?.url === 'string' ? String(payload.url).trim() : '';
   if (!url) return NextResponse.json({ error: '缺少 url 字段' }, { status: 400 });
   const requestedPolicy =
-    typeof (body as { policyId?: unknown })?.policyId === 'string'
-      ? String((body as { policyId: string }).policyId).trim() || null
-      : null;
+    typeof payload?.policyId === 'string' ? String(payload.policyId).trim() || null : null;
+  // 场景与场景目录：与弹窗里的本地/分片上传保持一致
+  const sceneRaw = typeof payload?.scene === 'string' ? payload.scene : '';
+  const scene: UploadScene = SCENES.includes(sceneRaw as UploadScene)
+    ? (sceneRaw as UploadScene)
+    : 'attachment';
+  const sceneFolder = typeof payload?.folder === 'string' ? payload.folder.slice(0, 80) : '';
 
   // 先确定目标存储库：选错库直接 400，不必白下载一遍
-  const policy = await resolveRequestedPolicy(requestedPolicy);
+  const policy = await resolveRequestedPolicy(requestedPolicy, scene);
   if (policy.error) return NextResponse.json({ error: policy.error }, { status: 400 });
 
   const maxBytes = (await getMaxUploadSizeMb()) * 1024 * 1024;
@@ -55,7 +64,8 @@ export async function POST(req: NextRequest) {
     buffer: remote.buffer,
     filename: remote.filename,
     declaredMime: remote.mimeType,
-    scene: 'attachment',
+    scene,
+    sceneFolder,
     uploaderId: session?.user?.id ?? null,
     policyId: policy.policyId,
   });

@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/api-auth';
 import { getAttachmentStorageProviders } from '@/lib/plugin/engine';
+import { getPluginPageScenes } from '@/lib/plugin/page-scenes';
 import { listBuiltinDrivers } from '@/lib/upload/providers';
 import {
   findPolicyConfigForStorage,
@@ -21,20 +22,26 @@ export async function GET() {
   const check = await requirePermission('settings:view');
   if (check) return check;
 
-  const [policies, providers] = await Promise.all([
+  const [policies, providers, pluginScenes] = await Promise.all([
     listStoragePolicies(),
     getAttachmentStorageProviders().catch(() => []),
+    getPluginPageScenes().catch(() => []),
   ]);
   return NextResponse.json({
     policies,
     // 内置云端驱动：字段声明用于新建向导渲染表单（不含任何凭据）
     drivers: listBuiltinDrivers(),
-    // 已注册的插件提供者（local 与内置驱动之外的后端）
+    // 已注册的插件存储库类型：名称 / 说明 / 配置字段声明（不含任何凭据）
     providers: providers.map((provider) => ({
       name: provider.name,
+      label: provider.label ?? provider.name,
+      description: provider.description ?? '',
+      fields: provider.fields ?? [],
       pluginSlug: provider.pluginSlug,
       canDelete: Boolean(provider.delete),
     })),
+    // 声明了上传的插件页面场景：设置页按页面指定存储库
+    pluginScenes,
   });
 }
 

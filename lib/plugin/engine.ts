@@ -539,21 +539,105 @@ export async function runApiMiddlewares(req: Request): Promise<Response | null> 
   return result.status === 204 ? null : result;
 }
 
+/** 插件存储提供者配置表单字段：与内置驱动字段同构 */
+export interface PluginStorageField {
+  key: string;
+  label: string;
+  type?: 'text' | 'password' | 'select' | 'multiselect' | 'number';
+  placeholder?: string;
+  help?: string;
+  required?: boolean;
+  /** 密钥字段：接口只返回空字符串，编辑时留空表示保留原值 */
+  secret?: boolean;
+  options?: { value: string; label: string }[];
+  defaultValue?: string;
+}
+
+/** 传给插件提供者的上下文：当前存储库的配置（由管理员在后台填写） */
+export interface PluginStorageContext {
+  config: Record<string, string>;
+  policyId?: string | null;
+}
+
 /** 插件提供的附件存储提供者（带来源插件 slug，便于日志与冷却定位） */
-export type PluginAttachmentStorage = import('./types').AttachmentStorageProvider & {
+export interface PluginAttachmentStorage {
+  name: string;
+  /** 展示名称（缺省用 name） */
+  label?: string;
+  description?: string;
+  /** 配置字段声明：后台新建 / 编辑该类型存储库时按字段渲染表单并保存到策略 config */
+  fields?: PluginStorageField[];
+  upload: (
+    input: import('@/lib/upload/providers/types').AttachmentUploadInput,
+    context?: PluginStorageContext
+  ) => Promise<
+    import('@/lib/upload/providers/types').AttachmentStorageResult & {
+      id?: string;
+      name?: string;
+      size?: number;
+      meta?: Record<string, unknown>;
+    }
+  >;
+  delete?: (urlOrId: string, context?: PluginStorageContext) => Promise<boolean>;
+  /** 可选配置校验：返回错误文案，通过返回 null */
+  validate?: (config: Record<string, string>) => string | null;
   pluginSlug: string;
-};
+}
+
+/** 把插件手写的单个 provider 对象归一化成宿主内部结构 */
+function normalizePluginProvider(
+  raw: unknown,
+  pluginSlug: string
+): PluginAttachmentStorage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const name = typeof record.name === 'string' ? record.name.trim() : '';
+  if (!name || typeof record.upload !== 'function') return null;
+  const label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : undefined;
+  const description = typeof record.description === 'string' ? record.description : undefined;
+  const fields = Array.isArray(record.fields)
+    ? (record.fields as PluginStorageField[]).filter(
+        (field) =>
+          field && typeof field.key === 'string' && field.key.trim() && typeof field.label === 'string'
+      )
+    : undefined;
+  return {
+    name,
+    label,
+    description,
+    fields: fields && fields.length > 0 ? fields : undefined,
+    upload: record.upload as PluginAttachmentStorage['upload'],
+    delete: typeof record.delete === 'function' ? (record.delete as PluginAttachmentStorage['delete']) : undefined,
+    validate: typeof record.validate === 'function' ? (record.validate as PluginAttachmentStorage['validate']) : undefined,
+    pluginSlug,
+  };
+}
 
 /**
  * 附件存储提供者列表：按插件加载顺序返回全部提供者。
+ * 支持两种声明：attachmentStorage（单个，兼容旧写法）与 attachmentStorages（多个存储库类型）。
  * 上传只用目标策略对应的提供者（不再自动换下一个），删除时按记录里的 storage 名称回查。
  */
 export async function getAttachmentStorageProviders(): Promise<PluginAttachmentStorage[]> {
   if (!g.__rnPlugins) await bootPlugins();
   const providers: PluginAttachmentStorage[] = [];
+  const seen = new Set<string>();
   for (const plugin of g.__rnPlugins || []) {
-    const provider = plugin.handlers.attachmentStorage;
-    if (provider) providers.push({ ...provider, pluginSlug: plugin.slug });
+    const handlers = plugin.handlers as unknown as {
+      attachmentStorage?: unknown;
+      attachmentStorages?: unknown;
+    };
+    const rawList: unknown[] = [];
+    if (handlers.attachmentStorage) rawList.push(handlers.attachmentStorage);
+    if (Array.isArray(handlers.attachmentStorages)) rawList.push(...handlers.attachmentStorages);
+    for (const raw of rawList) {
+      const provider = normalizePluginProvider(raw, plugin.slug);
+      if (!provider) continue;
+      const key = `${plugin.slug}:${provider.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      providers.push(provider);
+    }
   }
   return providers;
 }

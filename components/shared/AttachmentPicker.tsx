@@ -49,9 +49,11 @@ export function AttachmentPickerBody({
   const [q, setQ] = useState('');
   const [keyword, setKeyword] = useState('');
   const [error, setError] = useState('');
-  /** 存储库筛选：空表示全部，其余按附件所属存储过滤 */
+  /** 存储库筛选：空表示全部，其余按存储库（策略 ID / none）过滤 */
   const [storage, setStorage] = useState('');
-  const [storages, setStorages] = useState<{ storage: string; count: number }[]>([]);
+  const [storages, setStorages] = useState<
+    { policyId: string; storage: string; displayName: string; count: number }[]
+  >([]);
 
   const load = useCallback(async (targetPage: number, search: string, targetStorage: string) => {
     setLoading(true);
@@ -63,12 +65,12 @@ export function AttachmentPickerBody({
         status: 'active',
       });
       if (search) params.set('q', search);
-      if (targetStorage) params.set('storage', targetStorage);
+      if (targetStorage) params.set('policy', targetStorage);
       const data = await api<{
         list: AttachmentPickerItem[];
         total: number;
         pages: number;
-        storages?: { storage: string; count: number }[];
+        storages?: { policyId: string; storage: string; displayName: string; count: number }[];
       }>(`/api/console/attachments?${params.toString()}`);
       setList(Array.isArray(data.list) ? data.list : []);
       setTotal(data.total ?? 0);
@@ -126,13 +128,14 @@ export function AttachmentPickerBody({
             全部
           </button>
           {storages.map((item) => {
-            const active = storage === item.storage;
+            const key = item.policyId || 'none';
+            const active = storage === key;
             return (
               <button
-                key={item.storage}
+                key={key}
                 type="button"
                 onClick={() => {
-                  setStorage(item.storage);
+                  setStorage(key);
                   setPage(1);
                 }}
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-all duration-200 active:scale-95 ${
@@ -141,7 +144,7 @@ export function AttachmentPickerBody({
                     : 'border-line text-fg-muted hover:border-primary/50 hover:text-fg'
                 }`}
               >
-                {item.storage === 'local' ? '本地存储' : item.storage}
+                {item.displayName}
                 <span className="text-fg-muted/70">{item.count}</span>
               </button>
             );

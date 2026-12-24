@@ -51,7 +51,27 @@ export type UploadScene =
   /** 说说：本地根目录库放 shuoshuo */
   | 'moment'
   /** 文章：本地根目录库按 posts/<年月> 归档 */
-  | 'post';
+  | 'post'
+  /** 声明了上传的插件页面场景：用于「设置 → 附件 → 存储」按页面指定存储库，本地目录按普通附件归档 */
+  | `plugin:${'admin' | 'uc' | 'frontend'}:${string}`;
+
+const CONSOLE_UPLOAD_SCENES = ['attachment', 'gallery', 'friend_link', 'moment', 'post'] as const;
+
+/** 归一化上传场景：只接受内置场景与插件页面场景，非法值回退到 fallback */
+export function normalizeUploadScene(
+  raw: string | null | undefined,
+  fallback: UploadScene = 'attachment'
+): UploadScene {
+  const value = String(raw ?? '').trim();
+  if (value === 'comment') return 'comment';
+  if ((CONSOLE_UPLOAD_SCENES as readonly string[]).includes(value)) {
+    return value as UploadScene;
+  }
+  if (/^plugin:(admin|uc|frontend):[a-z0-9-]+:.{0,160}$/i.test(value)) {
+    return value as UploadScene;
+  }
+  return fallback;
+}
 
 /** 附件状态：active 正常 | trashed 回收站 | delete_failed 物理删除失败待重试 */
 export type AttachmentStatus = 'active' | 'trashed' | 'delete_failed';
@@ -192,12 +212,15 @@ export async function probeStorageProvider(
   const started = Date.now();
   try {
     const result = await withTimeout(
-      provider.upload({
-        filename: 'rainynest-healthcheck.png',
-        mimeType: 'image/png',
-        size: PROBE_PNG.length,
-        buffer: PROBE_PNG,
-      }),
+      provider.upload(
+        {
+          filename: 'rainynest-healthcheck.png',
+          mimeType: 'image/png',
+          size: PROBE_PNG.length,
+          buffer: PROBE_PNG,
+        },
+        { config: config ?? {} }
+      ),
       `[upload] ${providerKey(provider)} 探测`
     );
     if (!result?.url || !isSafeStoredUrl(result.url)) {
@@ -213,7 +236,7 @@ export async function probeStorageProvider(
       };
     }
     const removed = await withTimeout(
-      provider.delete(result.url),
+      provider.delete(result.url, { config: config ?? {} }),
       `[upload] ${providerKey(provider)} 探测清理`
     ).catch(() => false);
     return {
@@ -539,7 +562,10 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   const localFolders = localSegments({
     subdir: isLocalTarget ? target.config?.subdir : undefined,
     monthFolder: isLocalTarget ? target.config?.monthFolder !== 'false' : true,
-    scene,
+    scene: (scene.startsWith('plugin:') ? 'attachment' : scene) as Exclude<
+      UploadScene,
+      `plugin:${string}`
+    >,
     folder: input.sceneFolder,
     now,
   });
@@ -629,12 +655,19 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
       return failUpload(new UploadProviderError('所选存储库的后端未注册 请检查插件是否仍在启用'));
     }
 
-    const task = provider.upload({
-      filename,
-      mimeType: input.mimeType,
-      size: buffer.length,
-      buffer,
-    });
+    const pluginContext = {
+      config: target.config ?? {},
+      policyId: target.policyId ?? null,
+    };
+    const task = provider.upload(
+      {
+        filename,
+        mimeType: input.mimeType,
+        size: buffer.length,
+        buffer,
+      },
+      pluginContext
+    );
     try {
       const result = await withTimeout(task, `[upload] ${providerKey(provider)} 上传`);
       if (!result?.url || !isSafeStoredUrl(result.url)) {
@@ -654,7 +687,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
         task
           .then(async (late) => {
             if (!late?.url || !provider.delete) return;
-            await provider.delete(late.url).catch(() => {});
+            await provider.delete(late.url, pluginContext).catch(() => {});
             console.warn(`[upload] 已清理超时后迟到的远端对象：${late.url}`);
           })
           .catch(() => {});
@@ -887,8 +920,9 @@ export async function findAttachmentReferences(url: string): Promise<AttachmentR
 
 /**
  * 批量判断附件是否仍被引用（附件库列表「使用中」标记用）。
- * 索引就绪时文章 / 页面 / 说说 / 评论改查 ContentUrl，一次索引查询覆盖整页 URL；
+ * 索引就绪时站内附件改查 ContentUrl，一次索引查询覆盖整页 URL；
  * 索引未就绪或地址无法归一化时，退回原来的批量 LIKE 查询。
+ * 远程存储（OSS / COS 等）的绝对地址不进索引，始终单独走 LIKE 判定。
  */
 export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
   const found = new Set<string>();
@@ -901,8 +935,8 @@ export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
     for (const url of list) if (haystack.includes(url)) found.add(url);
   };
 
-  const containsAny = (field: 'content' | 'images' | 'config') =>
-    list.map((url) => ({ [field]: { contains: url } }));
+  const containsAny = (field: 'content' | 'images' | 'config', target: string[] = list) =>
+    target.map((url) => ({ [field]: { contains: url } }));
 
   // 原始地址 → 归一化地址（用于索引查询）
   const normalizedMap = new Map<string, string>();
@@ -911,6 +945,8 @@ export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
     if (normalized) normalizedMap.set(url, normalized);
   }
   const indexReady = normalizedMap.size > 0 && (await isReferenceIndexReady().catch(() => false));
+  // 远程存储地址：归一化函数只收录 /uploads/，这里单独按绝对地址做包含匹配
+  const remoteList = list.filter((url) => /^https?:\/\//i.test(url));
 
   // 小表数据量小，始终直接查
   const smallTables = Promise.all([
@@ -952,6 +988,32 @@ export async function findReferencedUrls(urls: string[]): Promise<Set<string>> {
       for (const row of pages) mark([row.content]);
       for (const row of moments) mark([row.content, row.images]);
       for (const row of comments) mark([row.content]);
+    }
+
+    // 远程存储地址：索引里没有，按绝对地址直接匹配四张大表
+    if (remoteList.length > 0) {
+      const [remotePosts, remotePages, remoteMoments, remoteComments] = await Promise.all([
+        db.post.findMany({
+          where: { OR: [...containsAny('content', remoteList), { coverImage: { in: remoteList } }] },
+          select: { content: true, coverImage: true },
+        }),
+        db.page.findMany({
+          where: { OR: containsAny('content', remoteList) },
+          select: { content: true },
+        }),
+        db.moment.findMany({
+          where: { OR: [...containsAny('images', remoteList), ...containsAny('content', remoteList)] },
+          select: { content: true, images: true },
+        }),
+        db.comment.findMany({
+          where: { OR: containsAny('content', remoteList) },
+          select: { content: true },
+        }),
+      ]);
+      for (const row of remotePosts) mark([row.content, row.coverImage]);
+      for (const row of remotePages) mark([row.content]);
+      for (const row of remoteMoments) mark([row.content, row.images]);
+      for (const row of remoteComments) mark([row.content]);
     }
 
     const [photos, users, galleries, links, menus, settings, themes, plugins] = await smallTables;
@@ -1106,11 +1168,14 @@ async function removePhysicalFile(attachment: {
   }
   // 必须由写入时的同一个 provider 删除，否则远端对象会变成孤儿
   let provider: StorageProvider | undefined = providers.find((p) => p.name === attachment.storage);
+  const storageConfig = await findPolicyConfigForStorage(
+    attachment.storage,
+    attachment.policyId ?? null
+  ).catch(() => null);
   if (!provider && isBuiltinProvider(attachment.storage)) {
-    const config = await findPolicyConfigForStorage(attachment.storage, attachment.policyId ?? null);
-    if (!config) return { ok: false, status: 400, error: '存储策略已删除，无法确认远端对象地址' };
+    if (!storageConfig) return { ok: false, status: 400, error: '存储策略已删除，无法确认远端对象地址' };
     try {
-      provider = createBuiltinProvider(attachment.storage, config) ?? undefined;
+      provider = createBuiltinProvider(attachment.storage, storageConfig) ?? undefined;
     } catch (err) {
       return {
         ok: false,
@@ -1124,7 +1189,7 @@ async function removePhysicalFile(attachment: {
     return { ok: false, status: 400, error: '当前存储提供者不支持删除，请在其管理端清理' };
   }
   const deleted = await withTimeout(
-    provider.delete(attachment.url),
+    provider.delete(attachment.url, { config: storageConfig ?? {}, policyId: attachment.policyId ?? null }),
     `[upload] ${providerKey(provider)} 删除`
   ).catch((err) => {
     console.error('[upload] provider.delete failed:', err);
@@ -1397,14 +1462,17 @@ export async function cleanupPendingAttachments(
       if (row.url && row.storage !== LOCAL_PROVIDER) {
         providers ??= await getAttachmentStorageProviders().catch(() => []);
         let provider: StorageProvider | undefined = providers.find((item) => item.name === row.storage);
+        const config = await findPolicyConfigForStorage(row.storage, row.policyId).catch(() => null);
         if (!provider && isBuiltinProvider(row.storage)) {
-          const config = await findPolicyConfigForStorage(row.storage, row.policyId);
           if (config) {
             provider = createBuiltinProvider(row.storage, config) ?? undefined;
           }
         }
         if (provider?.delete) {
-          await withTimeout(provider.delete(row.url), `[upload] 清理 pending 远端对象`).catch(() => {});
+          await withTimeout(
+            provider.delete(row.url, { config: config ?? {}, policyId: row.policyId ?? null }),
+            `[upload] 清理 pending 远端对象`
+          ).catch(() => {});
         }
       }
 

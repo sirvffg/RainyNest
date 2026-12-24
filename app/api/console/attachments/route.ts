@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import type { Prisma } from '@prisma/client';
 import { requirePermission, requireSession, hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
+import { getBuiltinDriver } from '@/lib/upload/providers';
 import {
   backfillImageDimensions,
   deleteAttachment,
@@ -65,17 +66,40 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get('status') === 'trashed' ? 'trashed' : 'active';
   // 分类筛选：image / video / audio / document / archive / other
   const kind = (searchParams.get('kind') || '').trim();
-  // 存储后端筛选：local 或插件提供者名称
+  // 存储后端筛选：local 或插件提供者名称（兼容旧参数，按提供者过滤）
   const storage = (searchParams.get('storage') || '').trim();
+  // 存储库筛选：策略 ID；none 表示未关联存储库的历史附件
+  const policy = (searchParams.get('policy') || '').trim();
   const scene = (searchParams.get('scene') || '').trim();
   // 使用中筛选：used 仅被引用 | unused 仅未被引用（按当页做引用检查，total 为近似值）
   const usageFilter = (searchParams.get('usage') || '').trim();
+
+  // 系统保留的本地库（provider=local 且 name=local）：根目录下按场景分目录存放，
+  // 早期没有 policyId 的本地附件物理上也在这个库里，统一归到它名下
+  let systemLocalPolicyId: string | null = null;
+  try {
+    const systemLocal = await db.storagePolicy.findFirst({
+      where: { provider: 'local', name: 'local' },
+      select: { id: true },
+    });
+    systemLocalPolicyId = systemLocal?.id ?? null;
+  } catch {
+    /* 读取失败时按未关联处理 */
+  }
 
   const where: Prisma.AttachmentWhereInput = {
     status,
     ...(canSeeAll ? {} : { uploaderId: session?.user?.id ?? '__none__' }),
     ...(kind && KIND_FILTERS[kind] ? KIND_FILTERS[kind] : {}),
     ...(storage ? { storage } : {}),
+    ...(policy === 'none'
+      ? { policyId: null }
+      : policy
+        ? policy === systemLocalPolicyId
+          ? // 系统本地库：同时包含策略已关联与历史未关联的本地附件
+            { AND: [{ OR: [{ policyId: policy }, { policyId: null, storage: 'local' }] }] }
+          : { policyId: policy }
+        : {}),
     ...(scene === 'comment' || scene === 'attachment' ? { scene } : {}),
     ...(q
       ? {
@@ -91,20 +115,25 @@ export async function GET(req: NextRequest) {
   try {
     // 使用中筛选需要在拿到的候选里再做引用判断，所以多取一些候选（最多 180 条）
     const filterByUsage = usageFilter === 'used' || usageFilter === 'unused';
-    const [rows, total, activeCount, trashedCount, storageUsage, storages] = await Promise.all([
+    const [rows, total, activeCount, trashedCount, storageUsage, storageGroups, policyRows] = await Promise.all([
       db.attachment.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * size,
         take: filterByUsage ? size * 3 : size,
-        include: { uploader: { select: { displayName: true, username: true } } },
+        include: {
+          uploader: { select: { displayName: true, username: true } },
+          policy: { select: { displayName: true } },
+        },
       }),
       db.attachment.count({ where }),
       // 两个视图的计数都按当前筛选条件统计，便于前端显示回收站角标
       db.attachment.count({ where: { ...where, status: 'active' } }),
       db.attachment.count({ where: { ...where, status: 'trashed' } }),
       getStorageUsage(),
-      db.attachment.groupBy({ by: ['storage'], _count: { _all: true } }),
+      // 按存储库聚合：同一个本地后端下的多个库要分开列出
+      db.attachment.groupBy({ by: ['policyId', 'storage'], _count: { _all: true } }),
+      db.storagePolicy.findMany({ select: { id: true, displayName: true } }),
     ]);
 
     // 补齐历史图片宽高：老记录没有尺寸时按磁盘文件补算并写回
@@ -142,6 +171,27 @@ export async function GET(req: NextRequest) {
       ]);
     } catch { /* 插件系统未就绪 */ }
 
+    const policyNames = new Map(policyRows.map((row) => [row.id, row.displayName]));
+    // 同一个存储库合并计数：未关联策略的本地附件归到系统保留的本地库
+    const merged = new Map<
+      string,
+      { policyId: string; storage: string; displayName: string; count: number }
+    >();
+    for (const row of storageGroups) {
+      const policyId = row.policyId ?? (row.storage === 'local' ? systemLocalPolicyId ?? '' : '');
+      const key = policyId || `unlinked:${row.storage}`;
+      const providerLabel = getBuiltinDriver(row.storage)?.label ?? row.storage;
+      const displayName =
+        (policyId ? policyNames.get(policyId) : undefined) ?? `${providerLabel}（未关联存储库）`;
+      const exist = merged.get(key);
+      if (exist) {
+        exist.count += row._count._all;
+      } else {
+        merged.set(key, { policyId, storage: row.storage, displayName, count: row._count._all });
+      }
+    }
+    const storages = [...merged.values()].sort((a, b) => b.count - a.count);
+
     return NextResponse.json({
       list,
       total,
@@ -157,7 +207,7 @@ export async function GET(req: NextRequest) {
       totalApproximate: filterByUsage,
       counts: { active: activeCount, trashed: trashedCount },
       storageUsage,
-      storages: storages.map((row) => ({ storage: row.storage, count: row._count._all })),
+      storages,
     });
   } catch (err) {
     console.error('[api/console/attachments] failed:', err);
