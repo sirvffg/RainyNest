@@ -47,6 +47,8 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     data,
     include: { user: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });
+  // 先同步引用索引再清理被移除的附件，避免索引里旧的自身引用阻止回收站清理
+  await syncContentUrls('moment', id, [moment.content, moment.images]);
   // 内容变化清理：被移除的正文图片与 images 图片永久删除（失败不影响保存结果）
   try {
     await cleanupRemovedUploads(
@@ -56,7 +58,6 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   } catch (err) {
     console.error('[api/moments/id] 清理附件失败:', err);
   }
-  await syncContentUrls('moment', id, [moment.content, moment.images]);
   revalidatePath('/', 'layout');
   return NextResponse.json(moment);
 }

@@ -7,6 +7,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import type { ApplyContactVerify, ApplyFieldMode } from '@/components/link/LinkApplyForm';
+import { resolveContactVerify } from '@/lib/link/application';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,12 +18,7 @@ function pickMode(value: string): ApplyFieldMode {
 
 export async function GET() {
   const site = await getSiteSetting();
-  const verify: ApplyContactVerify =
-    site.linkApplyContactVerify === 'sms'
-      ? 'sms'
-      : site.linkApplyContactVerify === 'email'
-        ? 'email'
-        : 'none';
+  const verify: ApplyContactVerify = resolveContactVerify(site);
 
   let viewer: { email: string; phone: string } | null = null;
   const session = await auth();

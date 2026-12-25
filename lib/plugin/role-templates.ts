@@ -28,6 +28,61 @@ export async function importPluginPermissions(plugins: LoadedPlugin[]): Promise<
   }
 }
 
+export interface PluginRbacManifest {
+  permissions?: { name?: string }[];
+  roleTemplates?: { name?: string; permissions?: string[] }[];
+}
+
+/**
+ * 卸载插件时清理其注册的系统侧 RBAC 数据
+ * - 删除该插件的角色模板（引用模板的角色 roleTemplateId 由外键置空）
+ * - 删除插件声明的权限点 + 以 plugin:<slug>: 开头的残留权限点
+ * - 同时强制移除这些权限点在角色、角色模板上的所有绑定（包括内置角色）
+ */
+export async function cleanupPluginRbac(
+  slug: string,
+  manifest?: PluginRbacManifest | null
+): Promise<{ templates: number; permissions: number }> {
+  const names = new Set<string>();
+  for (const p of manifest?.permissions ?? []) {
+    if (p?.name) names.add(p.name);
+  }
+  for (const t of manifest?.roleTemplates ?? []) {
+    for (const n of t?.permissions ?? []) {
+      if (n) names.add(n);
+    }
+  }
+  // 数据库里已存在的角色模板引用的权限也纳入清理范围
+  const templateRows = await db.roleTemplate.findMany({
+    where: { pluginSlug: slug },
+    select: { permissions: { select: { permission: { select: { name: true } } } } },
+  });
+  for (const t of templateRows) {
+    for (const tp of t.permissions) names.add(tp.permission.name);
+  }
+
+  const templates = await db.roleTemplate.deleteMany({ where: { pluginSlug: slug } });
+
+  const matched = await db.permission.findMany({
+    where: {
+      OR: [
+        { name: { startsWith: `plugin:${slug}:` } },
+        ...(names.size > 0 ? [{ name: { in: [...names] } }] : []),
+      ],
+    },
+    select: { id: true },
+  });
+  const ids = matched.map((p) => p.id);
+  let permissions = 0;
+  if (ids.length > 0) {
+    await db.rolePermission.deleteMany({ where: { permissionId: { in: ids } } });
+    await db.roleTemplatePermission.deleteMany({ where: { permissionId: { in: ids } } });
+    const removed = await db.permission.deleteMany({ where: { id: { in: ids } } });
+    permissions = removed.count;
+  }
+  return { templates: templates.count, permissions };
+}
+
 export async function importRoleTemplates(plugins: LoadedPlugin[]): Promise<void> {
   for (const plugin of plugins) {
     const templates = plugin.meta.roleTemplates;

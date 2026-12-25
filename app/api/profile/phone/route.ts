@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
+import { hasPermission } from '@/lib/api-auth';
 import { normalizePhone } from '@/lib/sms';
 import { sendVerificationCode, verifyCode } from '@/lib/verification';
 import { isRateLimited } from '@/lib/comment/rate-limit';
@@ -18,14 +19,17 @@ const schema = z.object({
   code: z.string().max(10).optional(),
 });
 
-async function requireUserId() {
+async function getAuth() {
   const session = await auth();
-  return session?.user?.id ?? null;
+  return {
+    userId: session?.user?.id ?? null,
+    isSuperAdmin: hasPermission(session, '*'),
+  };
 }
 
 // POST：向待绑定手机号发送验证码
 export async function POST(req: NextRequest) {
-  const userId = await requireUserId();
+  const { userId } = await getAuth();
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const site = await getSiteSetting();
@@ -59,9 +63,9 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PUT：校验验证码并保存手机号
+// PUT：校验验证码并保存手机号（超级管理员无需验证码）
 export async function PUT(req: NextRequest) {
-  const userId = await requireUserId();
+  const { userId, isSuperAdmin } = await getAuth();
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const body = await req.json().catch(() => null);
@@ -71,8 +75,6 @@ export async function PUT(req: NextRequest) {
   }
   const phone = normalizePhone(parsed.data.phone);
   if (!phone) return NextResponse.json({ error: '手机号格式不正确' }, { status: 400 });
-  const code = (parsed.data.code || '').trim();
-  if (!code) return NextResponse.json({ error: '请填写短信验证码' }, { status: 400 });
 
   const taken = await db.user.findFirst({
     where: { phone, NOT: { id: userId } },
@@ -80,9 +82,13 @@ export async function PUT(req: NextRequest) {
   });
   if (taken) return NextResponse.json({ error: '该手机号已被其他账号使用' }, { status: 409 });
 
-  const valid = await verifyCode({ target: phone, code, channel: 'PHONE', purpose: 'BIND' });
-  if (!valid) {
-    return NextResponse.json({ error: '验证码不正确或已过期' }, { status: 400 });
+  if (!isSuperAdmin) {
+    const code = (parsed.data.code || '').trim();
+    if (!code) return NextResponse.json({ error: '请填写短信验证码' }, { status: 400 });
+    const valid = await verifyCode({ target: phone, code, channel: 'PHONE', purpose: 'BIND' });
+    if (!valid) {
+      return NextResponse.json({ error: '验证码不正确或已过期' }, { status: 400 });
+    }
   }
 
   await db.user.update({

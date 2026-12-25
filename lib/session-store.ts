@@ -38,6 +38,7 @@ export async function createSession(options: {
   userAgent?: string | null;
   ip?: string | null;
   device?: string | null;
+  loginMethod?: string | null;
 }): Promise<{ id: string; token: string }> {
   // 顺手清理该用户已过期的会话
   await db.session
@@ -52,6 +53,7 @@ export async function createSession(options: {
       userAgent: options.userAgent?.slice(0, 500) ?? null,
       ip: options.ip?.slice(0, 100) ?? null,
       device: options.device ?? detectDevice(options.userAgent),
+      loginMethod: options.loginMethod?.slice(0, 40) ?? null,
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
     },
     select: { id: true, token: true },
@@ -78,6 +80,7 @@ export async function listSessions(userId: string, currentToken?: string) {
       userAgent: true,
       ip: true,
       device: true,
+      loginMethod: true,
       lastActiveAt: true,
       expiresAt: true,
       createdAt: true,

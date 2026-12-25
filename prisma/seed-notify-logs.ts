@@ -89,7 +89,7 @@ const ERRORS = [
 function buildVars(scene: string, siteName: string, siteUrl: string): Record<string, string> {
   const base = { siteName, siteUrl };
   const title = rand(TITLES);
-  const url = `${siteUrl}/posts/${Math.random().toString(36).slice(2, 10)}`;
+  const url = `${siteUrl}/blog/${Math.random().toString(36).slice(2, 10)}`;
   switch (scene) {
     case 'code':
       return { ...base, code: String(Math.floor(100000 + Math.random() * 900000)) };
@@ -111,7 +111,7 @@ function buildVars(scene: string, siteName: string, siteUrl: string): Record<str
         ...base,
         name: rand(NAMES),
         url: `https://${Math.random().toString(36).slice(2, 8)}.example`,
-        reviewUrl: `${siteUrl}/console/links?tab=applications`,
+        reviewUrl: `${siteUrl}/console/links/applications`,
       };
     case 'link-application-approved':
       return {

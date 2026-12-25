@@ -5,6 +5,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
+import { getSiteSetting } from '@/lib/site';
+import { checkUnverifiedRestriction } from '@/lib/account-restriction';
 import { acceptUpload } from '@/lib/upload/accept';
 import { getMaxUploadSizeMb } from '@/lib/upload/policy';
 import { fetchRemoteFile } from '@/lib/upload/remote';
@@ -22,6 +24,17 @@ const SCENES: UploadScene[] = ['attachment', 'gallery', 'friend_link', 'moment',
 export async function POST(req: NextRequest) {
   const check = await requirePermission('photo:upload');
   if (check) return check;
+
+  // 未完成验证账号限制（上传接口不走中间件，单独校验）
+  const session = await auth();
+  if (session?.user?.id) {
+    const restriction = await checkUnverifiedRestriction(
+      session.user.id,
+      await getSiteSetting(),
+      false
+    );
+    if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -59,7 +72,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const session = await auth();
   const result = await acceptUpload({
     buffer: remote.buffer,
     filename: remote.filename,

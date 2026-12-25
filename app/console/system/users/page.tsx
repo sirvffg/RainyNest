@@ -164,10 +164,19 @@ function UsersContent() {
   }
 
   function toggleRole(id: string) {
-    setForm((f) => ({
-      ...f,
-      roleIds: f.roleIds.includes(id) ? f.roleIds.filter((r) => r !== id) : [...f.roleIds, id],
-    }));
+    setForm((f) => {
+      const isAdminRole = id === adminRoleId;
+      if (f.roleIds.includes(id)) {
+        return { ...f, roleIds: f.roleIds.filter((r) => r !== id) };
+      }
+      // 超级管理员为独占角色：选中时清空其他角色
+      if (isAdminRole) {
+        return { ...f, roleIds: [id] };
+      }
+      // 已选超级管理员时点其他角色 自动改选该角色
+      const withoutAdmin = f.roleIds.filter((r) => r !== adminRoleId);
+      return { ...f, roleIds: [...withoutAdmin, id] };
+    });
   }
 
   async function handleSave() {
@@ -178,12 +187,7 @@ function UsersContent() {
         return;
       }
     }
-    // 新增站长时先本地校验，避免白跑一次请求
-    const grantingOwner = !!editing && form.siteOwner && !editing.siteOwner;
-    if (grantingOwner && (!form.email.trim() || !form.phone.trim())) {
-      toast('站长账号必须配置邮箱和手机号', 'error');
-      return;
-    }
+    // 站长联系方式由服务端按后台已开启通知渠道校验
     setSaving(true);
     try {
       let res: Response;
@@ -727,7 +731,7 @@ function UsersContent() {
               type="text"
               value={form.username}
               onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-              placeholder="登录用用户名"
+              placeholder="登录用用户名 3-20 位 支持中文"
               autoComplete="off"
               className={inputClass}
             />
@@ -799,7 +803,7 @@ function UsersContent() {
                   站长
                 </span>
                 <span className="mt-0.5 block text-xs leading-relaxed text-fg-muted">
-                  全站仅一位 接收友链申请 评论提醒等站长通知 必须配置邮箱与手机号 开启后原站长自动取消
+                  全站仅一位 接收友链申请 评论提醒等站长通知 需配置后台已开启通知渠道对应的邮箱或手机号 开启后原站长自动取消
                 </span>
               </span>
               <Toggle
@@ -836,6 +840,9 @@ function UsersContent() {
                 })}
               </div>
             )}
+            <p className="text-xs leading-relaxed text-fg-muted">
+              普通角色可多选 超级管理员为独占角色 选中后会自动取消其他角色
+            </p>
           </div>
         </div>
       </Modal>

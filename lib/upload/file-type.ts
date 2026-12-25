@@ -38,6 +38,30 @@ function isOle(buffer: Buffer): boolean {
   return startsWith(buffer, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 }
 
+/** 检测常见操作系统可执行文件 / 字节码 / 脚本头：防止改成工程文件后缀绕过上传 */
+function detectExecutableContent(buffer: Buffer): string | null {
+  if (startsWith(buffer, [0x7f, 0x45, 0x4c, 0x46])) return 'Linux 可执行文件（ELF）';
+  if (startsWith(buffer, [0x4d, 0x5a])) return 'Windows 可执行文件（PE/MZ）';
+  if (
+    startsWith(buffer, [0xfe, 0xed, 0xfa, 0xce]) ||
+    startsWith(buffer, [0xfe, 0xed, 0xfa, 0xcf]) ||
+    startsWith(buffer, [0xce, 0xfa, 0xed, 0xfe]) ||
+    startsWith(buffer, [0xcf, 0xfa, 0xed, 0xfe])
+  ) {
+    return 'macOS 可执行文件（Mach-O）';
+  }
+  if (startsWith(buffer, [0xca, 0xfe, 0xba, 0xbe])) return 'Java 字节码 / 通用二进制';
+  if (
+    startsWith(buffer, [0x00, 0x61, 0x73, 0x6d]) &&
+    buffer.length >= 8 &&
+    buffer[4] === 0x01
+  ) {
+    return 'WebAssembly 模块';
+  }
+  if (ascii(buffer, 0, 2) === '#!') return '脚本文件（#!）';
+  return null;
+}
+
 function isText(buffer: Buffer): boolean {
   if (buffer.includes(0)) return false;
   // 先按 UTF-8 严格解码；失败再按 GB18030（兼容 GBK / GB2312）严格解码，
@@ -148,8 +172,11 @@ export function validateFileContent(buffer: Buffer, ext: string): string | null 
         buffer.subarray(0, 128).includes('webm')
         ? null
         : '文件内容不是有效的 WebM 视频';
-    default:
-      // 图片扩展名由 sniffImage 负责，其余未登记扩展名在白名单阶段已拦截
+    default: {
+      // 工程 / 创意 / 自定义后缀不做格式解析，但必须拒绝伪装成这些后缀的可执行文件与脚本
+      const executable = detectExecutableContent(buffer);
+      if (executable) return `文件内容疑似${executable} 不允许上传可执行文件或脚本`;
       return null;
+    }
   }
 }

@@ -6,6 +6,7 @@ import {
   FileCode2,
   Globe,
   HardDrive,
+  KeyRound,
   Link2,
   Loader2,
   Mail,
@@ -13,6 +14,7 @@ import {
   MessagesSquare,
   Database,
   Palette,
+  RefreshCw,
   Save,
   Search,
   ShieldCheck,
@@ -55,14 +57,14 @@ function formatBytes(bytes: number): string {
 const TABS = [
   { key: 'basic', label: '基本', icon: Globe },
   { key: 'seo', label: 'SEO', icon: Search },
-  { key: 'interact', label: '互动', icon: MessageSquare },
+  { key: 'user', label: '用户', icon: UserRound },
   { key: 'links', label: '友链', icon: Link2 },
   { key: 'comment', label: '评论', icon: MessagesSquare },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: '通知', icon: Mail },
   { key: 'captcha', label: '安全验证', icon: ScanFace },
   { key: 'attachment', label: '附件', icon: HardDrive },
-  { key: 'security', label: '登录/运维', icon: ShieldCheck },
+  { key: 'security', label: '运维', icon: ShieldCheck },
   { key: 'appearance', label: '外观', icon: Palette },
 ] as const;
 
@@ -95,6 +97,13 @@ const CONTACT_VERIFY_MODES = [
   { value: 'none', label: '不验证' },
   { value: 'email', label: '邮箱验证码' },
   { value: 'sms', label: '短信验证码' },
+];
+
+// 未完成验证账号的限制模式
+const UNVERIFIED_RESTRICTIONS = [
+  { value: 'none', label: '不限制' },
+  { value: 'readonly', label: '只读（只能读取 不能创建 修改 删除）' },
+  { value: 'blocked', label: '完全禁止（不能访问任何受保护资源）' },
 ];
 
 // 邮件发件箱类型
@@ -137,6 +146,8 @@ function SettingsContent() {
   const [commentTab, setCommentTab] = useState<'basic' | 'editor' | 'captcha' | 'avatar' | 'notify'>(
     'basic'
   );
+  // 用户分页：注册 / 登录 / 人机验证
+  const [userTab, setUserTab] = useState<'register' | 'login' | 'captcha'>('register');
   // 已登记人机验证场景（含插件登记的）
   const [captchaScenes, setCaptchaScenes] = useState<
     Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
@@ -399,7 +410,10 @@ function SettingsContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error(String(res.status));
+      if (!res.ok) {
+        const failed = await res.json().catch(() => null);
+        throw new Error(String(failed?.error || res.status));
+      }
       // 接口返回脱敏后的设置：同步状态，密钥字段回到空值 + hasXxx 标记
       const saved = await res.json().catch(() => null);
       if (saved && typeof saved === 'object') setSettings(saved as SettingsMap);
@@ -419,8 +433,8 @@ function SettingsContent() {
         document.documentElement.style.setProperty('--color-primary-hover', hover);
       }
       toast('设置已保存');
-    } catch {
-      toast('保存失败 请稍后重试', 'error');
+    } catch (err) {
+      toast(err instanceof Error && err.message ? err.message : '保存失败 请稍后重试', 'error');
     }
     setSaving(false);
   }
@@ -489,6 +503,29 @@ function SettingsContent() {
       );
     } catch (err) {
       setStorageReport(err instanceof Error ? err.message : '对账失败');
+    }
+    setStorageBusy(false);
+  }
+
+  // 重建附件引用索引：重扫文章 / 页面 / 说说 / 评论的 ContentUrl 索引
+  async function runRebuildReferences() {
+    if (storageBusy) return;
+    setStorageBusy(true);
+    try {
+      const res = await fetch('/api/console/storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'rebuild-references' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '重建引用索引失败');
+      setStorageReport(
+        `引用索引已重建：文章 ${data.posts ?? 0} 篇、页面 ${data.pages ?? 0} 个、说说 ${data.moments ?? 0} 条、评论 ${data.comments ?? 0} 条`
+      );
+      toast('引用索引已重建', 'success');
+    } catch (err) {
+      setStorageReport(err instanceof Error ? err.message : '重建引用索引失败');
+      toast('重建引用索引失败', 'error');
     }
     setStorageBusy(false);
   }
@@ -682,6 +719,26 @@ function SettingsContent() {
     );
   }
 
+  // 上传扩展名展示：内置白名单（接口下发）+ 当前输入的自定义后缀实时预览
+  const builtinUploadExts = Array.isArray(settings.builtinUploadExts)
+    ? (settings.builtinUploadExts as string[])
+    : [];
+  const customUploadExtsPreview = String(settings.uploadExtraExts ?? '')
+    .split(/[,，;；\s]+/)
+    .map((item) => item.trim().toLowerCase().replace(/^\.+/, ''))
+    .filter(Boolean);
+
+  // 注册默认角色下拉：角色列表由设置接口下发（已排除超级管理员）
+  const registerRoleOptions = (
+    Array.isArray(settings.registerRoles)
+      ? (settings.registerRoles as Array<{ name: string; displayName: string }>)
+      : []
+  ).map((role) => ({ value: role.name, label: `${role.displayName}（${role.name}）` }));
+  const currentDefaultRole = String(settings.defaultRegisterRole ?? 'viewer') || 'viewer';
+  if (!registerRoleOptions.some((option) => option.value === currentDefaultRole)) {
+    registerRoleOptions.push({ value: currentDefaultRole, label: currentDefaultRole });
+  }
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -786,38 +843,207 @@ function SettingsContent() {
             </>
           )}
 
-          {activeTab === 'interact' && (
+          {activeTab === 'user' && (
             <>
-              {toggleRow('allowRegister', '开放注册', '允许访客注册账号')}
-              {toggleRow('enableRss', '启用 RSS', '提供订阅源输出')}
-              {toggleRow('enableSitemap', '启用 Sitemap', '生成站点地图供搜索引擎抓取')}
-              <div className="space-y-1.5">
-                <label className="text-sm text-fg-muted">用户名历史保留天数</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={3650}
-                  value={settings.usernameHistoryKeepDays == null ? '' : String(settings.usernameHistoryKeepDays)}
-                  onChange={(e) => set('usernameHistoryKeepDays', e.target.value === '' ? null : Number(e.target.value))}
-                  className={inputClass}
-                />
-                <p className="text-xs text-fg-muted">改名后旧用户名保留的天数 过期后可由他人注册 0 表示永久保留</p>
+              {/* 用户分页：注册 / 登录 / 人机验证 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {(
+                  [
+                    { key: 'register', label: '注册', icon: UserRound },
+                    { key: 'login', label: '登录', icon: KeyRound },
+                    { key: 'captcha', label: '人机验证', icon: ShieldCheck },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setUserTab(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      userTab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
               </div>
-              {selectField(
-                'ipSource',
-                '访客 IP 获取方式',
-                '宝塔/1P 反代或 CDN 已写头的选对应项；拿不准选自动',
-                [
-                  { value: 'auto', label: '自动（按代理头优先级判断）' },
-                  { value: 'x-forwarded-for', label: 'X-Forwarded-For（通用反代）' },
-                  { value: 'x-real-ip', label: 'X-Real-IP（nginx 常用）' },
-                  { value: 'cf-connecting-ip', label: 'CF-Connecting-IP（Cloudflare）' },
-                  { value: 'custom', label: '自定义代理头' },
-                  { value: 'direct', label: '直连（不读任何头）' },
-                ],
+
+              {userTab === 'register' && (
+                <div key="user-register" className="anim-fade-in space-y-4">
+                  <p className="text-sm font-medium">注册</p>
+                  {toggleRow('allowRegister', '开放注册', '允许访客注册账号 关闭后注册页面与注册接口同时拒绝')}
+                  {toggleRow(
+                    'registerRequireEmail',
+                    '注册需验证邮箱',
+                    '注册时必须填写邮箱并完成邮箱验证码校验 需先在通知里开启并配置邮件通道 未开启或未配置时直接放行'
+                  )}
+                  {toggleRow(
+                    'registerRequirePhone',
+                    '注册需手机验证',
+                    '注册时必须填写手机号并完成短信验证码校验 需先在通知里开启并配置短信通道 未开启或未配置时直接放行'
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-sm text-fg-muted">允许注册的邮箱域名</label>
+                    <textarea
+                      value={String(settings.allowedEmailDomains ?? '')}
+                      onChange={(e) => set('allowedEmailDomains', e.target.value)}
+                      rows={3}
+                      placeholder={'qq.com\n163.com\ngmail.com'}
+                      className={`${inputClass} resize-none`}
+                    />
+                    <p className="text-xs text-fg-muted">
+                      留空表示不限制 每行一个或用逗号分隔 不区分大小写 注册邮箱必须匹配其中之一
+                    </p>
+                  </div>
+                  {toggleRow(
+                    'qqEmailDigitsOnly',
+                    'QQ 邮箱仅允许纯数字',
+                    '开启后 @qq.com 邮箱前缀必须为纯数字 QQ 号 否则注册与发送注册验证码都会被拒绝'
+                  )}
+                  {toggleRow(
+                    'blockEmailPlusAlias',
+                    '禁止 Gmail/Outlook 的 + 别名',
+                    '拒绝 gmail.com googlemail.com outlook.com hotmail.com live.com msn.com 中包含 + 的别名邮箱'
+                  )}
+                  {toggleRow(
+                    'blockGmailDotAlias',
+                    '禁止 Gmail 点号变体',
+                    '拒绝 gmail.com 与 googlemail.com 前缀包含点号的邮箱 防止用点号变体重复注册'
+                  )}
+
+                  <p className="pt-2 text-sm font-medium">未完成验证的账号</p>
+                  {selectField(
+                    'unverifiedRestriction',
+                    '未完成验证限制',
+                    '开启邮箱或手机验证后 对尚未完成对应验证的账号生效 站长与超级管理员不受限制',
+                    UNVERIFIED_RESTRICTIONS,
+                    'none'
+                  )}
+
+                  <p className="pt-2 text-sm font-medium">账号</p>
+                  {selectField(
+                    'defaultRegisterRole',
+                    '默认角色',
+                    '新注册用户自动获得的角色 找不到时会回退为访客',
+                    registerRoleOptions,
+                    'viewer'
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-sm text-fg-muted">保留用户名与显示名称</label>
+                    <textarea
+                      value={String(settings.reservedUsernames ?? '')}
+                      onChange={(e) => set('reservedUsernames', e.target.value)}
+                      rows={5}
+                      placeholder={'admin\nroot\nsystem'}
+                      className={`${inputClass} resize-none`}
+                    />
+                    <p className="text-xs text-fg-muted">
+                      每行一个或用逗号分隔 不区分大小写 注册时用户名与显示名称都禁止使用
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-sm text-fg-muted">用户名历史保留天数</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      value={settings.usernameHistoryKeepDays == null ? '' : String(settings.usernameHistoryKeepDays)}
+                      onChange={(e) => set('usernameHistoryKeepDays', e.target.value === '' ? null : Number(e.target.value))}
+                      className={inputClass}
+                    />
+                    <p className="text-xs text-fg-muted">改名后旧用户名保留的天数 过期后可由他人注册 0 表示永久保留</p>
+                  </div>
+
+                  <p className="pt-2 text-sm font-medium">注册协议</p>
+                  {toggleRow('registerAgreementEnabled', '注册时需同意协议', '开启后注册页必须勾选同意协议才能提交 接口同样校验')}
+                  {settings.registerAgreementEnabled === true && (
+                    <>
+                      {text('registerAgreementTitle', '协议标题', '如 用户协议')}
+                      <div className="space-y-1.5">
+                        <label className="text-sm text-fg-muted">协议内容</label>
+                        <textarea
+                          value={String(settings.registerAgreementContent ?? '')}
+                          onChange={(e) => set('registerAgreementContent', e.target.value)}
+                          rows={8}
+                          placeholder="填写协议正文 注册页点击协议标题可查看内容"
+                          className={`${inputClass} resize-y`}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
-              {settings.ipSource === 'custom' &&
-                text('ipCustomHeader', '自定义代理头名称', '如 X-CDN-Real-IP 大小写不限')}
+
+              {userTab === 'login' && (
+                <div key="user-login" className="anim-fade-in space-y-4">
+                  <p className="text-sm font-medium">登录安全</p>
+                  {toggleRow(
+                    'loginTwoFactorEnabled',
+                    '启用登录双重验证',
+                    '开启后密码登录成功后需再输入邮箱或短信验证码 优先使用邮箱 未开启邮件时使用已绑定手机号的短信 未配置可用通道时不生效 已绑定 Authenticator 时优先使用验证器动态码'
+                  )}
+                  {toggleRow(
+                    'enablePasskey',
+                    '启用通行密钥登录',
+                    '允许用户使用通行密钥（WebAuthn / Passkey）登录 关闭后登录页不再显示入口 个人中心不再支持添加与查看 已绑定的通行密钥保留但暂不可用'
+                  )}
+                  {toggleRow(
+                    'enableAuthenticator',
+                    '启用 Authenticator 登录',
+                    '允许用户使用 Google Authenticator 等验证器应用生成的一次性验证码登录 关闭后登录页不再显示验证器登录入口 个人中心不再支持绑定与查看 已绑定的验证器保留但暂不可用'
+                  )}
+
+                  <p className="pt-2 text-sm font-medium">第三方登录</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('oauthGithubId', 'GitHub Client ID')}
+                    {secret('oauthGithubSecret', 'GitHub Client Secret')}
+                    {text('oauthGoogleId', 'Google Client ID')}
+                    {secret('oauthGoogleSecret', 'Google Client Secret')}
+                    {text('oauthWechatId', '微信 AppID')}
+                    {secret('oauthWechatSecret', '微信 AppSecret')}
+                  </div>
+                  <p className="pt-2 text-sm font-medium">通用 OAuth2</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('oauth2Name', '显示名称', 'OAuth2')}
+                    {text('oauth2ClientId', 'Client ID')}
+                    {secret('oauth2ClientSecret', 'Client Secret')}
+                    {text('oauth2Scope', 'Scope', 'openid profile email')}
+                    {text('oauth2AuthorizeUrl', '授权地址', 'https://example.com/oauth/authorize')}
+                    {text('oauth2TokenUrl', 'Token 地址', 'https://example.com/oauth/token')}
+                    {text('oauth2UserInfoUrl', '用户信息地址', 'https://example.com/oauth/userinfo')}
+                  </div>
+                  <p className="text-xs text-fg-muted">
+                    回调地址：站点的 /api/auth/callback/github、/api/auth/callback/google、/api/auth/callback/wechat、/api/auth/callback/oauth2；留空即关闭对应登录方式。
+                    通用 OAuth2 会自动读取用户信息中的 sub / id / user_id、email、name / preferred_username、picture / avatar_url，并仅允许已存在的本地账号登录。
+                  </p>
+
+                  <p className="pt-2 text-sm font-medium">LDAP</p>
+                  {toggleRow('enableLdap', '启用 LDAP 登录', '使用目录服务校验账号密码 支持个人中心绑定 LDAP 账号')}
+                  {settings.enableLdap === true && (
+                    <>
+                      {text('ldapUrl', 'LDAP 地址', 'ldap://127.0.0.1:389')}
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {text('ldapBindDn', 'Bind DN', 'cn=admin,dc=example,dc=com')}
+                        {secret('ldapBindPassword', 'Bind 密码')}
+                      </div>
+                      {text('ldapBaseDn', 'Base DN', 'ou=users,dc=example,dc=com')}
+                      {text('ldapUserFilter', '用户过滤器', '(uid={username})')}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {userTab === 'captcha' && (
+                <div key="user-captcha" className="anim-fade-in space-y-4">
+                  <p className="text-sm font-medium">认证人机验证</p>
+                  {toggleRow('loginCaptchaEnabled', '登录需要人机验证', '密码登录与发送登录验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
+                  {toggleRow('registerCaptchaEnabled', '注册需要人机验证', '注册提交与发送注册验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
+                  {toggleRow('forgotPasswordCaptchaEnabled', '忘记密码需要人机验证', '发送重置密码验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
+                </div>
+              )}
             </>
           )}
 
@@ -1427,7 +1653,6 @@ function SettingsContent() {
                   <div className="space-y-4">
                     {toggleRow('smsNotifyEnabled', '站长通知发短信', '新友链申请等站长通知同时发短信到站长账号的手机号')}
                     {toggleRow('smsUserNotifyEnabled', '用户通知发短信', '评论审核通过 收到回复时给已绑定手机号的用户发短信')}
-                    {toggleRow('registerRequirePhone', '注册需手机验证', '注册时必须填写手机号并完成短信验证码校验')}
                   </div>
 
                   <button
@@ -1448,7 +1673,7 @@ function SettingsContent() {
 
           {activeTab === 'captcha' && (
             <>
-              {toggleRow('captchaEnabled', '启用人机验证', '开启后友链申请等公开表单需要先完成验证 关闭则全部跳过')}
+              {toggleRow('captchaEnabled', '启用人机验证', '开启后登录 注册 忘记密码 友链申请 评论等公开表单需要先完成验证 关闭则全部跳过')}
               {settings.captchaEnabled !== false && (
                 <>
                   <p className="pt-2 text-sm font-medium">验证方式</p>
@@ -1564,6 +1789,47 @@ function SettingsContent() {
                   0,
                   1048576
                 )}
+              </div>
+              <div className="space-y-2 rounded border border-line bg-bg px-3.5 py-3">
+                <label className="text-sm text-fg-muted">自定义上传扩展名</label>
+                <input
+                  type="text"
+                  value={String(settings.uploadExtraExts ?? '')}
+                  onChange={(e) => set('uploadExtraExts', e.target.value)}
+                  placeholder="例如 psd, ai, epub（多个用逗号或空格分隔 可带点也可不带）"
+                  className={inputClass}
+                />
+                <p className="text-xs leading-relaxed text-amber-600">
+                  自定义后缀仅校验扩展名 不做文件内容检测 可能被伪装文件绕过 存在安全风险
+                  请仅添加可信来源确实需要的格式 网页与脚本类后缀（html / js / php 等）不允许自定义
+                </p>
+                <div className="space-y-1.5 border-t border-line pt-2">
+                  <p className="text-xs text-fg-muted">当前支持的扩展名：</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {builtinUploadExts.map((ext) => (
+                      <span
+                        key={`builtin-${ext}`}
+                        className="rounded border border-line bg-bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-fg-muted"
+                      >
+                        {ext}
+                      </span>
+                    ))}
+                    {customUploadExtsPreview.map((ext) => (
+                      <span
+                        key={`custom-${ext}`}
+                        className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] text-amber-700"
+                        title="自定义扩展名 不检测文件内容"
+                      >
+                        {ext}
+                      </span>
+                    ))}
+                  </div>
+                  {customUploadExtsPreview.length > 0 && (
+                    <p className="text-[11px] text-amber-600">
+                      橙色为自定义扩展名 此类文件不检测内容 建议谨慎开放
+                    </p>
+                  )}
+                </div>
               </div>
               <div className="rounded border border-line bg-bg-secondary px-3.5 py-2.5 text-xs text-fg-muted">
                 已用 {formatBytes(usedBytes)}
@@ -1681,6 +1947,15 @@ function SettingsContent() {
                     {storageBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
                     存储对账
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void runRebuildReferences()}
+                    disabled={storageBusy || !canEdit}
+                    className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:opacity-50"
+                  >
+                    {storageBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    重建引用索引
+                  </button>
                   {migrateProviderOptions.length > 0 && (
                     <>
                       <Select
@@ -1720,6 +1995,7 @@ function SettingsContent() {
                 <p className="text-xs leading-relaxed text-fg-muted">
                   对账比较磁盘文件与附件记录 可发现文件丢失与无记录文件 迁移只处理未被内容引用的本地附件
                   被引用的会跳过 避免正文图片地址失效
+                  引用索引重建会重新扫描文章 页面 说说 评论 用于修正附件使用状态
                 </p>
               </div>
                 </>
@@ -1823,34 +2099,25 @@ function SettingsContent() {
 
           {activeTab === 'security' && (
             <>
-              <p className="text-sm font-medium">第三方登录</p>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {text('oauthGithubId', 'GitHub Client ID')}
-                {secret('oauthGithubSecret', 'GitHub Client Secret')}
-                {text('oauthGoogleId', 'Google Client ID')}
-                {secret('oauthGoogleSecret', 'Google Client Secret')}
-                {text('oauthWechatId', '微信 AppID')}
-                {secret('oauthWechatSecret', '微信 AppSecret')}
-              </div>
-              <p className="text-xs text-fg-muted">
-                回调地址：站点的 /api/auth/callback/github、/api/auth/callback/google、/api/auth/callback/wechat；留空即关闭对应登录方式。
-              </p>
-
-              <p className="pt-2 text-sm font-medium">LDAP</p>
-              {toggleRow('enableLdap', '启用 LDAP 登录', '需服务器安装 ldapjs 依赖')}
-              {settings.enableLdap && (
-                <>
-                  {text('ldapUrl', 'LDAP 地址', 'ldap://127.0.0.1:389')}
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {text('ldapBindDn', 'Bind DN', 'cn=admin,dc=example,dc=com')}
-                    {secret('ldapBindPassword', 'Bind 密码')}
-                  </div>
-                  {text('ldapBaseDn', 'Base DN', 'ou=users,dc=example,dc=com')}
-                  {text('ldapUserFilter', '用户过滤器', '(uid={username})')}
-                </>
+              <p className="text-sm font-medium">运维</p>
+              {toggleRow('enableRss', '启用 RSS', '提供订阅源输出')}
+              {toggleRow('enableSitemap', '启用 Sitemap', '生成站点地图供搜索引擎抓取')}
+              {selectField(
+                'ipSource',
+                '访客 IP 获取方式',
+                '宝塔/1P 反代或 CDN 已写头的选对应项；拿不准选自动',
+                [
+                  { value: 'auto', label: '自动（按代理头优先级判断）' },
+                  { value: 'x-forwarded-for', label: 'X-Forwarded-For（通用反代）' },
+                  { value: 'x-real-ip', label: 'X-Real-IP（nginx 常用）' },
+                  { value: 'cf-connecting-ip', label: 'CF-Connecting-IP（Cloudflare）' },
+                  { value: 'custom', label: '自定义代理头' },
+                  { value: 'direct', label: '直连（不读任何头）' },
+                ],
               )}
-
-              <p className="pt-2 text-sm font-medium">运维</p>
+              {settings.ipSource === 'custom' &&
+                text('ipCustomHeader', '自定义代理头名称', '如 X-CDN-Real-IP 大小写不限')}
+              <p className="pt-2 text-sm font-medium">备份与主题</p>
               {toggleRow('allowThemeGitInstall', '允许从 Git 安装主题', '仅支持 http(s) 仓库地址')}
               <div className="grid gap-4 sm:grid-cols-2">
                 {text('autoBackupCron', '自动备份 Cron', '如 0 3 * * *（留空关闭）')}

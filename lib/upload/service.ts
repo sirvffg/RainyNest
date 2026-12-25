@@ -614,6 +614,11 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
   let storage = LOCAL_PROVIDER;
   let usedProvider: StorageProvider | null = null;
   let policyId: string | null = null;
+  // 插件提供者的配置上下文：上传与失败回滚都必须带同一份配置
+  const providerContext = {
+    config: target.config ?? {},
+    policyId: target.policyId ?? null,
+  };
 
   /** 上传失败时先清掉 pending 记录，避免留下「有记录没有文件」的残留 */
   async function failUpload(error: Error): Promise<never> {
@@ -655,10 +660,6 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
       return failUpload(new UploadProviderError('所选存储库的后端未注册 请检查插件是否仍在启用'));
     }
 
-    const pluginContext = {
-      config: target.config ?? {},
-      policyId: target.policyId ?? null,
-    };
     const task = provider.upload(
       {
         filename,
@@ -666,7 +667,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
         size: buffer.length,
         buffer,
       },
-      pluginContext
+      providerContext
     );
     try {
       const result = await withTimeout(task, `[upload] ${providerKey(provider)} 上传`);
@@ -687,7 +688,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
         task
           .then(async (late) => {
             if (!late?.url || !provider.delete) return;
-            await provider.delete(late.url, pluginContext).catch(() => {});
+            await provider.delete(late.url, providerContext).catch(() => {});
             console.warn(`[upload] 已清理超时后迟到的远端对象：${late.url}`);
           })
           .catch(() => {});
@@ -748,9 +749,10 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredUpload
       await unlink(localPath).catch(() => {});
     } else if (usedProvider?.delete && url) {
       // 回滚失败只记日志：远端残留由存储端策略兜底，不掩盖原始错误
-      await withTimeout(usedProvider.delete(url), `[upload] ${providerKey(usedProvider)} 回滚删除`).catch(
-        (rollbackErr) => console.error('[upload] 回滚远端文件失败:', rollbackErr)
-      );
+      await withTimeout(
+        usedProvider.delete(url, providerContext),
+        `[upload] ${providerKey(usedProvider)} 回滚删除`
+      ).catch((rollbackErr) => console.error('[upload] 回滚远端文件失败:', rollbackErr));
     }
     await db.attachment.delete({ where: { id: recordId } }).catch(() => {});
     throw new Error('附件记录写入失败，已回滚本次上传');

@@ -9,6 +9,11 @@ export interface LdapProfile {
   cn?: string;
 }
 
+/** LDAP 身份在 Identity 表中的唯一标识：优先 uid 其次 mail 最后 DN */
+export function getLdapIdentityKey(profile: LdapProfile): string {
+  return (profile.uid || profile.mail || profile.dn || '').trim();
+}
+
 /** 转义 LDAP 过滤器中的特殊字符（RFC 4515） */
 function escapeFilterValue(value: string): string {
   return value.replace(/[\\*()\0]/g, (ch) => `\\${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
@@ -92,12 +97,28 @@ export async function authenticateLdap(username: string, password: string): Prom
             return;
           }
           res.on('searchEntry', (item: any) => {
-            if (!found) {
-              found = {
-                dn: item.dn?.toString?.() ?? String(item.dn ?? ''),
-                object: item.object ?? item.pojo ?? {},
-              };
+            if (found) return;
+            const raw = item.object ?? item.pojo ?? {};
+            // ldapjs v3 的 SearchEntry 属性在 item.attributes（[{ type, values }] 数组），旧版在 object 字典
+            const source = Array.isArray(item.attributes) ? item.attributes : raw.attributes;
+            const attrs: Record<string, string> = {};
+            if (Array.isArray(source)) {
+              for (const attr of source) {
+                const key = String(attr?.type || '').trim().toLowerCase();
+                if (!key) continue;
+                const first = Array.isArray(attr?.values) ? attr.values[0] : attr?.values;
+                attrs[key] = first == null ? '' : String(first);
+              }
+            } else if (raw && typeof raw === 'object') {
+              for (const [key, value] of Object.entries(raw)) {
+                const first = Array.isArray(value) ? value[0] : value;
+                attrs[key.toLowerCase()] = first == null ? '' : String(first);
+              }
             }
+            found = {
+              dn: item.dn?.toString?.() ?? String(item.dn ?? raw.objectName ?? ''),
+              object: attrs,
+            };
           });
           res.on('error', (searchErr: Error) => {
             clearTimeout(timer);

@@ -2,7 +2,7 @@
 // 匿名开放原因：未登录访客提交友链申请等表单时需要先拿到验证码，
 // 接口只返回图片或 Site Key，不落库、不暴露站点数据，并按 IP 限流。
 import { NextResponse, NextRequest } from 'next/server';
-import { issueCaptcha, CAPTCHA_COOKIE, CAPTCHA_TTL_SECONDS } from '@/lib/captcha';
+import { issueCaptcha, isSceneCaptchaEnabled, CAPTCHA_COOKIE, CAPTCHA_TTL_SECONDS } from '@/lib/captcha';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getSiteSetting } from '@/lib/site';
@@ -18,6 +18,11 @@ export async function GET(req: NextRequest) {
 
   // 场景 ID 来自内置注册表或插件登记（ctx.captcha.registerScene），只做字符白名单
   const scene = (req.nextUrl.searchParams.get('scene') || 'link-apply').replace(/[^a-zA-Z0-9_.-]/g, '');
+
+  // probe=1 仅探测场景是否启用 不签发验证码也不写 Cookie
+  if (req.nextUrl.searchParams.get('probe') === '1') {
+    return NextResponse.json({ enabled: await isSceneCaptchaEnabled(scene) });
+  }
 
   const issued = await issueCaptcha(scene);
   if (!issued.enabled) {

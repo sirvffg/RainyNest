@@ -54,6 +54,12 @@ function formatSize(bytes: number): string {
   return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+export interface UploadSelectMeta {
+  /** 原始文件名（本地文件 / 附件库条目 / URL 末段） */
+  name?: string;
+  mimeType?: string | null;
+}
+
 export default function UploadDialog({
   open,
   onClose,
@@ -71,7 +77,7 @@ export default function UploadDialog({
   open: boolean;
   onClose: () => void;
   /** 上传成功 / 从附件库选中后回调 URL；source 区分是新上传还是选了已有附件 */
-  onSelect: (url: string, source: 'upload' | 'library') => void;
+  onSelect: (url: string, source: 'upload' | 'library', meta?: UploadSelectMeta) => void;
   title?: string;
   /** input 的 accept，例如 image/* */
   accept?: string;
@@ -237,7 +243,7 @@ export default function UploadDialog({
             row.key === item.key ? { ...row, percent: 100, status: 'done' as const } : row
           )
         );
-        onSelect(data.url, 'upload');
+        onSelect(data.url, 'upload', { name: file.name, mimeType: file.type || null });
         // 单文件模式：直接把结果交回调用方并关闭，保持原来的使用手感
         if (!multiple) {
           onClose();
@@ -271,7 +277,15 @@ export default function UploadDialog({
           folder,
         }),
       });
-      onSelect(data.url, 'upload');
+      let remoteName: string | undefined;
+      try {
+        const pathname = new URL(target).pathname;
+        const base = decodeURIComponent(pathname.split('/').pop() || '');
+        if (base) remoteName = base;
+      } catch {
+        /* 非标准地址时由调用方按 URL 末段兜底 */
+      }
+      onSelect(data.url, 'upload', remoteName ? { name: remoteName } : undefined);
       setUrlValue('');
       if (!multiple) onClose();
     } catch (err) {
@@ -359,7 +373,7 @@ export default function UploadDialog({
         {tab === 'library' && showLibrary ? (
           <AttachmentPickerBody
             onPick={(item) => {
-              onSelect(item.url, 'library');
+              onSelect(item.url, 'library', { name: item.name, mimeType: item.mimeType });
               if (!multiple) onClose();
             }}
           />

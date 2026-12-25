@@ -10,7 +10,7 @@ import { isRateLimited } from '@/lib/comment/rate-limit';
 import { CAPTCHA_COOKIE, verifyCaptcha } from '@/lib/captcha';
 import { LINK_EMAIL_COOKIE, verifyEmailCode } from '@/lib/link/email-code';
 import { LINK_SMS_COOKIE, verifySmsCode } from '@/lib/link/sms-code';
-import { createLinkApplication } from '@/lib/link/application';
+import { createLinkApplication, resolveContactVerify } from '@/lib/link/application';
 import { auth } from '@/lib/auth';
 
 // 后台列表：只给拥有审核权限的管理员
@@ -114,12 +114,7 @@ export async function POST(req: NextRequest) {
 
   // 联系方式验证：邮箱验证码 / 短信验证码，由后台设置决定，未通过不允许提交
   // 已登录用户的身份由服务端确认，免验证码
-  const contactVerify =
-    site.linkApplyContactVerify === 'sms'
-      ? 'sms'
-      : site.linkApplyContactVerify === 'email'
-        ? 'email'
-        : 'none';
+  const contactVerify = resolveContactVerify(site);
   let emailVerified = false;
   let phoneVerified = false;
 

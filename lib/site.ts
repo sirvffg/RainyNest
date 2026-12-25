@@ -49,10 +49,14 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   captchaArithmeticRange: 10,
   captchaCaseSensitive: false,
   commentCaptchaEnabled: true,
+  loginCaptchaEnabled: false,
+  registerCaptchaEnabled: false,
+  forgotPasswordCaptchaEnabled: false,
   turnstileSiteKey: null,
   turnstileSecretKey: null,
   // 附件设置（后台「设置 → 附件」）
   uploadMaxSizeMb: 50,
+  uploadExtraExts: null,
   uploadDedupeEnabled: true,
   uploadDedupeScope: 'policy',
   // 按场景指定存储库：null 表示按优先级（0 最高）自动选
@@ -122,6 +126,30 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   smsUserNotifyEnabled: false,
   adminPhone: null,
   registerRequirePhone: false,
+  registerRequireEmail: false,
+  allowedEmailDomains: [
+    'qq.com', 'foxmail.com', 'vip.qq.com', '163.com', '126.com', 'vip.163.com',
+    'vip.126.com', '188.com', 'yeah.net', 'sina.com', 'sina.cn', 'sohu.com',
+    '189.cn', '139.com', 'aliyun.com', 'gmail.com', 'googlemail.com', 'outlook.com',
+    'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'yahoo.com',
+    'proton.me', 'protonmail.com',
+  ].join('\n'),
+  qqEmailDigitsOnly: true,
+  blockEmailPlusAlias: true,
+  blockGmailDotAlias: true,
+  unverifiedRestriction: 'none',
+  reservedUsernames: [
+    'admin', 'administrator', 'root', 'system', 'superuser', 'guest', 'test', 'demo',
+    'user', 'backup', 'ftp', 'www', 'manager', 'support', 'service', 'api',
+    '管理员', '超级管理员', '系统管理员', '超级用户', '站长', '官方', '官方账号',
+    '管理', '版主', '系统', '游客', '访客', '测试', '演示', '示例', '用户', '会员',
+    '匿名', '备份', '客服', '支持', '服务', '经理', '接口', '机器人', '助手',
+  ].join('\n'),
+  reservedDisplayNames: null,
+  defaultRegisterRole: 'viewer',
+  registerAgreementEnabled: false,
+  registerAgreementTitle: null,
+  registerAgreementContent: null,
   autoBackupCron: null,
   autoBackupKeep: 7,
   allowThemeGitInstall: true,
@@ -131,7 +159,17 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   oauthGoogleSecret: null,
   oauthWechatId: null,
   oauthWechatSecret: null,
+  oauth2Name: null,
+  oauth2ClientId: null,
+  oauth2ClientSecret: null,
+  oauth2AuthorizeUrl: null,
+  oauth2TokenUrl: null,
+  oauth2UserInfoUrl: null,
+  oauth2Scope: null,
   enableLdap: false,
+  enablePasskey: true,
+  enableAuthenticator: true,
+  loginTwoFactorEnabled: false,
   ldapUrl: null,
   ldapBindDn: null,
   ldapBindPassword: null,
@@ -152,13 +190,38 @@ const g = globalThis as unknown as CacheStore;
 
 const CACHE_TTL_MS = 60_000; // 60s 软缓存，后台保存时主动清除
 
+/** 解析允许注册的邮箱域名（换行 / 逗号 / 分号分隔 忽略 @ 前缀 不区分大小写） */
+export function parseAllowedEmailDomains(raw: string | null | undefined): Set<string> {
+  const set = new Set<string>();
+  for (const item of String(raw ?? '').split(/[\r\n,，;；\s]+/)) {
+    const value = item.trim().toLowerCase().replace(/^@+/, '');
+    if (value) set.add(value);
+  }
+  return set;
+}
+
+/** 邮箱域名是否在允许名单内（名单为空表示不限制） */
+export function isEmailDomainAllowed(email: string, raw: string | null | undefined): boolean {
+  const allowed = parseAllowedEmailDomains(raw);
+  if (allowed.size === 0) return true;
+  const domain = email.trim().toLowerCase().split('@').pop() || '';
+  return domain !== '' && allowed.has(domain);
+}
+
 export async function getSiteSetting(): Promise<SiteSetting> {
   const cached = g[CACHE_KEY];
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
 
   try {
     const site = await db.siteSetting.findUnique({ where: { id: 'default' } });
-    const value = site ?? DEFAULT_SITE_SETTING;
+    // 保留用户名 / 邮箱域名未配置（null）时使用内置初始值；管理员显式清空（空串）表示不限制
+    const value = site
+      ? {
+          ...site,
+          reservedUsernames: site.reservedUsernames ?? DEFAULT_SITE_SETTING.reservedUsernames,
+          allowedEmailDomains: site.allowedEmailDomains ?? DEFAULT_SITE_SETTING.allowedEmailDomains,
+        }
+      : DEFAULT_SITE_SETTING;
     g[CACHE_KEY] = { value, at: Date.now() };
     return value;
   } catch {

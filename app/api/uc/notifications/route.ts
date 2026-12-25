@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
+import { normalizeNotificationUrl } from '@/lib/notify/inbox';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,7 +41,12 @@ export async function GET(req: NextRequest) {
     }),
   ]);
 
-  return NextResponse.json({ list, total, page, size, unread, read, tab });
+  const normalized = list.map((item) => ({
+    ...item,
+    url: normalizeNotificationUrl(item.url),
+  }));
+
+  return NextResponse.json({ list: normalized, total, page, size, unread, read, tab });
 }
 
 const patchSchema = z.object({

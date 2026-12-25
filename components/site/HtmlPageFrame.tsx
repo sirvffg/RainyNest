@@ -90,8 +90,9 @@ export default function HtmlPageFrame({ html }: { html: string }) {
       ref={iframeRef}
       title="HTML 页面内容"
       srcDoc={srcDoc}
-      // allow-same-origin 用于读取文档高度和同源 fetch 站内接口
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+      // allow-same-origin 用于读取文档高度和同源 fetch 站内接口；
+      // allow-top-navigation-by-user-activation 让页面内 target="_top" 链接在点击后能跳转到站内页面
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-top-navigation-by-user-activation"
       className="anim-fade-in w-full border-0"
       style={{ height: 320, minHeight: 320 }}
     />

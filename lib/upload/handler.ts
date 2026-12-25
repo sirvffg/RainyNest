@@ -8,6 +8,7 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { requirePermission } from '@/lib/api-auth';
 import { getSiteSetting } from '@/lib/site';
+import { checkUnverifiedRestriction } from '@/lib/account-restriction';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
@@ -52,6 +53,11 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
       }
       return NextResponse.json({ error: '当前未开启评论图片上传' }, { status: 403 });
     }
+    // 未完成验证账号限制（此接口不走中间件，单独校验）
+    if (session?.user?.id) {
+      const restriction = await checkUnverifiedRestriction(session.user.id, site, false);
+      if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
+    }
 
     const form = await readForm(req);
     if (form instanceof Response) return form;
@@ -88,6 +94,12 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
   }
 
   const session = await auth();
+  // 未完成验证账号限制（此接口不走中间件，单独校验）
+  if (session?.user?.id) {
+    const site = await getSiteSetting();
+    const restriction = await checkUnverifiedRestriction(session.user.id, site, false);
+    if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
+  }
   // 表单里的场景可能是插件页面场景（plugin:admin:<slug>:<path>）或内置场景，优先使用表单声明
   const resolvedScene = normalizeUploadScene(String(form.get('scene') ?? ''), scene);
   // 目标存储库：上传弹窗显式选择优先，其次是该场景配置的存储库，都没有按优先级自动选

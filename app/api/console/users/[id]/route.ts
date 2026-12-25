@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { renameUser } from '@/lib/username';
+import { checkReservedName, renameUser } from '@/lib/username';
+import { getSiteSetting } from '@/lib/site';
+import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
 import bcrypt from 'bcryptjs';
 
@@ -35,7 +37,7 @@ const userSelect = {
 
 const putSchema = z.object({
   // 用户名可改：格式与唯一性在 renameUser 里校验 旧名会保留到历史表
-  username: z.string().min(3, '用户名至少 3 位').max(32, '用户名最多 32 位').optional(),
+  username: z.string().min(3, '用户名至少 3 个字符').max(20, '用户名最长 20 个字符').optional(),
   displayName: z.string().min(1).max(100).optional(),
   // 注册用户可能没有邮箱 '' / null 视为不修改
   email: z.string().email('邮箱格式不正确').or(z.literal('')).optional().nullable(),
@@ -102,7 +104,34 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
 
-  // 站长设置校验：必须是超级管理员账号，且邮箱与手机号都已配置（含当前站长的修改）
+  // 角色校验：角色必须存在；超级管理员为独占角色；非超管不能分配/收回超级管理员角色
+  if (input.roleIds !== undefined) {
+    const uniqueIds = [...new Set(input.roleIds)];
+    const requestedRoles = await db.role.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { name: true },
+    });
+    if (requestedRoles.length !== uniqueIds.length) {
+      return NextResponse.json({ error: '包含不存在的角色' }, { status: 400 });
+    }
+    const assignsAdmin = requestedRoles.some((r) => r.name === 'administrator');
+    if (assignsAdmin && uniqueIds.length > 1) {
+      return NextResponse.json(
+        { error: '超级管理员角色不能与其他角色同时分配' },
+        { status: 400 }
+      );
+    }
+    const existingIsAdmin = existing.roles.some((ur) => ur.role.name === 'administrator');
+    if (!isSuper && (assignsAdmin || existingIsAdmin)) {
+      return NextResponse.json(
+        { error: '只有超级管理员可以管理超级管理员账号的角色' },
+        { status: 403 }
+      );
+    }
+    input.roleIds = uniqueIds;
+  }
+
+  // 站长设置校验：必须是超级管理员账号；联系方式只需配置后台已开启通知渠道对应的项
   if (input.siteOwner === true || (existing.siteOwner && input.siteOwner !== false)) {
     const finalEmail = (input.email ?? existing.email ?? '').trim();
     const finalPhone =
@@ -118,12 +147,26 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     if (!finalRoleNames.includes('administrator')) {
       return NextResponse.json({ error: '只有超级管理员账号可以被设为站长' }, { status: 400 });
     }
-    if (!finalEmail) {
-      return NextResponse.json({ error: '站长账号必须配置邮箱' }, { status: 400 });
+    const site = await getSiteSetting();
+    const mailEnabled = isMailChannelEnabled(site);
+    const smsEnabled = isSmsChannelEnabled(site);
+    if (mailEnabled && !finalEmail) {
+      return NextResponse.json({ error: '已开启邮件通知 站长账号必须配置邮箱' }, { status: 400 });
     }
-    if (!finalPhone) {
-      return NextResponse.json({ error: '站长账号必须配置手机号' }, { status: 400 });
+    if (smsEnabled && !finalPhone) {
+      return NextResponse.json({ error: '已开启短信通知 站长账号必须配置手机号' }, { status: 400 });
     }
+  }
+
+  // 显示名称变更：保留名单统一校验（站长不受限制）
+  const remainsOwner = input.siteOwner === true || (existing.siteOwner && input.siteOwner !== false);
+  if (
+    !remainsOwner &&
+    input.displayName !== undefined &&
+    input.displayName.trim() !== (existing.displayName ?? '').trim() &&
+    (await checkReservedName(input.displayName))
+  ) {
+    return NextResponse.json({ error: '该昵称已被保留 请更换显示名称' }, { status: 400 });
   }
 
   // 用户名变更：单独的事务（写历史 + 更新），失败时不继续改其他字段

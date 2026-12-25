@@ -33,7 +33,10 @@ async function aliyunRpc(
   const stringToSign = `GET&%2F&${percentEncode(canonical)}`;
   const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
 
-  const res = await fetch(`https://${endpoint}/?Signature=${percentEncode(signature)}&${canonical}`, {
+  // 支持通过环境变量把 RPC 地址指向本地模拟服务，便于无真实账号时联调与测试
+  const baseOverride = (process.env.ALIYUN_RPC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const baseUrl = baseOverride || `https://${endpoint}`;
+  const res = await fetch(`${baseUrl}/?Signature=${percentEncode(signature)}&${canonical}`, {
     method: 'GET',
     cache: 'no-store',
   });

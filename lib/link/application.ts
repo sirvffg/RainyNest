@@ -3,6 +3,7 @@ import 'server-only';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
+import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
@@ -45,6 +46,18 @@ function shorten(value: string | null | undefined, max: number): string | null {
   return text ? text.slice(0, max) : null;
 }
 
+/** 有效联系方式验证方式：后台所选通道未开启时降级为不验证，避免申请表单无法提交 */
+export function resolveContactVerify(site: {
+  linkApplyContactVerify?: string | null;
+  mailEnabled?: boolean | null;
+  smsEnabled?: boolean | null;
+  smsProvider?: string | null;
+}): 'none' | 'email' | 'sms' {
+  if (site.linkApplyContactVerify === 'email' && isMailChannelEnabled(site)) return 'email';
+  if (site.linkApplyContactVerify === 'sms' && isSmsChannelEnabled(site)) return 'sms';
+  return 'none';
+}
+
 /** 访客/后台创建申请：校验 → 去重 → 容量 → 落库 → 通知 */
 export async function createLinkApplication(input: ApplicationInput): Promise<CreateApplicationResult> {
   const site = await getSiteSetting();
@@ -67,12 +80,7 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
   const descriptionMode = mode(site.linkApplyDescriptionField);
   const feedMode = mode(site.linkApplyFeedField);
   // 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码
-  const contactVerify =
-    site.linkApplyContactVerify === 'sms'
-      ? 'sms'
-      : site.linkApplyContactVerify === 'email'
-        ? 'email'
-        : 'none';
+  const contactVerify = resolveContactVerify(site);
   // 短信验证时手机号强制必填（已登录用户免验证，不再强制）
   const phoneMode =
     contactVerify === 'sms' && !input.identityVerified ? 'required' : mode(site.linkApplyPhoneField);
@@ -163,7 +171,7 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
           type: 'link-application',
           title: `新的友链申请：${name}`,
           content: url,
-          url: '/console/links?tab=applications',
+          url: '/console/links/applications',
         });
       } catch {
         /* 站内消息失败不影响申请落库 */

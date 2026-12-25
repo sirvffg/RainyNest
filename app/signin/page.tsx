@@ -1,12 +1,35 @@
 import { Suspense } from 'react';
+import { getSiteSetting } from '@/lib/site';
+import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import SignInForm from './SignInForm';
 
 export const metadata = { title: '登录' };
 
-export default function SignInPage() {
+export default async function SignInPage() {
+  const site = await getSiteSetting();
   return (
     <Suspense fallback={null}>
-      <SignInForm />
+      <SignInForm
+        mailEnabled={isMailChannelEnabled(site)}
+        smsEnabled={isSmsChannelEnabled(site)}
+        allowRegister={site.allowRegister === true}
+        ldapEnabled={site.enableLdap === true}
+        passkeyEnabled={site.enablePasskey === true}
+        authenticatorEnabled={site.enableAuthenticator === true}
+        oauth={{
+          github: Boolean(site.oauthGithubId && site.oauthGithubSecret),
+          google: Boolean(site.oauthGoogleId && site.oauthGoogleSecret),
+          wechat: Boolean(site.oauthWechatId && site.oauthWechatSecret),
+          oauth2: Boolean(
+            site.oauth2ClientId &&
+              site.oauth2ClientSecret &&
+              site.oauth2AuthorizeUrl &&
+              site.oauth2TokenUrl &&
+              site.oauth2UserInfoUrl
+          ),
+          oauth2Name: site.oauth2Name?.trim() || 'OAuth2',
+        }}
+      />
     </Suspense>
   );
 }

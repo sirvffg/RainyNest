@@ -16,6 +16,7 @@ import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config
 import { loadCommentPage } from '@/lib/comment/query';
 import type { CommentPage } from '@/lib/comment/types';
 import { COMMENT_TARGETS } from '@/lib/comment/targets';
+import { resolveContactVerify } from '@/lib/link/application';
 
 export const revalidate = 300;
 
@@ -54,12 +55,7 @@ export default async function LinksPage() {
       description: pickMode(site.linkApplyDescriptionField),
       feed: pickMode(site.linkApplyFeedField),
     };
-    contactVerify =
-      site.linkApplyContactVerify === 'sms'
-        ? 'sms'
-        : site.linkApplyContactVerify === 'email'
-          ? 'email'
-          : 'none';
+    contactVerify = resolveContactVerify(site);
     pageTitle = site.linkPageTitle || '链接';
     requireLogin = site.linkApplyRequireLogin;
     // 登录用户申请时直接带出账号邮箱 / 手机号，免联系方式验证码

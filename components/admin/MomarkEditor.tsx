@@ -7,6 +7,109 @@ import UploadDialog from '@/components/shared/UploadDialog';
 
 type MomarkUpload = (file: File, kind: string) => Promise<string> | string;
 
+/** Momark「插入文件」菜单的文件类别 */
+type FileKind = 'image' | 'audio' | 'video' | 'pdf' | 'word' | 'file';
+
+interface FileKindConfig {
+  accept: string;
+  title: string;
+}
+
+const FILE_KIND_CONFIG: Record<FileKind, FileKindConfig> = {
+  image: { accept: 'image/*', title: '上传图片' },
+  audio: { accept: 'audio/*', title: '上传音频' },
+  video: { accept: 'video/*', title: '上传视频' },
+  pdf: { accept: '.pdf,application/pdf', title: '上传 PDF 文档' },
+  word: {
+    accept:
+      '.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    title: '上传 Word 文档',
+  },
+  file: { accept: '', title: '上传文件' },
+};
+
+function normalizeFileKind(raw?: string): FileKind {
+  return raw === 'image' || raw === 'audio' || raw === 'video' || raw === 'pdf' || raw === 'word'
+    ? raw
+    : 'file';
+}
+
+/** Momark「插入文件」面板菜单项文案 → 文件类别（iframe 等非文件项不拦截） */
+const FILES_PANEL_LABELS: Record<string, FileKind> = {
+  图片: 'image',
+  音频: 'audio',
+  视频: 'video',
+  pdf: 'pdf',
+  PDF: 'pdf',
+  word: 'word',
+  Word: 'word',
+  文件: 'file',
+};
+
+/** 面板顺序兜底：图片 / 音频 / 视频 / iframe / pdf / word / 文件 */
+const FILES_PANEL_INDEX_KINDS: (FileKind | null)[] = [
+  'image',
+  'audio',
+  'video',
+  null,
+  'pdf',
+  'word',
+  'file',
+];
+
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'avif', 'bmp']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'mov']);
+
+function extOf(name: string): string {
+  const base = name.split(/[?#]/)[0].split('/').pop() || '';
+  const index = base.lastIndexOf('.');
+  return index > 0 ? base.slice(index + 1).toLowerCase() : '';
+}
+
+function fileNameFromUrl(url: string): string {
+  try {
+    const base = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || '');
+    return base || 'file';
+  } catch {
+    return 'file';
+  }
+}
+
+function markdownLabel(name: string): string {
+  return name.replace(/[[\]\\]/g, '').trim() || 'file';
+}
+
+/** 根据文件真实类型决定插入 Markdown 形式：图片 / 音视频 / 普通下载链接 */
+function resolveInsertKind(kind: FileKind, name: string, mimeType?: string | null): FileKind {
+  const mime = (mimeType || '').toLowerCase();
+  const ext = extOf(name);
+  if (mime.startsWith('image/') || IMAGE_EXTS.has(ext)) return 'image';
+  if (mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) return 'audio';
+  if (mime.startsWith('video/') || VIDEO_EXTS.has(ext)) return 'video';
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (mime.includes('word') || ext === 'doc' || ext === 'docx') return 'word';
+  if (mime || ext) return 'file';
+  return kind;
+}
+
+function buildInsertMarkdown(
+  kind: FileKind,
+  url: string,
+  name?: string,
+  mimeType?: string | null
+): string {
+  const displayName = name || fileNameFromUrl(url);
+  const finalKind = resolveInsertKind(kind, displayName, mimeType);
+  if (finalKind === 'image') {
+    const alt = markdownLabel(displayName.replace(/\.[^.]+$/, ''));
+    return `\n![${alt}](${url})\n`;
+  }
+  if (finalKind === 'audio') return `\n<audio controls src="${url}"></audio>\n`;
+  if (finalKind === 'video') return `\n<video controls src="${url}"></video>\n`;
+  return `\n[${markdownLabel(displayName)}](${url})\n`;
+}
+
 interface MomarkElement extends HTMLElement {
   uploadFile?: MomarkUpload;
   insertText: (text: string) => boolean;
@@ -139,6 +242,9 @@ export default function MomarkEditor({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadTab, setUploadTab] = useState<'upload' | 'library'>('upload');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  // 当前上传类别：来自 Momark「插入文件」菜单（图片 / 音频 / 视频 / PDF / Word / 其他文件）
+  const [uploadKind, setUploadKind] = useState<FileKind>('image');
+  const uploadKindRef = useRef<FileKind>('image');
   // 编辑器在等 uploadFile 的返回值：上传成功后 resolve，取消则 reject
   const pendingRef = useRef<{ resolve: (url: string) => void; reject: (err: Error) => void } | null>(null);
   const requestUploadRef = useRef<(file: File) => Promise<string>>(() =>
@@ -198,7 +304,12 @@ export default function MomarkEditor({
           el.style.height = `${minHeight}px`;
           el.style.minHeight = `${minHeight}px`;
         }
-        el.uploadFile = (file) => requestUploadRef.current(file);
+        el.uploadFile = (file, kind) => {
+          const nextKind = normalizeFileKind(kind);
+          uploadKindRef.current = nextKind;
+          setUploadKind(nextKind);
+          return requestUploadRef.current(file);
+        };
 
         el.addEventListener('momark:change', (event: Event) => {
           const detail = (event as CustomEvent<{ markdown?: string }>).detail;
@@ -215,8 +326,42 @@ export default function MomarkEditor({
         element = el;
         elementRef.current = el;
 
+        // Momark 内置「插入文件」菜单：文件类菜单项不发原生文件选择框，直接弹统一上传弹窗
+        const handleFilesMenuClick = (event: MouseEvent) => {
+          const target = event.target instanceof Element ? event.target : null;
+          const item = target?.closest('[data-momark-panel="files"] button');
+          if (!item) return;
+          const panel = item.closest('[data-momark-panel="files"]');
+          const index = panel
+            ? Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).indexOf(
+                item as HTMLButtonElement
+              )
+            : -1;
+          const kind =
+            FILES_PANEL_LABELS[(item.textContent || '').trim()] ??
+            FILES_PANEL_INDEX_KINDS[index];
+          if (!kind) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          // 收起下拉面板（面板此时仍开着，再点一次触发按钮关闭）
+          const trigger = el.querySelector('[data-momark-tool="files"]') as HTMLElement | null;
+          window.setTimeout(() => {
+            if (panel?.isConnected) trigger?.click();
+          }, 0);
+          uploadKindRef.current = kind;
+          setUploadKind(kind);
+          pendingRef.current = null;
+          setPendingFile(null);
+          setUploadTab('upload');
+          setUploadOpen(true);
+        };
+        el.addEventListener('click', handleFilesMenuClick, true);
+
         mountPluginTools(el);
         mountAttachmentTool(el, () => {
+          uploadKindRef.current = 'image';
+          setUploadKind('image');
           pendingRef.current = null;
           setPendingFile(null);
           setUploadTab('library');
@@ -254,22 +399,28 @@ export default function MomarkEditor({
           pendingRef.current = null;
           pending?.reject(new Error('已取消上传'));
         }}
-        title={uploadTab === 'library' ? '从附件库插入图片' : '上传图片'}
-        accept="image/*"
+        title={
+          uploadTab === 'library'
+            ? uploadKind === 'image'
+              ? '从附件库插入图片'
+              : '从附件库插入文件'
+            : FILE_KIND_CONFIG[uploadKind].title
+        }
+        accept={FILE_KIND_CONFIG[uploadKind].accept}
         scene={uploadScene}
         initialFile={pendingFile}
         initialTab={uploadTab}
-        onSelect={(url) => {
+        onSelect={(url, _source, meta) => {
           const pending = pendingRef.current;
           pendingRef.current = null;
-          // 编辑器粘贴 / 拖拽：把 URL 交回编辑器，由它自己插入
+          // Momark 菜单选文件 / 粘贴 / 拖拽：把 URL 交回编辑器，由它按 kind 自己插入
           if (pending) {
             pending.resolve(url);
             return;
           }
           const el = elementRef.current;
           if (!el) return;
-          el.insertText(`\n![](${url})\n`);
+          el.insertText(buildInsertMarkdown(uploadKindRef.current, url, meta?.name, meta?.mimeType));
           el.focus();
         }}
       />

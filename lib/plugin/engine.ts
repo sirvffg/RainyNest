@@ -18,6 +18,13 @@ import {
   clearAllPluginCaptchaScenes,
 } from '../captcha/scene-store';
 import {
+  registerPluginAttachmentScene,
+  clearPluginAttachmentScenes,
+  clearAllPluginAttachmentScenes,
+  listPluginAttachmentScenes,
+  parseAttachmentScene,
+} from './attachment-scenes';
+import {
   registerPluginMailTemplate,
   clearPluginMailTemplates,
   clearAllPluginMailTemplates,
@@ -223,6 +230,8 @@ export async function bootPlugins(): Promise<void> {
               register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
                 registerPluginPageWidget(dir, def),
             },
+            // 附件上传场景：插件主动登记后才会出现在「设置 → 附件 → 存储 → 插件页面上传」
+            attachmentScenes: createAttachmentScenesApi(dir, meta.name || dir),
             // 服务端统一上传：与 /api/upload 同一条校验 / 存储 / 落库链路
             upload: createPluginUploadApi(),
             // 通知：登记自定义邮件模板（后台通知记录里可编辑）+ 走统一接口发送
@@ -246,8 +255,12 @@ export async function bootPlugins(): Promise<void> {
           const handlers: ExtensionHandlers =
             typeof mod.default === 'function' ? mod.default(ctx) : {};
 
+          // 强制注册校验：声明了存储提供者或上传页面但未注册场景的插件直接拒绝加载
+          assertAttachmentSceneRegistration(dir, meta.name || dir, handlers);
+
           plugins.push({ slug: dir, meta, handlers, enabled: true, config: ctx.config });
         } catch (err) {
+          clearPluginAttachmentScenes(dir);
           console.error(`[Plugin] Failed to load ${dir}:`, err);
         }
       }
@@ -298,6 +311,7 @@ export async function bootPlugins(): Promise<void> {
               register: (def: Parameters<typeof registerPluginPageWidget>[1]) =>
                 registerPluginPageWidget(p.slug, def),
             },
+            attachmentScenes: createAttachmentScenesApi(p.slug, p.meta.name || p.slug),
             upload: createPluginUploadApi(),
             notify: {
               registerTemplate: (meta: {
@@ -338,6 +352,7 @@ export async function bootPlugins(): Promise<void> {
 export function resetPluginCache() {
   g.__rnPlugins = null;
   clearAllPluginCaptchaScenes();
+  clearAllPluginAttachmentScenes();
   clearAllPluginMailTemplates();
   for (const slug of [...g.__rnPluginSlugs ?? []]) unregisterPluginPageWidgets(slug);
   g.__rnPluginSlugs = null;
@@ -353,6 +368,7 @@ export function reloadPlugin(slug: string) {
   removePluginEventListeners(slug);
   unregisterTasksBySource(`plugin:${slug}`);
   clearPluginCaptchaScenes(slug);
+  clearPluginAttachmentScenes(slug);
   clearPluginMailTemplates(slug);
   unregisterPluginPageWidgets(slug);
   resetPluginCache();
@@ -557,6 +573,69 @@ export interface PluginStorageField {
 export interface PluginStorageContext {
   config: Record<string, string>;
   policyId?: string | null;
+}
+
+/** 插件注册附件场景的 API：校验格式与 slug 归属后写入注册表 */
+function createAttachmentScenesApi(pluginSlug: string, pluginName: string) {
+  return {
+    register: (input: { scene: string; label: string; description?: string; href?: string }) => {
+      const scene = typeof input?.scene === 'string' ? input.scene.trim() : '';
+      const parsed = parseAttachmentScene(scene);
+      if (!parsed) {
+        throw new Error('附件场景 scene 必须形如 plugin:admin|uc|frontend:<slug>:<path>');
+      }
+      if (parsed.slug !== pluginSlug) {
+        throw new Error(`附件场景必须使用当前插件 slug（${pluginSlug}）：${scene}`);
+      }
+      const label = typeof input?.label === 'string' && input.label.trim() ? input.label.trim() : scene;
+      registerPluginAttachmentScene({
+        scene,
+        label,
+        description: typeof input?.description === 'string' ? input.description : undefined,
+        href:
+          typeof input?.href === 'string' && input.href.trim() ? input.href.trim() : undefined,
+        pluginSlug,
+        pluginName,
+        kind: parsed.kind,
+        path: parsed.path,
+      });
+    },
+  };
+}
+
+/** 展开路由数组（含后台嵌套折叠项 children） */
+function flatRoutes(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  const list: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const route = item as Record<string, unknown>;
+    list.push(route);
+    if (Array.isArray(route.children)) list.push(...flatRoutes(route.children));
+  }
+  return list;
+}
+
+/** 强制注册校验：插件只要有存储提供者或声明了上传页面，就必须注册至少一个附件场景 */
+function assertAttachmentSceneRegistration(
+  pluginSlug: string,
+  pluginName: string,
+  handlers: ExtensionHandlers
+): void {
+  const record = handlers as unknown as Record<string, unknown>;
+  const hasStorage =
+    Boolean(record.attachmentStorage) ||
+    (Array.isArray(record.attachmentStorages) && record.attachmentStorages.length > 0);
+  const hasUploadPages = ['customAdminRoutes', 'customUcRoutes', 'customFrontendRoutes'].some(
+    (key) => flatRoutes(record[key]).some((route) => route.upload === true)
+  );
+  if (!hasStorage && !hasUploadPages) return;
+  const registered = listPluginAttachmentScenes().some((meta) => meta.pluginSlug === pluginSlug);
+  if (!registered) {
+    throw new Error(
+      `插件「${pluginName || pluginSlug}」声明了存储提供者或上传页面，但未在 ctx.attachmentScenes.register 注册附件场景`
+    );
+  }
 }
 
 /** 插件提供的附件存储提供者（带来源插件 slug，便于日志与冷却定位） */

@@ -5,6 +5,7 @@ import NextAuth from 'next-auth';
 import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import { authConfig } from '@/lib/auth.config';
 import { getSiteSetting } from '@/lib/site';
+import { getUserUnverifiedFlags } from '@/lib/account-restriction';
 import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
 
@@ -19,24 +20,63 @@ export const config = {
 
 const { auth } = NextAuth(authConfig);
 
-const authMiddleware = auth((req) => {
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** 未完成验证账号仍可调用的接口：验证码发送/校验、退出登录与公开访问统计 */
+function isUnverifiedExemptApi(pathname: string): boolean {
+  if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) return true;
+  if (pathname === '/api/profile/email' || pathname === '/api/profile/phone') return true;
+  // 公开的页面访问统计：匿名可调用，避免正常浏览被限制打断
+  if (pathname === '/api/analytics/pv') return true;
+  return false;
+}
+
+const authMiddleware = auth(async (req) => {
   const { pathname } = req.nextUrl;
+  const session = req.auth;
+  const isConsole = pathname.startsWith('/console');
+  const isUc = pathname.startsWith('/uc');
+  const isApi = pathname.startsWith('/api');
 
-  // ① 保护后台 /console/* 与个人中心 /uc/* 路由
-  if (pathname.startsWith('/console') || pathname.startsWith('/uc')) {
-    const session = req.auth;
+  // ① 未登录访问后台 / 个人中心 → 登录页
+  if ((isConsole || isUc) && !session?.user) {
+    const signInUrl = new URL('/signin', req.url);
+    signInUrl.searchParams.set('redirect', pathname);
+    return NextResponse.redirect(signInUrl);
+  }
 
-    if (!session?.user) {
-      const signInUrl = new URL('/signin', req.url);
-      signInUrl.searchParams.set('redirect', pathname);
-      return NextResponse.redirect(signInUrl);
+  // ② 未完成验证账号限制：只读拦截写操作；完全禁止拦截全部受保护接口与页面
+  if (session?.user?.id && (isConsole || isUc || isApi)) {
+    const site = await getSiteSetting();
+    const mode = site.unverifiedRestriction;
+    if (mode === 'readonly' || mode === 'blocked') {
+      const isReadMethod = READ_METHODS.has(req.method.toUpperCase());
+      const exemptApi = isApi && isUnverifiedExemptApi(pathname);
+      const shouldCheck = mode === 'blocked' ? true : isApi && !isReadMethod;
+      if (shouldCheck && !exemptApi) {
+        const flags = await getUserUnverifiedFlags(session.user.id, site);
+        if (flags.unverified) {
+          if (isApi) {
+            return NextResponse.json(
+              {
+                error:
+                  mode === 'blocked'
+                    ? '账号尚未完成验证 暂时无法访问'
+                    : '账号尚未完成验证 当前为只读模式 无法执行此操作',
+              },
+              { status: 403 }
+            );
+          }
+          if (isConsole || isUc) {
+            return NextResponse.redirect(new URL('/verify', req.url));
+          }
+        }
+      }
     }
+  }
 
-    // 个人中心只要求登录，不再做额外权限判断
-    if (pathname.startsWith('/uc')) {
-      return NextResponse.next();
-    }
-
+  // ③ 后台权限判断（个人中心只要求登录）
+  if (isConsole && session?.user) {
     const roles = session.user.roles || [];
     const permissions = session.user.permissions || [];
 

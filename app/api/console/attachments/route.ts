@@ -87,29 +87,35 @@ export async function GET(req: NextRequest) {
     /* 读取失败时按未关联处理 */
   }
 
+  // 多个条件都带 OR 时必须用 AND 组合，否则后写的 OR 会覆盖前面的筛选
+  const andFilters: Prisma.AttachmentWhereInput[] = [];
+  if (kind && KIND_FILTERS[kind]) andFilters.push(KIND_FILTERS[kind]);
+  if (policy) {
+    andFilters.push(
+      policy === 'none'
+        ? { policyId: null }
+        : policy === systemLocalPolicyId
+          ? // 系统本地库：同时包含策略已关联与历史未关联的本地附件
+            { OR: [{ policyId: policy }, { policyId: null, storage: 'local' }] }
+          : { policyId: policy }
+    );
+  }
+  if (q) {
+    andFilters.push({
+      OR: [
+        { name: { contains: q } },
+        { url: { contains: q } },
+        { mimeType: { contains: q } },
+      ],
+    });
+  }
+
   const where: Prisma.AttachmentWhereInput = {
     status,
     ...(canSeeAll ? {} : { uploaderId: session?.user?.id ?? '__none__' }),
-    ...(kind && KIND_FILTERS[kind] ? KIND_FILTERS[kind] : {}),
     ...(storage ? { storage } : {}),
-    ...(policy === 'none'
-      ? { policyId: null }
-      : policy
-        ? policy === systemLocalPolicyId
-          ? // 系统本地库：同时包含策略已关联与历史未关联的本地附件
-            { AND: [{ OR: [{ policyId: policy }, { policyId: null, storage: 'local' }] }] }
-          : { policyId: policy }
-        : {}),
     ...(scene === 'comment' || scene === 'attachment' ? { scene } : {}),
-    ...(q
-      ? {
-          OR: [
-            { name: { contains: q } },
-            { url: { contains: q } },
-            { mimeType: { contains: q } },
-          ],
-        }
-      : {}),
+    ...(andFilters.length > 0 ? { AND: andFilters } : {}),
   };
 
   try {
@@ -131,8 +137,15 @@ export async function GET(req: NextRequest) {
       db.attachment.count({ where: { ...where, status: 'active' } }),
       db.attachment.count({ where: { ...where, status: 'trashed' } }),
       getStorageUsage(),
-      // 按存储库聚合：同一个本地后端下的多个库要分开列出
-      db.attachment.groupBy({ by: ['policyId', 'storage'], _count: { _all: true } }),
+      // 按存储库聚合：同一个本地后端下的多个库要分开列出；只统计当前视图状态与可见范围
+      db.attachment.groupBy({
+        by: ['policyId', 'storage'],
+        where: {
+          status,
+          ...(canSeeAll ? {} : { uploaderId: session?.user?.id ?? '__none__' }),
+        },
+        _count: { _all: true },
+      }),
       db.storagePolicy.findMany({ select: { id: true, displayName: true } }),
     ]);
 

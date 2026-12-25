@@ -32,7 +32,12 @@ const CORE_SCENES: Array<{
   id: string;
   label: string;
   description: string;
-  key: 'linkApplyCaptchaEnabled' | 'commentCaptchaEnabled';
+  key:
+    | 'linkApplyCaptchaEnabled'
+    | 'commentCaptchaEnabled'
+    | 'loginCaptchaEnabled'
+    | 'registerCaptchaEnabled'
+    | 'forgotPasswordCaptchaEnabled';
 }> = [
   {
     id: 'link-apply',
@@ -45,6 +50,24 @@ const CORE_SCENES: Array<{
     label: '评论提交',
     description: '文章 页面 友链页的评论表单',
     key: 'commentCaptchaEnabled',
+  },
+  {
+    id: 'login',
+    label: '登录',
+    description: '密码登录与发送登录验证码',
+    key: 'loginCaptchaEnabled',
+  },
+  {
+    id: 'register',
+    label: '注册',
+    description: '注册提交与发送注册验证码',
+    key: 'registerCaptchaEnabled',
+  },
+  {
+    id: 'forgot-password',
+    label: '忘记密码',
+    description: '找回密码发送重置验证码',
+    key: 'forgotPasswordCaptchaEnabled',
   },
 ];
 
@@ -63,12 +86,33 @@ export function isCaptchaSceneRegistered(scene: string): boolean {
   return CORE_SCENES.some((s) => s.id === scene) || listPluginCaptchaScenes().some((s) => s.id === scene);
 }
 
-/** 场景是否启用：总开关 + 场景开关；插件场景只受总开关约束 */
+/** 人机验证是否已正确配置（Turnstile 必须同时配置 Site Key 与 Secret Key） */
+export function isCaptchaConfigured(site: SiteSetting): boolean {
+  const type: CaptchaMode =
+    site.captchaType === 'ARITHMETIC'
+      ? 'ARITHMETIC'
+      : site.captchaType === 'TURNSTILE'
+        ? 'TURNSTILE'
+        : 'ALPHANUMERIC';
+  if (type === 'TURNSTILE') {
+    return Boolean(site.turnstileSiteKey?.trim() && site.turnstileSecretKey?.trim());
+  }
+  return true;
+}
+
+/** 场景是否启用：总开关 + 已完成配置 + 场景开关；未配置或总开关关闭时直接放行 */
 function sceneEnabled(site: SiteSetting, scene: string): boolean {
-  if (!site.captchaEnabled) return false;
+  if (!site.captchaEnabled || !isCaptchaConfigured(site)) return false;
   const core = CORE_SCENES.find((s) => s.id === scene);
   if (core) return Boolean(site[core.key]);
   return isCaptchaSceneRegistered(scene);
+}
+
+/** 场景是否启用人机验证（供前端探测是否需要弹出验证弹窗，不签发验证码） */
+export async function isSceneCaptchaEnabled(scene: string): Promise<boolean> {
+  if (!isCaptchaSceneRegistered(scene)) return false;
+  const site = await getSiteSetting();
+  return sceneEnabled(site, scene);
 }
 
 /** 读取后台配置（不含场景开关） */
@@ -94,19 +138,20 @@ export async function getCaptchaConfig(): Promise<CaptchaConfig> {
 /** 列出所有已登记场景（设置页展示用） */
 export async function listCaptchaScenes(): Promise<CaptchaSceneInfo[]> {
   const site = await getSiteSetting();
+  const active = Boolean(site.captchaEnabled && isCaptchaConfigured(site));
   const core: CaptchaSceneInfo[] = CORE_SCENES.map((s) => ({
     id: s.id,
     label: s.label,
     description: s.description,
     source: 'core',
-    enabled: Boolean(site.captchaEnabled && site[s.key]),
+    enabled: Boolean(active && site[s.key]),
   }));
   const plugins: CaptchaSceneInfo[] = listPluginCaptchaScenes().map((s) => ({
     id: s.id,
     label: s.label,
     description: s.description,
     source: 'plugin',
-    enabled: Boolean(site.captchaEnabled),
+    enabled: active,
   }));
   return [...core, ...plugins];
 }

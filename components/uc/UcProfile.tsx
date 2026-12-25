@@ -1,36 +1,45 @@
 'use client';
 
 // components/uc/UcProfile.tsx — 个人中心「我的」：详情 / 通知配置 / 登录设备
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AtSign,
   BellRing,
   CircleUserRound,
+  Fingerprint,
   KeyRound,
   Loader2,
   LogOut,
   Mail,
   MonitorSmartphone,
+  Plus,
+  RefreshCw,
   Save,
+  Server,
   ShieldCheck,
   Smartphone,
+  Trash2,
   User,
   UserRound,
 } from 'lucide-react';
+import { startRegistration } from '@simplewebauthn/browser';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 
 interface ProfileData {
   username: string;
   displayName: string;
   email: string;
+  emailVerified: string | null;
   phone: string | null;
   phoneVerified: string | null;
+  status: string;
   bio: string | null;
   avatar: string | null;
   createdAt: string;
   lastLoginAt: string | null;
   roles: string[];
+  isSuperAdmin: boolean;
 }
 
 interface SessionItem {
@@ -38,9 +47,48 @@ interface SessionItem {
   device: string | null;
   ip: string | null;
   userAgent: string | null;
+  loginMethod: string | null;
   lastActiveAt: string;
   expiresAt: string;
   current: boolean;
+}
+
+const LOGIN_METHOD_BASE: Record<string, string> = {
+  password: '密码登录',
+  ldap: 'LDAP 登录',
+  'email-code': '邮箱验证码',
+  'sms-code': '短信验证码',
+  authenticator: 'Authenticator 验证码',
+  passkey: '通行密钥',
+  credentials: '密码登录',
+  github: 'GitHub',
+  google: 'Google',
+  wechat: '微信',
+  oauth2: 'OAuth2 登录',
+};
+
+const LOGIN_METHOD_2FA: Record<string, string> = {
+  authenticator: '验证器',
+  email: '邮箱验证码',
+  sms: '短信验证码',
+};
+
+/** 把登录方式编码转为展示文案 */
+function formatLoginMethod(method: string | null | undefined): string {
+  if (!method) return '';
+  const [base, second] = method.split('+');
+  const label = LOGIN_METHOD_BASE[base] || base;
+  if (second && LOGIN_METHOD_2FA[second]) return `${label} + ${LOGIN_METHOD_2FA[second]}`;
+  return label;
+}
+
+interface PasskeyItem {
+  id: string;
+  name: string | null;
+  deviceType: string | null;
+  backedUp: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
 }
 
 interface NotifyTypeDef {
@@ -65,6 +113,9 @@ const BTN_OUTLINE =
 const TABS = [
   { key: 'detail', label: '详情' },
   { key: 'notify', label: '通知配置' },
+  { key: 'passkey', label: '通行密钥' },
+  { key: 'authenticator', label: 'Authenticator 验证器' },
+  { key: 'identity', label: '身份验证' },
   { key: 'devices', label: '登录设备' },
 ] as const;
 
@@ -75,15 +126,75 @@ function fmtDate(value: string | null | undefined) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
-export default function UcProfile() {
+/** 轻提示自动消失（默认 4 秒） */
+function useAutoClearMessage(
+  value: { ok: boolean; text: string } | null,
+  setValue: React.Dispatch<React.SetStateAction<{ ok: boolean; text: string } | null>>,
+  delay = 4000
+) {
+  useEffect(() => {
+    if (!value) return;
+    const timer = setTimeout(() => setValue(null), delay);
+    return () => clearTimeout(timer);
+  }, [value, setValue, delay]);
+}
+
+/** 文本轻提示自动消失（默认 4 秒） */
+function useAutoClearText(
+  value: string,
+  setValue: React.Dispatch<React.SetStateAction<string>>,
+  delay = 4000
+) {
+  useEffect(() => {
+    if (!value) return;
+    const timer = setTimeout(() => setValue(''), delay);
+    return () => clearTimeout(timer);
+  }, [value, setValue, delay]);
+}
+
+export default function UcProfile({
+  mailEnabled = true,
+  smsEnabled = true,
+  passkeyEnabled = false,
+  authenticatorEnabled = false,
+}: {
+  mailEnabled?: boolean;
+  smsEnabled?: boolean;
+  passkeyEnabled?: boolean;
+  authenticatorEnabled?: boolean;
+}) {
+  const bothChannels = mailEnabled && smsEnabled;
+  const visibleTabs = TABS.filter(
+    (item) =>
+      (item.key !== 'passkey' || passkeyEnabled) &&
+      (item.key !== 'authenticator' || authenticatorEnabled)
+  );
+  const tabBarRef = useRef<HTMLDivElement | null>(null);
+  const tabDragRef = useRef<{ startX: number; startLeft: number; moved: boolean } | null>(null);
+  const suppressTabClickRef = useRef(false);
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>('detail');
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // 页签栏支持鼠标滚轮横向滑动
+  useEffect(() => {
+    const el = tabBarRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
+      el.scrollLeft += delta;
+      event.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [loading, passkeyEnabled, authenticatorEnabled]);
+
   // 资料编辑
   const [editOpen, setEditOpen] = useState(false);
-  const [info, setInfo] = useState({ displayName: '', email: '', bio: '', avatar: '' });
+  const [info, setInfo] = useState({ displayName: '', bio: '', avatar: '' });
   const [infoSaving, setInfoSaving] = useState(false);
   const [infoMsg, setInfoMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -92,6 +203,15 @@ export default function UcProfile() {
   const [pwd, setPwd] = useState({ current: '', next: '', confirm: '' });
   const [pwdSaving, setPwdSaving] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 联系方式：邮箱 / 手机号按通道开关显示，两者都开启时可切换
+  const [contactTab, setContactTab] = useState<'email' | 'sms'>(mailEnabled ? 'email' : 'sms');
+  const [emailForm, setEmailForm] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [emailCountdown, setEmailCountdown] = useState(0);
+  const [emailMsg, setEmailMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 手机号
   const [phoneForm, setPhoneForm] = useState({ phone: '', code: '' });
@@ -104,6 +224,41 @@ export default function UcProfile() {
   const [nameForm, setNameForm] = useState({ username: '', password: '' });
   const [nameSaving, setNameSaving] = useState(false);
   const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 通行密钥
+  const [passkeys, setPasskeys] = useState<PasskeyItem[]>([]);
+  const [passkeyLoading, setPasskeyLoading] = useState(true);
+  const [passkeyAdding, setPasskeyAdding] = useState(false);
+  const [passkeyMsg, setPasskeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [passkeySupported, setPasskeySupported] = useState(true);
+
+  // Authenticator 验证器（支持多个）
+  const [authList, setAuthList] = useState<
+    Array<{ id: string; name: string; createdAt: string; lastUsedAt?: string | null }>
+  >([]);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authSetup, setAuthSetup] = useState<{
+    id: string;
+    name: string;
+    secret: string;
+    uri: string;
+    qr: string;
+  } | null>(null);
+  const [authName, setAuthName] = useState('');
+  const [authCode, setAuthCode] = useState('');
+  const [authSaving, setAuthSaving] = useState(false);
+  const [authMsg, setAuthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // LDAP 登录绑定
+  const [ldapEnabled, setLdapEnabled] = useState(false);
+  const [ldapBindings, setLdapBindings] = useState<
+    Array<{ identifier: string; createdAt?: string; lastUsedAt?: string | null }>
+  >([]);
+  const [ldapLoading, setLdapLoading] = useState(true);
+  const [ldapForm, setLdapForm] = useState({ username: '', password: '' });
+  const [ldapSaving, setLdapSaving] = useState(false);
+  const [ldapMsg, setLdapMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ldapRebind, setLdapRebind] = useState(false);
 
   // 登录设备
   const [sessions, setSessions] = useState<SessionItem[] | null>(null);
@@ -119,6 +274,18 @@ export default function UcProfile() {
   const [savingCell, setSavingCell] = useState<string | null>(null);
   const [prefsMsg, setPrefsMsg] = useState('');
 
+  // 页面内轻提示统一 4 秒后自动消失
+  useAutoClearMessage(infoMsg, setInfoMsg);
+  useAutoClearMessage(pwdMsg, setPwdMsg);
+  useAutoClearMessage(emailMsg, setEmailMsg);
+  useAutoClearMessage(phoneMsg, setPhoneMsg);
+  useAutoClearMessage(nameMsg, setNameMsg);
+  useAutoClearMessage(passkeyMsg, setPasskeyMsg);
+  useAutoClearMessage(authMsg, setAuthMsg);
+  useAutoClearMessage(ldapMsg, setLdapMsg);
+  useAutoClearMessage(sessionMsg, setSessionMsg);
+  useAutoClearText(prefsMsg, setPrefsMsg);
+
   useEffect(() => {
     fetch('/api/profile')
       .then(async (res) => {
@@ -127,10 +294,10 @@ export default function UcProfile() {
         setProfile(data);
         setInfo({
           displayName: data.displayName || '',
-          email: data.email || '',
           bio: data.bio || '',
           avatar: data.avatar || '',
         });
+        setEmailForm(data.email || '');
         setPhoneForm({ phone: data.phone || '', code: '' });
       })
       .catch(() => {
@@ -142,6 +309,37 @@ export default function UcProfile() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => setSessions(Array.isArray(data?.list) ? data.list : []))
       .catch(() => setSessions([]));
+
+    fetch('/api/profile/identities', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        setLdapEnabled(Boolean(data?.ldapEnabled));
+        setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
+      })
+      .catch(() => {})
+      .finally(() => setLdapLoading(false));
+
+    fetch('/api/profile/passkeys', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setPasskeys(Array.isArray(data?.list) ? data.list : []))
+      .catch(() => {})
+      .finally(() => setPasskeyLoading(false));
+
+    fetch('/api/profile/authenticator', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        setAuthList(Array.isArray(data?.list) ? data.list : []);
+      })
+      .catch(() => {})
+      .finally(() => setAuthLoading(false));
+  }, []);
+
+  useEffect(() => {
+    setPasskeySupported(
+      typeof window !== 'undefined' &&
+        window.isSecureContext &&
+        typeof window.PublicKeyCredential !== 'undefined'
+    );
   }, []);
 
   useEffect(() => {
@@ -166,6 +364,12 @@ export default function UcProfile() {
     return () => clearTimeout(timer);
   }, [phoneCountdown]);
 
+  useEffect(() => {
+    if (emailCountdown <= 0) return;
+    const timer = setTimeout(() => setEmailCountdown((n) => n - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [emailCountdown]);
+
   async function saveInfo(e: React.FormEvent) {
     e.preventDefault();
     if (infoSaving) return;
@@ -177,7 +381,6 @@ export default function UcProfile() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           displayName: info.displayName,
-          email: info.email,
           bio: info.bio || null,
           avatar: info.avatar || null,
         }),
@@ -189,7 +392,6 @@ export default function UcProfile() {
           ? {
               ...p,
               displayName: info.displayName,
-              email: info.email,
               bio: info.bio || null,
               avatar: info.avatar || null,
             }
@@ -250,16 +452,89 @@ export default function UcProfile() {
     setPhoneSending(false);
   }
 
+  async function sendEmailCode() {
+    if (emailSending || emailCountdown > 0) return;
+    setEmailMsg(null);
+    const target = emailForm.trim();
+    if (!target) {
+      setEmailMsg({ ok: false, text: '请先填写邮箱' });
+      return;
+    }
+    setEmailSending(true);
+    try {
+      const res = await fetch('/api/profile/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: target }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '验证码发送失败');
+      setEmailCountdown(60);
+      setEmailMsg({ ok: true, text: '验证码已发送 请查收邮件' });
+    } catch (err) {
+      setEmailMsg({ ok: false, text: err instanceof Error ? err.message : '验证码发送失败' });
+    }
+    setEmailSending(false);
+  }
+
+  async function saveEmail(e: React.FormEvent) {
+    e.preventDefault();
+    if (emailSaving) return;
+    setEmailMsg(null);
+    const nextEmail = emailForm.trim();
+    if (!nextEmail) {
+      setEmailMsg({ ok: false, text: '请填写邮箱' });
+      return;
+    }
+    const isSuperAdmin = !!profile?.isSuperAdmin;
+    if (!isSuperAdmin && !emailCode.trim()) {
+      setEmailMsg({ ok: false, text: '请填写邮箱验证码' });
+      return;
+    }
+    setEmailSaving(true);
+    try {
+      const res = await fetch('/api/profile/email', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: nextEmail,
+          code: isSuperAdmin ? undefined : emailCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '保存失败');
+      setProfile((p) =>
+        p
+          ? {
+              ...p,
+              email: data.email || nextEmail,
+              emailVerified: data.emailVerified ?? p.emailVerified,
+            }
+          : p
+      );
+      setEmailCode('');
+      setEmailMsg({ ok: true, text: data.unchanged ? '邮箱未变化' : '邮箱已保存 并标记为已验证' });
+      router.refresh();
+    } catch (err) {
+      setEmailMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
+    }
+    setEmailSaving(false);
+  }
+
   async function savePhone(e: React.FormEvent) {
     e.preventDefault();
     if (phoneSaving) return;
     setPhoneMsg(null);
     setPhoneSaving(true);
     try {
+      const isSuperAdmin = !!profile?.isSuperAdmin;
       const res = await fetch('/api/profile/phone', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phoneForm.phone, code: phoneForm.code }),
+        body: JSON.stringify({
+          phone: phoneForm.phone,
+          code: isSuperAdmin ? undefined : phoneForm.code,
+        }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || '保存失败');
@@ -267,7 +542,7 @@ export default function UcProfile() {
         p ? { ...p, phone: data.phone, phoneVerified: new Date().toISOString() } : p
       );
       setPhoneForm((f) => ({ ...f, code: '' }));
-      setPhoneMsg({ ok: true, text: '手机号已绑定 之后可以接收短信通知' });
+      setPhoneMsg({ ok: true, text: '手机号已保存 之后可以接收短信通知' });
     } catch (err) {
       setPhoneMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
     }
@@ -295,6 +570,199 @@ export default function UcProfile() {
       setNameMsg({ ok: false, text: err instanceof Error ? err.message : '修改失败 请稍后重试' });
     }
     setNameSaving(false);
+  }
+
+  async function refreshLdapBindings() {
+    const res = await fetch('/api/profile/identities', { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (res.ok) {
+      setLdapEnabled(Boolean(data?.ldapEnabled));
+      setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
+    }
+  }
+
+  async function bindLdap(e: React.FormEvent) {
+    e.preventDefault();
+    if (ldapSaving) return;
+    setLdapMsg(null);
+    setLdapSaving(true);
+    try {
+      const res = await fetch('/api/profile/identities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: ldapForm.username.trim(), password: ldapForm.password }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '绑定失败');
+      setLdapForm({ username: '', password: '' });
+      setLdapRebind(false);
+      await refreshLdapBindings();
+      setLdapMsg({ ok: true, text: 'LDAP 账号绑定成功 之后可直接用该 LDAP 账号登录当前账号' });
+    } catch (err) {
+      setLdapMsg({ ok: false, text: err instanceof Error ? err.message : '绑定失败 请稍后重试' });
+    }
+    setLdapSaving(false);
+  }
+
+  async function unbindLdap() {
+    if (ldapSaving) return;
+    setLdapMsg(null);
+    setLdapSaving(true);
+    try {
+      const res = await fetch('/api/profile/identities', { method: 'DELETE' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '解绑失败');
+      setLdapRebind(false);
+      await refreshLdapBindings();
+      setLdapMsg({ ok: true, text: 'LDAP 账号已解除绑定' });
+    } catch (err) {
+      setLdapMsg({ ok: false, text: err instanceof Error ? err.message : '解绑失败 请稍后重试' });
+    }
+    setLdapSaving(false);
+  }
+
+  async function refreshPasskeys() {
+    const res = await fetch('/api/profile/passkeys', { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (res.ok) setPasskeys(Array.isArray(data?.list) ? data.list : []);
+  }
+
+  async function addPasskey() {
+    if (passkeyAdding) return;
+    setPasskeyMsg(null);
+    if (!passkeyEnabled) {
+      setPasskeyMsg({ ok: false, text: '站点未开启通行密钥登录' });
+      return;
+    }
+    if (!passkeySupported) {
+      setPasskeyMsg({ ok: false, text: '当前浏览器或环境不支持通行密钥' });
+      return;
+    }
+    setPasskeyAdding(true);
+    try {
+      const optRes = await fetch('/api/profile/passkeys/options', { method: 'POST' });
+      const options = await optRes.json().catch(() => null);
+      if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥注册');
+      const registration = await startRegistration(options);
+      const verifyRes = await fetch('/api/profile/passkeys/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ response: registration }),
+      });
+      const data = await verifyRes.json().catch(() => null);
+      if (!verifyRes.ok) throw new Error(data?.error || '通行密钥注册失败');
+      await refreshPasskeys();
+      setPasskeyMsg({ ok: true, text: '通行密钥添加成功 之后可在登录页使用该设备登录' });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      const text =
+        name === 'NotAllowedError' || name === 'AbortError'
+          ? '已取消添加通行密钥'
+          : err instanceof Error
+            ? err.message
+            : '通行密钥添加失败 请稍后重试';
+      setPasskeyMsg({ ok: false, text });
+    }
+    setPasskeyAdding(false);
+  }
+
+  async function deletePasskey(id: string) {
+    if (passkeyAdding) return;
+    setPasskeyMsg(null);
+    setPasskeyAdding(true);
+    try {
+      const res = await fetch('/api/profile/passkeys', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '删除失败');
+      await refreshPasskeys();
+      setPasskeyMsg({ ok: true, text: '通行密钥已删除' });
+    } catch (err) {
+      setPasskeyMsg({ ok: false, text: err instanceof Error ? err.message : '删除失败 请稍后重试' });
+    }
+    setPasskeyAdding(false);
+  }
+
+  async function refreshAuthList() {
+    const res = await fetch('/api/profile/authenticator', { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (res.ok && Array.isArray(data?.list)) setAuthList(data.list);
+  }
+
+  async function startAuthSetup(name = '') {
+    if (authSaving) return;
+    setAuthMsg(null);
+    if (!authenticatorEnabled) {
+      setAuthMsg({ ok: false, text: '站点未开启 Authenticator 登录' });
+      return;
+    }
+    setAuthSaving(true);
+    try {
+      const res = await fetch('/api/profile/authenticator/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '无法发起绑定');
+      setAuthSetup({
+        id: data.id,
+        name: typeof data.name === 'string' ? data.name : 'Authenticator 验证器',
+        secret: data.secret,
+        uri: data.uri,
+        qr: data.qr,
+      });
+      setAuthCode('');
+    } catch (err) {
+      setAuthMsg({ ok: false, text: err instanceof Error ? err.message : '无法发起绑定 请稍后重试' });
+    }
+    setAuthSaving(false);
+  }
+
+  async function confirmAuthSetup(e: React.FormEvent) {
+    e.preventDefault();
+    if (authSaving || !authSetup) return;
+    setAuthMsg(null);
+    setAuthSaving(true);
+    try {
+      const res = await fetch('/api/profile/authenticator/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: authSetup.id, code: authCode }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '验证失败');
+      const name = authSetup.name || 'Authenticator 验证器';
+      await refreshAuthList();
+      setAuthSetup(null);
+      setAuthCode('');
+      setAuthName('');
+      setAuthMsg({ ok: true, text: `Authenticator「${name}」添加成功 之后可使用验证码登录` });
+    } catch (err) {
+      setAuthMsg({ ok: false, text: err instanceof Error ? err.message : '验证失败 请稍后重试' });
+    }
+    setAuthSaving(false);
+  }
+
+  async function deleteAuthenticator(id: string, name: string) {
+    if (authSaving) return;
+    setAuthMsg(null);
+    setAuthSaving(true);
+    try {
+      const res = await fetch(`/api/profile/authenticator?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '删除失败');
+      await refreshAuthList();
+      setAuthMsg({ ok: true, text: `Authenticator「${name}」已删除` });
+    } catch (err) {
+      setAuthMsg({ ok: false, text: err instanceof Error ? err.message : '删除失败 请稍后重试' });
+    }
+    setAuthSaving(false);
   }
 
   async function revokeSession(session: SessionItem) {
@@ -430,20 +898,54 @@ export default function UcProfile() {
         </div>
       </div>
 
-      <p className="anim-fade-in text-center text-xs text-fg-muted">
-        注册于 {fmtDate(profile?.createdAt)} · 最近登录 {fmtDate(profile?.lastLoginAt)}
-      </p>
-
-      {/* 标签页 */}
-      <div className="anim-fade-in-up flex gap-1 overflow-x-auto border-b border-line">
-        {TABS.map((item) => {
+      {/* 标签页：单行展示 支持鼠标拖动与滚轮横向滑动 隐藏滚动条 */}
+      <div
+        ref={tabBarRef}
+        onPointerDown={(e) => {
+          if (e.pointerType !== 'mouse' || e.button !== 0) return;
+          suppressTabClickRef.current = false;
+          tabDragRef.current = {
+            startX: e.clientX,
+            startLeft: e.currentTarget.scrollLeft,
+            moved: false,
+          };
+        }}
+        onPointerMove={(e) => {
+          const drag = tabDragRef.current;
+          if (!drag) return;
+          const dx = e.clientX - drag.startX;
+          if (Math.abs(dx) > 3) drag.moved = true;
+          e.currentTarget.scrollLeft = drag.startLeft - dx;
+        }}
+        onPointerUp={() => {
+          const drag = tabDragRef.current;
+          if (!drag) return;
+          suppressTabClickRef.current = drag.moved;
+          tabDragRef.current = null;
+        }}
+        onPointerLeave={() => {
+          tabDragRef.current = null;
+        }}
+        onPointerCancel={() => {
+          tabDragRef.current = null;
+        }}
+        className="anim-fade-in-up flex cursor-grab select-none items-center gap-1 overflow-x-auto border-b border-line active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {visibleTabs.map((item) => {
           const active = tab === item.key;
           return (
             <button
               key={item.key}
               type="button"
-              onClick={() => setTab(item.key)}
-              className={`relative shrink-0 px-3.5 py-2.5 text-sm transition-colors duration-200 active:scale-95 ${
+              onClick={(e) => {
+                if (suppressTabClickRef.current) {
+                  suppressTabClickRef.current = false;
+                  e.preventDefault();
+                  return;
+                }
+                setTab(item.key);
+              }}
+              className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-sm transition-colors duration-200 active:scale-95 ${
                 active ? 'font-medium text-primary' : 'text-fg-muted hover:text-fg'
               }`}
             >
@@ -466,81 +968,232 @@ export default function UcProfile() {
             </h2>
             <dl className="divide-y divide-line text-sm">
               <div className="flex items-center justify-between gap-4 py-2.5">
-                <dt className="text-fg-muted">显示名称</dt>
+                <dt className="shrink-0 text-fg-muted">显示名称</dt>
                 <dd className="truncate">{profile?.displayName || '—'}</dd>
               </div>
               <div className="flex items-center justify-between gap-4 py-2.5">
-                <dt className="text-fg-muted">用户名</dt>
+                <dt className="shrink-0 text-fg-muted">用户名</dt>
                 <dd className="truncate">@{profile?.username}</dd>
               </div>
               <div className="flex items-center justify-between gap-4 py-2.5">
-                <dt className="text-fg-muted">电子邮箱</dt>
-                <dd className="truncate">{profile?.email || '未设置'}</dd>
+                <dt className="shrink-0 text-fg-muted">电子邮箱</dt>
+                <dd className="flex min-w-0 items-center justify-end gap-2">
+                  <span className="truncate">{profile?.email || '未设置'}</span>
+                  {profile?.email && !profile?.isSuperAdmin && (
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                        profile.emailVerified
+                          ? 'bg-primary/10 text-primary'
+                          : 'bg-bg-secondary text-fg-muted'
+                      }`}
+                    >
+                      {profile.emailVerified ? '已验证' : '未验证'}
+                    </span>
+                  )}
+                </dd>
               </div>
               <div className="flex items-center justify-between gap-4 py-2.5">
-                <dt className="text-fg-muted">角色</dt>
+                <dt className="shrink-0 text-fg-muted">手机号</dt>
+                <dd className="flex min-w-0 items-center justify-end gap-2">
+                  <span className="truncate">{profile?.phone || '未绑定'}</span>
+                  {profile?.phone && !profile?.isSuperAdmin && (
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                        profile.phoneVerified
+                          ? 'bg-primary/10 text-primary'
+                          : 'bg-bg-secondary text-fg-muted'
+                      }`}
+                    >
+                      {profile.phoneVerified ? '已验证' : '未验证'}
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="shrink-0 text-fg-muted">账号状态</dt>
+                <dd className="truncate">
+                  {profile?.status === 'ENABLED'
+                    ? '正常'
+                    : profile?.status === 'DISABLED'
+                      ? '已禁用'
+                      : profile?.status === 'LOCKED'
+                        ? '已锁定'
+                        : '—'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="shrink-0 text-fg-muted">角色</dt>
                 <dd className="truncate">{profile?.roles.join(' / ') || '—'}</dd>
               </div>
               <div className="flex items-center justify-between gap-4 py-2.5">
                 <dt className="shrink-0 text-fg-muted">个人简介</dt>
                 <dd className="truncate text-right">{profile?.bio || '—'}</dd>
               </div>
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="shrink-0 text-fg-muted">注册时间</dt>
+                <dd className="truncate text-right">{fmtDate(profile?.createdAt)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="shrink-0 text-fg-muted">最近登录</dt>
+                <dd className="truncate text-right">{fmtDate(profile?.lastLoginAt)}</dd>
+              </div>
             </dl>
           </section>
 
-          {/* 手机号 */}
-          <form
-            onSubmit={savePhone}
+          {/* 联系方式：按通道开关显示邮箱 / 手机号，两者都开启时可切换 */}
+          <section
             className="anim-fade-in-up rounded-xl border border-line bg-bg p-5 shadow-sm"
             style={{ animationDelay: '0.05s' }}
           >
-            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <Smartphone className="h-4 w-4 text-primary" />
-              手机号
-            </h2>
-            <p className="mb-3 text-xs leading-relaxed text-fg-muted">
-              {profile?.phone
-                ? `当前绑定 ${profile.phone}${profile.phoneVerified ? ' 已验证' : ''} 更换需要重新验证`
-                : '绑定手机号后 评论审核与回复通知可以同时发短信给你'}
-            </p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                type="tel"
-                value={phoneForm.phone}
-                onChange={(e) => setPhoneForm({ ...phoneForm, phone: e.target.value })}
-                placeholder="手机号 如 13800138000"
-                required
-                className={INPUT_CLS}
-              />
-              <div className="flex gap-2">
-                <input
-                  value={phoneForm.code}
-                  onChange={(e) => setPhoneForm({ ...phoneForm, code: e.target.value })}
-                  placeholder="短信验证码"
-                  inputMode="numeric"
-                  maxLength={6}
-                  className={INPUT_CLS}
-                />
-                <button
-                  type="button"
-                  onClick={sendPhoneCode}
-                  disabled={phoneSending || phoneCountdown > 0}
-                  className="shrink-0 whitespace-nowrap rounded border border-line px-3 py-2 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
-                >
-                  {phoneCountdown > 0 ? `${phoneCountdown}s` : phoneSending ? '发送中' : '发送验证码'}
-                </button>
-              </div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                {!mailEnabled && !smsEnabled ? (
+                  <AtSign className="h-4 w-4 text-primary" />
+                ) : (!mailEnabled && smsEnabled) || (bothChannels && contactTab === 'sms') ? (
+                  <Smartphone className="h-4 w-4 text-primary" />
+                ) : (
+                  <Mail className="h-4 w-4 text-primary" />
+                )}
+                {!mailEnabled && !smsEnabled
+                  ? '联系方式'
+                  : (!mailEnabled && smsEnabled) || (bothChannels && contactTab === 'sms')
+                    ? '手机号'
+                    : '邮箱'}
+              </h2>
+              {bothChannels && (
+                <div className="inline-flex gap-1 rounded-lg border border-line bg-bg-secondary p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setContactTab('email')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                      contactTab === 'email' ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <Mail className="h-3.5 w-3.5" />
+                    邮箱
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContactTab('sms')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                      contactTab === 'sms' ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    手机号
+                  </button>
+                </div>
+              )}
             </div>
-            {phoneMsg && (
-              <p className={`mt-2 text-xs anim-fade-in ${phoneMsg.ok ? 'text-primary' : 'text-red-500'}`}>
-                {phoneMsg.text}
+
+            {!mailEnabled && !smsEnabled ? (
+              <p className="text-xs leading-relaxed text-fg-muted">
+                站点暂未开启邮件与短信通知通道 暂不支持修改联系方式
               </p>
+            ) : (!mailEnabled && smsEnabled) || (bothChannels && contactTab === 'sms') ? (
+              <form onSubmit={savePhone} className="space-y-3">
+                <p className="text-xs leading-relaxed text-fg-muted">
+                  {profile?.isSuperAdmin
+                    ? profile?.phone
+                      ? `当前绑定 ${profile.phone} 超级管理员保存手机号无需短信验证`
+                      : '超级管理员保存手机号无需短信验证'
+                    : profile?.phone
+                      ? `当前绑定 ${profile.phone}${profile.phoneVerified ? ' 已验证' : ''} 更换需要短信验证`
+                      : '绑定手机号后 评论审核与回复通知可以同时发短信给你'}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="tel"
+                    value={phoneForm.phone}
+                    onChange={(e) => setPhoneForm({ ...phoneForm, phone: e.target.value })}
+                    placeholder="手机号 如 13800138000"
+                    required
+                    className={INPUT_CLS}
+                  />
+                  {!profile?.isSuperAdmin && (
+                    <div className="flex gap-2">
+                      <input
+                        value={phoneForm.code}
+                        onChange={(e) => setPhoneForm({ ...phoneForm, code: e.target.value })}
+                        placeholder="短信验证码"
+                        inputMode="numeric"
+                        maxLength={6}
+                        className={INPUT_CLS}
+                      />
+                      <button
+                        type="button"
+                        onClick={sendPhoneCode}
+                        disabled={phoneSending || phoneCountdown > 0}
+                        className="shrink-0 whitespace-nowrap rounded border border-line px-3 py-2 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+                      >
+                        {phoneCountdown > 0 ? `${phoneCountdown}s` : phoneSending ? '发送中' : '发送验证码'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {phoneMsg && (
+                  <p className={`text-xs anim-fade-in ${phoneMsg.ok ? 'text-primary' : 'text-red-500'}`}>
+                    {phoneMsg.text}
+                  </p>
+                )}
+                <button type="submit" disabled={phoneSaving} className={BTN_PRIMARY}>
+                  <Save className="h-4 w-4" />
+                  {phoneSaving ? '保存中...' : '保存手机号'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={saveEmail} className="space-y-3">
+                <p className="text-xs leading-relaxed text-fg-muted">
+                  {profile?.isSuperAdmin
+                    ? profile?.email
+                      ? `当前邮箱 ${profile.email} 超级管理员保存邮箱无需邮件验证`
+                      : '超级管理员保存邮箱无需邮件验证'
+                    : profile?.email
+                      ? `当前邮箱 ${profile.email} 更换需要邮箱验证码验证`
+                      : '绑定邮箱后可用于登录 找回密码与接收邮件通知'}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="email"
+                    value={emailForm}
+                    onChange={(e) => setEmailForm(e.target.value)}
+                    placeholder="邮箱 如 name@example.com"
+                    required
+                    className={INPUT_CLS}
+                  />
+                  {!profile?.isSuperAdmin && (
+                    <div className="flex gap-2">
+                      <input
+                        value={emailCode}
+                        onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="邮箱验证码"
+                        inputMode="numeric"
+                        maxLength={6}
+                        className={INPUT_CLS}
+                      />
+                      <button
+                        type="button"
+                        onClick={sendEmailCode}
+                        disabled={emailSending || emailCountdown > 0}
+                        className="shrink-0 whitespace-nowrap rounded border border-line px-3 py-2 text-xs transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+                      >
+                        {emailCountdown > 0 ? `${emailCountdown}s` : emailSending ? '发送中' : '发送验证码'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {emailMsg && (
+                  <p className={`text-xs anim-fade-in ${emailMsg.ok ? 'text-primary' : 'text-red-500'}`}>
+                    {emailMsg.text}
+                  </p>
+                )}
+                <button type="submit" disabled={emailSaving} className={BTN_PRIMARY}>
+                  <Save className="h-4 w-4" />
+                  {emailSaving ? '保存中...' : '保存邮箱'}
+                </button>
+              </form>
             )}
-            <button type="submit" disabled={phoneSaving} className={`${BTN_PRIMARY} mt-3`}>
-              <Save className="h-4 w-4" />
-              {phoneSaving ? '保存中...' : '保存手机号'}
-            </button>
-          </form>
+          </section>
 
           {/* 用户名 */}
           <form
@@ -559,9 +1212,9 @@ export default function UcProfile() {
               <input
                 value={nameForm.username}
                 onChange={(e) => setNameForm({ ...nameForm, username: e.target.value })}
-                placeholder="新的用户名 3-32 位"
+                placeholder="新的用户名 3-20 位 支持中文"
                 minLength={3}
-                maxLength={32}
+                maxLength={20}
                 required
                 className={INPUT_CLS}
               />
@@ -584,7 +1237,355 @@ export default function UcProfile() {
               {nameSaving ? '更新中...' : '更新用户名'}
             </button>
           </form>
+
         </div>
+      )}
+
+      {tab === 'passkey' && passkeyEnabled && (
+        <section className="anim-fade-in-up rounded-xl border border-line bg-bg p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Fingerprint className="h-4 w-4 text-primary" />
+              通行密钥
+            </h2>
+            <button
+              type="button"
+              onClick={addPasskey}
+              disabled={passkeyAdding || !passkeySupported}
+              className={BTN_PRIMARY}
+            >
+              <Plus className="h-4 w-4" />
+              {passkeyAdding ? '添加中...' : '添加通行密钥'}
+            </button>
+          </div>
+          <p className="mb-4 text-xs leading-relaxed text-fg-muted">
+            通行密钥使用设备指纹 面容或安全密钥完成验证 无需输入密码即可登录 可在此管理已绑定的设备
+          </p>
+
+          {!passkeySupported && !passkeyLoading && (
+            <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+              当前浏览器或环境不支持通行密钥 请使用 HTTPS 或 localhost 的受支持浏览器
+            </p>
+          )}
+
+          {passkeyLoading ? (
+            <div className="space-y-2">
+              <div className="skeleton h-10" />
+              <div className="skeleton h-10" />
+            </div>
+          ) : passkeys.length > 0 ? (
+            <div className="space-y-3">
+              {passkeys.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{item.name || '通行密钥'}</p>
+                    <p className="mt-0.5 text-xs text-fg-muted">
+                      添加于 {fmtDate(item.createdAt)} 最近使用 {fmtDate(item.lastUsedAt)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deletePasskey(item.id)}
+                    disabled={passkeyAdding}
+                    className={BTN_OUTLINE}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    删除
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+              还没有添加通行密钥 点击右上角「添加通行密钥」绑定当前设备
+            </p>
+          )}
+
+          {passkeyMsg && (
+            <p className={`mt-2 text-xs anim-fade-in ${passkeyMsg.ok ? 'text-primary' : 'text-red-500'}`}>
+              {passkeyMsg.text}
+            </p>
+          )}
+        </section>
+      )}
+
+      {tab === 'authenticator' && authenticatorEnabled && (
+        <section className="anim-fade-in-up rounded-xl border border-line bg-bg p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <KeyRound className="h-4 w-4 text-primary" />
+              Authenticator 验证器
+            </h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] ${
+                authList.length > 0 ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
+              }`}
+            >
+              {authList.length > 0 ? `已绑定 ${authList.length} 个` : '未绑定'}
+            </span>
+          </div>
+          <p className="mb-4 text-xs leading-relaxed text-fg-muted">
+            使用 Google Authenticator Microsoft Authenticator 等应用生成的一次性验证码
+            可独立登录 也可作为登录双重验证方式 每个验证器独立密钥 支持添加多个设备
+          </p>
+
+          {authLoading ? (
+            <div className="space-y-2">
+              <div className="skeleton h-10" />
+              <div className="skeleton h-10" />
+            </div>
+          ) : authSetup ? (
+            <form onSubmit={confirmAuthSetup} className="space-y-3">
+              <div className="flex flex-col items-center gap-3 rounded-lg border border-line bg-bg-secondary/40 p-4 sm:flex-row sm:items-start">
+                <img
+                  src={authSetup.qr}
+                  alt="Authenticator 二维码"
+                  className="h-40 w-40 shrink-0 rounded bg-white p-2"
+                />
+                <div className="min-w-0 space-y-2 text-xs text-fg-muted">
+                  <p className="leading-relaxed">
+                    在验证器应用中添加账号 扫描左侧二维码 或手动输入下方密钥
+                  </p>
+                  {authSetup.name && <p className="text-fg">验证器名称：{authSetup.name}</p>}
+                  <p className="break-all rounded border border-line bg-bg px-2 py-1.5 font-mono text-[11px] text-fg">
+                    {authSetup.secret}
+                  </p>
+                  <p className="leading-relaxed">添加后输入应用中显示的 6 位验证码完成绑定</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={authCode}
+                  onChange={(e) => setAuthCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 位验证码"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="one-time-code"
+                  required
+                  className={`${INPUT_CLS} w-40`}
+                />
+                <button type="submit" disabled={authSaving} className={BTN_PRIMARY}>
+                  <ShieldCheck className="h-4 w-4" />
+                  {authSaving ? '验证中...' : '完成绑定'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthSetup(null);
+                    setAuthCode('');
+                    setAuthMsg(null);
+                    void refreshAuthList();
+                  }}
+                  disabled={authSaving}
+                  className={BTN_OUTLINE}
+                >
+                  取消
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-3">
+              {authList.length > 0 ? (
+                <div className="space-y-2">
+                  {authList.map((cred) => (
+                    <div
+                      key={cred.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{cred.name}</p>
+                        <p className="mt-0.5 text-xs text-fg-muted">
+                          添加时间 {fmtDate(cred.createdAt)}
+                          {cred.lastUsedAt ? ` · 最近使用 ${fmtDate(cred.lastUsedAt)}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => deleteAuthenticator(cred.id, cred.name)}
+                        disabled={authSaving}
+                        className={BTN_OUTLINE}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        {authSaving ? '处理中...' : '删除'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+                  尚未添加 Authenticator 验证器 添加后可使用验证器动态码登录 支持同时绑定多个设备
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg-secondary/30 p-3">
+                <input
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="备注名称（选填 如 手机 / 备用设备）"
+                  maxLength={30}
+                  className={`${INPUT_CLS} min-w-[180px] flex-1`}
+                />
+                <button
+                  type="button"
+                  onClick={() => startAuthSetup(authName)}
+                  disabled={authSaving}
+                  className={BTN_PRIMARY}
+                >
+                  <Plus className="h-4 w-4" />
+                  {authSaving ? '生成中...' : authList.length > 0 ? '添加 Authenticator' : '绑定 Authenticator'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {authMsg && (
+            <p className={`mt-2 text-xs anim-fade-in ${authMsg.ok ? 'text-primary' : 'text-red-500'}`}>
+              {authMsg.text}
+            </p>
+          )}
+        </section>
+      )}
+
+      {tab === 'identity' && (
+        <section className="anim-fade-in-up rounded-xl border border-line bg-bg p-5 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <Server className="h-4 w-4 text-primary" />
+                LDAP 登录
+              </h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] ${
+                ldapBindings.length > 0
+                  ? 'bg-primary/10 text-primary'
+                  : 'bg-bg-secondary text-fg-muted'
+              }`}
+            >
+              {ldapBindings.length > 0 ? '已绑定' : ldapEnabled ? '未绑定' : '未开启'}
+            </span>
+          </div>
+          <p className="mb-4 text-xs leading-relaxed text-fg-muted">
+            绑定后可直接使用 LDAP 账号与密码登录当前本地账号 登录仍受人机验证与双重验证等安全设置约束
+          </p>
+
+          {ldapLoading ? (
+            <div className="space-y-2">
+              <div className="skeleton h-10" />
+              <div className="skeleton h-10" />
+            </div>
+          ) : ldapBindings.length > 0 ? (
+            <div className="space-y-3">
+              {!ldapEnabled && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                  站点当前未开启 LDAP 登录 已绑定账号暂不可用于登录
+                </p>
+              )}
+              {ldapBindings.map((binding) => (
+                <div
+                  key={binding.identifier}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs text-fg-muted">已绑定 LDAP 账号</p>
+                    <p className="truncate text-sm font-medium">{binding.identifier}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ldapEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLdapRebind((value) => !value);
+                          setLdapMsg(null);
+                        }}
+                        disabled={ldapSaving}
+                        className={BTN_OUTLINE}
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        {ldapRebind ? '取消换绑' : '换绑'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={unbindLdap}
+                      disabled={ldapSaving}
+                      className={BTN_OUTLINE}
+                    >
+                      <LogOut className="h-4 w-4" />
+                      {ldapSaving ? '处理中...' : '解除绑定'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {ldapRebind && ldapEnabled && (
+                <form onSubmit={bindLdap} className="space-y-3 rounded-lg border border-line bg-bg-secondary/30 p-3">
+                  <p className="text-xs text-fg-muted">
+                    输入新的 LDAP 账号与密码 验证通过后将替换当前绑定的账号
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      value={ldapForm.username}
+                      onChange={(e) => setLdapForm({ ...ldapForm, username: e.target.value })}
+                      placeholder="新的 LDAP 账号"
+                      autoComplete="username"
+                      required
+                      className={INPUT_CLS}
+                    />
+                    <input
+                      type="password"
+                      value={ldapForm.password}
+                      onChange={(e) => setLdapForm({ ...ldapForm, password: e.target.value })}
+                      placeholder="LDAP 密码"
+                      autoComplete="current-password"
+                      required
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <button type="submit" disabled={ldapSaving} className={BTN_PRIMARY}>
+                    <ShieldCheck className="h-4 w-4" />
+                    {ldapSaving ? '绑定中...' : '确认换绑'}
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : !ldapEnabled ? (
+            <p className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+              站点未开启 LDAP 登录 如需绑定 LDAP 账号请联系站长在后台设置中开启
+            </p>
+          ) : (
+            <form onSubmit={bindLdap} className="space-y-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  value={ldapForm.username}
+                  onChange={(e) => setLdapForm({ ...ldapForm, username: e.target.value })}
+                  placeholder="LDAP 账号"
+                  autoComplete="username"
+                  required
+                  className={INPUT_CLS}
+                />
+                <input
+                  type="password"
+                  value={ldapForm.password}
+                  onChange={(e) => setLdapForm({ ...ldapForm, password: e.target.value })}
+                  placeholder="LDAP 密码"
+                  autoComplete="current-password"
+                  required
+                  className={INPUT_CLS}
+                />
+              </div>
+              <button type="submit" disabled={ldapSaving} className={BTN_PRIMARY}>
+                <ShieldCheck className="h-4 w-4" />
+                {ldapSaving ? '绑定中...' : '绑定 LDAP 账号'}
+              </button>
+            </form>
+          )}
+
+            {ldapMsg && (
+              <p className={`mt-2 text-xs anim-fade-in ${ldapMsg.ok ? 'text-primary' : 'text-red-500'}`}>
+                {ldapMsg.text}
+              </p>
+            )}
+        </section>
       )}
 
       {tab === 'notify' && (
@@ -594,7 +1595,7 @@ export default function UcProfile() {
             通知配置
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-fg-muted">
-            按通知类型分别控制站内消息、邮件与短信。站点的发信总开关与评论通知开关仍然生效。
+            仅展示当前账号可能收到的通知类型与后台已开启的通知渠道。站点的发信总开关与评论通知开关仍然生效。
           </p>
 
           {prefsLoading || !prefs ? (
@@ -702,6 +1703,11 @@ export default function UcProfile() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{item.device || '未知设备'}</span>
+                      {item.loginMethod && (
+                        <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                          {formatLoginMethod(item.loginMethod)}
+                        </span>
+                      )}
                       {item.current && (
                         <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
                           当前设备
@@ -768,20 +1774,6 @@ export default function UcProfile() {
                 placeholder="昵称"
                 required
                 maxLength={30}
-                className={`${INPUT_CLS} pl-9`}
-              />
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-fg-muted">电子邮箱</label>
-            <div className="relative">
-              <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-              <input
-                type="email"
-                value={info.email}
-                onChange={(e) => setInfo({ ...info, email: e.target.value })}
-                placeholder="邮箱"
-                required
                 className={`${INPUT_CLS} pl-9`}
               />
             </div>

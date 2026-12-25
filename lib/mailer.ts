@@ -1,6 +1,8 @@
 // lib/mailer.ts — 统一邮件发送入口（SMTP / HTTP API 两种通道）
 // 插件 notifier 扩展点可以替换/增强这个实现
 import nodemailer from 'nodemailer';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { getSiteSetting } from './site';
 import { sendAliyunMail } from './cloud/aliyun';
 import { sendTencentMail } from './cloud/tencent';
@@ -9,6 +11,19 @@ let transporter: nodemailer.Transporter | null = null;
 // 配置签名：后台改完 SMTP 参数后自动重建连接，无需重启服务
 let transportSig = '';
 
+// 用系统解析器解析 SMTP 域名后再交给 nodemailer，避免其内置 dns.resolve4 在代理/假 IP 环境下取到不可达地址
+async function resolveSmtpHost(host: string): Promise<{ host: string; servername?: string }> {
+  if (isIP(host)) return { host };
+  try {
+    const addresses = await lookup(host, { all: true });
+    const picked = addresses.find((a) => a.family === 4) || addresses[0];
+    if (picked?.address) return { host: picked.address, servername: host };
+  } catch {
+    // 解析失败时交给 nodemailer 自行处理
+  }
+  return { host };
+}
+
 // 懒加载 SMTP 连接（第一次发邮件时才初始化）
 async function getTransporter() {
   const site = await getSiteSetting();
@@ -16,16 +31,18 @@ async function getTransporter() {
     throw new Error('SMTP 未配置，请在后台系统设置里填写 SMTP 信息');
   }
 
-  const sig = [site.smtpHost, site.smtpPort ?? 587, site.smtpUser ?? '', site.smtpPass ?? ''].join('|');
+  const target = await resolveSmtpHost(site.smtpHost);
+  const sig = [site.smtpHost, target.host, site.smtpPort ?? 587, site.smtpUser ?? '', site.smtpPass ?? ''].join('|');
   if (transporter && transportSig === sig) return transporter;
 
   transporter = nodemailer.createTransport({
-    host: site.smtpHost,
+    host: target.host,
     port: site.smtpPort || 587,
     secure: (site.smtpPort || 587) === 465,
     auth: site.smtpUser
       ? { user: site.smtpUser, pass: site.smtpPass ?? undefined }
       : undefined,
+    ...(target.servername ? { tls: { servername: target.servername } } : {}),
   });
   transportSig = sig;
 

@@ -48,13 +48,14 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   try {
     const page = await db.page.update({ where: { id }, data: parsed.data });
+    // 先同步引用索引再清理被移除的附件，避免索引里旧的自身引用阻止回收站清理
+    await syncContentUrls('page', id, [page.content]);
     // 内容变化清理：旧正文里被移除的附件永久删除（失败不影响保存结果）
     try {
       await cleanupRemovedUploads([existing.content], [page.content]);
     } catch (err) {
       console.error('[api/pages/id] 清理附件失败:', err);
     }
-    await syncContentUrls('page', id, [page.content]);
     revalidatePath('/', 'layout');
     return NextResponse.json(page);
   } catch (err) {

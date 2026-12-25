@@ -5,6 +5,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
+import { getSiteSetting } from '@/lib/site';
+import { checkUnverifiedRestriction } from '@/lib/account-restriction';
 import { acceptUpload } from '@/lib/upload/accept';
 import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
 import { normalizeUploadScene } from '@/lib/upload/service';
@@ -28,6 +30,17 @@ export async function POST(req: NextRequest) {
   // 分片上传只面向后台附件场景，评论图片体积小走普通接口
   const check = await requirePermission('photo:upload');
   if (check) return check;
+
+  // 未完成验证账号限制（上传接口不走中间件，单独校验）
+  const session = await auth();
+  if (session?.user?.id) {
+    const restriction = await checkUnverifiedRestriction(
+      session.user.id,
+      await getSiteSetting(),
+      false
+    );
+    if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
+  }
 
   let form: FormData;
   try {
@@ -101,7 +114,6 @@ export async function POST(req: NextRequest) {
 
     // 全部分片到齐：拼接后走统一校验与落库
     const buffer = await assembleChunks(meta);
-    const session = await auth();
     // 目标存储库：上传弹窗显式选择优先，其次是该场景配置的存储库，都没有按优先级自动选
     const policy = await resolveRequestedPolicy(policyId, scene);
     if (policy.error) {

@@ -3,8 +3,10 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { requirePermission, requireSession } from '@/lib/api-auth';
+import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { normalizePhone } from '@/lib/sms';
+import { USERNAME_RE, USERNAME_RULE_HINT, checkReservedName } from '@/lib/username';
 
 // 用户白名单字段：绝不返回 passwordHash / token / extra 等敏感字段
 const userSelect = {
@@ -60,7 +62,12 @@ export async function GET() {
 
 // 创建用户（密码 bcrypt 哈希，可关联角色）
 const createSchema = z.object({
-  username: z.string().min(2, '用户名至少 2 个字符').max(50),
+  username: z
+    .string()
+    .trim()
+    .min(3, '用户名至少 3 个字符')
+    .max(20, '用户名最长 20 个字符')
+    .regex(USERNAME_RE, USERNAME_RULE_HINT),
   displayName: z.string().min(1, '昵称不能为空').max(100),
   email: z.string().email('邮箱格式不正确'),
   phone: z.string().max(20).optional(),
@@ -82,7 +89,36 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { username, displayName, email, password, roleIds } = parsed.data;
+  const { username, displayName, email, password } = parsed.data;
+  // 保留名单统一校验（用户名与显示名称共用一份）
+  if (await checkReservedName(username)) {
+    return NextResponse.json({ error: '该用户名已被保留 不允许使用' }, { status: 400 });
+  }
+  if (await checkReservedName(displayName)) {
+    return NextResponse.json({ error: '该昵称已被保留 请更换显示名称' }, { status: 400 });
+  }
+  const roleIds = [...new Set(parsed.data.roleIds || [])];
+  if (roleIds.length > 0) {
+    const roles = await db.role.findMany({
+      where: { id: { in: roleIds } },
+      select: { name: true },
+    });
+    if (roles.length !== roleIds.length) {
+      return NextResponse.json({ error: '包含不存在的角色' }, { status: 400 });
+    }
+    if (roles.some((r) => r.name === 'administrator')) {
+      if (roleIds.length > 1) {
+        return NextResponse.json(
+          { error: '超级管理员角色不能与其他角色同时分配' },
+          { status: 400 }
+        );
+      }
+      const session = await auth();
+      if (!(session?.user?.permissions || []).includes('*')) {
+        return NextResponse.json({ error: '只有超级管理员可以分配超级管理员角色' }, { status: 403 });
+      }
+    }
+  }
   // 手机号由管理员录入时视为已确认
   const rawPhone = (parsed.data.phone || '').trim();
   const phone = rawPhone ? normalizePhone(rawPhone) : null;
@@ -105,7 +141,7 @@ export async function POST(req: NextRequest) {
         phone,
         phoneVerified: phone ? new Date() : null,
         passwordHash,
-        roles: { create: (roleIds || []).map((roleId) => ({ roleId })) },
+        roles: { create: roleIds.map((roleId) => ({ roleId })) },
       },
       select: userSelect,
     });

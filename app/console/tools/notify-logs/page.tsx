@@ -82,8 +82,8 @@ const PREVIEW_VARS: Record<string, string> = {
   pendingText: '新评论待审核',
   name: '雨天小站',
   note: '站点内容与原站点不一致 请调整后重新提交',
-  url: 'https://rainynest.example/posts/hello',
-  reviewUrl: 'https://rainynest.example/console/links?tab=applications',
+  url: 'https://rainynest.example/blog/hello',
+  reviewUrl: 'https://rainynest.example/console/links/applications',
   linksUrl: 'https://rainynest.example/links',
 };
 

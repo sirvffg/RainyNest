@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const schema = z.object({
-  username: z.string().trim().min(3, '用户名至少 3 位').max(32, '用户名最多 32 位'),
+  username: z.string().trim().min(3, '用户名至少 3 个字符').max(20, '用户名最长 20 个字符'),
   password: z.string().min(1, '请输入当前密码'),
 });
 

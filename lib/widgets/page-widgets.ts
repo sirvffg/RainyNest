@@ -231,7 +231,7 @@ async function renderTags(attrs: AttrMap): Promise<string> {
   return `<ul class="rnw-chips">${list
     .map(
       (t) =>
-        `<li><a class="rnw-chip" href="/tags" target="_top">${esc(t.name)}<span class="rnw-count">${t._count.posts}</span></a></li>`
+        `<li><a class="rnw-chip" href="/blog/tag/${encodeURIComponent(t.name)}" target="_top">${esc(t.name)}<span class="rnw-count">${t._count.posts}</span></a></li>`
     )
     .join('')}</ul>`;
 }
@@ -247,7 +247,7 @@ async function renderCategories(attrs: AttrMap): Promise<string> {
   return `<ul class="rnw-chips">${list
     .map(
       (c) =>
-        `<li><a class="rnw-chip" href="/categories" target="_top">${esc(c.name)}<span class="rnw-count">${c._count.posts}</span></a></li>`
+        `<li><a class="rnw-chip" href="/categories/${encodeURIComponent(c.slug)}" target="_top">${esc(c.name)}<span class="rnw-count">${c._count.posts}</span></a></li>`
     )
     .join('')}</ul>`;
 }
@@ -312,7 +312,7 @@ async function renderGallery(attrs: AttrMap): Promise<string> {
     .map((g) => {
       const cover = g.coverImage || g.photos[0]?.url || '';
       return (
-        `<a class="rnw-card" href="/gallery" target="_top">` +
+        `<a class="rnw-card" href="/gallery/${encodeURIComponent(g.slug)}" target="_top">` +
         (cover ? `<img class="rnw-cover" src="${esc(cover)}" alt="${esc(g.title)}" loading="lazy" />` : '') +
         `<h3 class="rnw-title">${esc(g.title)}</h3>` +
         `<div class="rnw-meta"><span>${g._count.photos} 张照片</span></div></a>`

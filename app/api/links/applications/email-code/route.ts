@@ -8,6 +8,7 @@ import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { sendCode } from '@/lib/notify';
 import { issueEmailCode, LINK_EMAIL_COOKIE, LINK_EMAIL_TTL_SECONDS } from '@/lib/link/email-code';
+import { isMailChannelEnabled } from '@/lib/notify/inbox';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -18,6 +19,9 @@ export async function POST(req: NextRequest) {
   }
   if (site.linkApplyContactVerify !== 'email') {
     return NextResponse.json({ error: '未开启联系方式邮箱验证' }, { status: 403 });
+  }
+  if (!isMailChannelEnabled(site)) {
+    return NextResponse.json({ error: '站点暂未开启邮件通道' }, { status: 503 });
   }
 
   const ip = resolveClientIp(req.headers, site) || 'unknown';

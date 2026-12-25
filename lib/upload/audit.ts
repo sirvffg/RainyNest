@@ -179,6 +179,24 @@ export async function migrateLocalAttachments(input: MigrateLocalInput): Promise
   const provider = providers.find((item) => item.name === providerName);
   if (!provider) throw new Error('存储提供者未注册');
 
+  // 插件提供者需要策略里的配置（endpoint / 密钥等）；取该提供者优先级最高的启用存储库
+  const targetPolicy = await db.storagePolicy.findFirst({
+    where: { provider: providerName, enabled: true },
+    orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
+  });
+  let providerConfig: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(targetPolicy?.config || '{}');
+    if (parsed && typeof parsed === 'object') {
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === 'string') providerConfig[key] = value;
+      }
+    }
+  } catch {
+    providerConfig = {};
+  }
+  const providerContext = { config: providerConfig, policyId: targetPolicy?.id ?? null };
+
   const candidates = await db.attachment.findMany({
     where: { status: 'active', storage: LOCAL_PROVIDER, url: { startsWith: '/uploads/' } },
     orderBy: { createdAt: 'asc' },
@@ -216,16 +234,19 @@ export async function migrateLocalAttachments(input: MigrateLocalInput): Promise
     try {
       const statInfo = await stat(file);
       const buffer = await readFile(file);
-      const uploaded = await provider.upload({
-        filename: item.name,
-        mimeType: item.mimeType || 'application/octet-stream',
-        size: statInfo.size,
-        buffer,
-      });
+      const uploaded = await provider.upload(
+        {
+          filename: item.name,
+          mimeType: item.mimeType || 'application/octet-stream',
+          size: statInfo.size,
+          buffer,
+        },
+        providerContext
+      );
       if (!uploaded?.url) throw new Error('提供者未返回地址');
       await db.attachment.update({
         where: { id: item.id },
-        data: { url: uploaded.url, storage: provider.name, path: null, policyId: null },
+        data: { url: uploaded.url, storage: provider.name, path: null, policyId: providerContext.policyId },
       });
       // 记录已指向远端，本地文件可以删掉；删失败只记日志（磁盘残留可被对账发现）
       await unlink(file).catch((err) => console.error('[storage] 删除本地文件失败:', item.url, err));

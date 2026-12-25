@@ -5,7 +5,13 @@ import 'server-only';
 import { normalizeImage } from '@/lib/image';
 import { sniffImage } from '@/lib/upload/image-type';
 import { scanUploadBuffer } from '@/lib/upload/antivirus';
-import { IMAGE_FILE_EXTS, getMaxUploadSizeMb, resolveUploadExt } from '@/lib/upload/policy';
+import {
+  UNSNIFFED_UPLOAD_EXTS,
+  IMAGE_FILE_EXTS,
+  getCustomUploadExts,
+  getMaxUploadSizeMb,
+  resolveUploadExt,
+} from '@/lib/upload/policy';
 import { validateFileContent } from '@/lib/upload/file-type';
 import { sanitizeSvg } from '@/lib/upload/svg';
 import { readImageSize } from '@/lib/upload/image-size';
@@ -56,11 +62,17 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
   report('size', 10);
 
   let ext = resolveUploadExt(input.filename, input.declaredMime);
+  let isCustomExt = false;
+  if (!ext) {
+    // 后台允许的自定义后缀：只按后缀放行，后续跳过文件内容检测
+    ext = resolveUploadExt(input.filename, input.declaredMime, await getCustomUploadExts());
+    isCustomExt = Boolean(ext);
+  }
   if (!ext) {
     return {
       ok: false,
       status: 400,
-      error: '不支持的文件类型，仅限图片 / 音频 / 视频 / 文档 / 压缩包',
+      error: '不支持的文件类型，仅限图片 / 音频 / 视频 / 文档 / 压缩包、Adobe 与各类工程文件或后台允许的自定义后缀',
     };
   }
 
@@ -77,7 +89,11 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
   report('scan', 40);
   let buffer = input.buffer;
   let mimeType = input.declaredMime;
-  let isImageUpload = input.declaredMime.startsWith('image/') || IMAGE_FILE_EXTS.has(ext);
+  // 工程/创意文件与自定义后缀跳过图片嗅探：浏览器可能把它们声明成 image/*，不能按图片校验
+  let isImageUpload =
+    !isCustomExt &&
+    !UNSNIFFED_UPLOAD_EXTS.has(ext) &&
+    (input.declaredMime.startsWith('image/') || IMAGE_FILE_EXTS.has(ext));
 
   // 评论场景服务端强制「仅图片」：先按声明类型 / 扩展名挡掉文档、压缩包、音视频，
   // 再靠下面的内容嗅探确认不是伪装成图片的其它文件

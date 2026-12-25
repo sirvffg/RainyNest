@@ -3,7 +3,7 @@
 // 服务端只接受已登记的 key，避免评论被挂到任意虚拟位置。
 
 export const COMMENT_TARGETS = {
-  links: { label: '友链' },
+  links: { label: '友链', path: '/links' },
 } as const;
 
 export type CommentTargetKey = keyof typeof COMMENT_TARGETS;
@@ -16,4 +16,25 @@ export function isCommentTargetKey(value: string | null | undefined): value is C
 /** 挂载点展示名（后台列表、邮件通知用） */
 export function commentTargetLabel(key: string): string {
   return isCommentTargetKey(key) ? COMMENT_TARGETS[key].label : '未知来源';
+}
+
+/** 评论所在页面的站内路径：文章 /blog/<slug>、页面 /pages/<slug>、挂载点取注册表 path */
+export function commentTargetPath(
+  target: {
+    post?: { slug?: string | null } | null;
+    page?: { slug?: string | null } | null;
+    targetKey?: string | null;
+  },
+  commentId?: string
+): string {
+  const base = target.post?.slug
+    ? `/blog/${encodeURIComponent(target.post.slug)}`
+    : target.page?.slug
+      ? `/pages/${encodeURIComponent(target.page.slug)}`
+      : target.targetKey && isCommentTargetKey(target.targetKey)
+        ? COMMENT_TARGETS[target.targetKey].path
+        : '/';
+  if (!commentId) return base;
+  const id = encodeURIComponent(commentId);
+  return `${base}?comment=${id}#comment-${id}`;
 }

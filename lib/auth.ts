@@ -12,8 +12,22 @@ import bcrypt from 'bcryptjs';
 import { db } from './prisma';
 import { authConfig } from './auth.config';
 import { getSiteSetting } from './site';
-import { verifyCode } from './verification';
-import { authenticateLdap } from './ldap';
+import { sendVerificationCode, verifyCode } from './verification';
+import { normalizePhone } from './sms';
+import { isMailChannelEnabled, isSmsChannelEnabled } from './notify/inbox';
+import { verifyCaptcha, CAPTCHA_COOKIE } from './captcha';
+import { authenticateLdap, getLdapIdentityKey, type LdapProfile } from './ldap';
+import { verifyTotpCode } from './totp';
+import { verifyAuthenticationResponse } from '@simplewebauthn/server';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/types';
+import {
+  PASSKEY_CHALLENGE_COOKIE,
+  consumePasskeyChallenge,
+  decodePasskeyChallenge,
+  parseTransports,
+  resolveWebAuthnContext as resolveWebAuthnHeaders,
+  type PasskeyChallengePayload,
+} from './passkey';
 import { createSession } from './session-store';
 import type { SiteSetting } from '@prisma/client';
 
@@ -26,6 +40,7 @@ class LoginError extends CredentialsSignin {
 }
 
 // 登录成功时需要缓存在 JWT 里的用户字段
+// 不在这里关联 Authenticator 验证器 仅在登录校验时按需查询 避免拖慢普通用户与会话读取
 const userInclude = {
   roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
 } as const;
@@ -63,6 +78,116 @@ function assertAccountUsable(user: UserWithRoles) {
   if (user.lockedUntil && user.lockedUntil > new Date()) throw new LoginError('ACCOUNT_LOCKED');
 }
 
+/** 按需读取已绑定的 Authenticator 验证器（走 userId + verifiedAt 联合索引） */
+function loadActiveAuthenticators(userId: string) {
+  return db.authenticatorCredential.findMany({
+    where: { userId, verifiedAt: { not: null }, secret: { not: null } },
+    select: { id: true, secret: true },
+  });
+}
+
+/** 校验动态码是否匹配任一已绑定的 Authenticator 验证器 */
+function matchAuthenticatorCode(
+  credentials: Array<{ id: string; secret: string | null }>,
+  code: string
+): { id: string } | null {
+  if (!code) return null;
+  for (const credential of credentials) {
+    if (credential.secret && verifyTotpCode(credential.secret, code)) {
+      return { id: credential.id };
+    }
+  }
+  return null;
+}
+
+/** 记录验证器最近使用时间（失败不影响登录） */
+function touchAuthenticator(id: string) {
+  void db.authenticatorCredential
+    .update({ where: { id }, data: { lastUsedAt: new Date() } })
+    .catch(() => {});
+}
+
+/** 给认证用户附加登录方式 供登录设备记录展示 */
+function withLoginMethod(user: UserWithRoles, loginMethod: string) {
+  return { ...toAuthUser(user), loginMethod };
+}
+
+/** 登录双重验证：密码校验通过后要求 Authenticator 或邮箱/短信验证码 */
+async function assertLoginTwoFactor(
+  site: SiteSetting,
+  user: UserWithRoles,
+  rawCode: unknown
+): Promise<'authenticator' | 'email' | 'sms' | null> {
+  if (!site.loginTwoFactorEnabled) return null;
+  // 已绑定 Authenticator 验证器且站点开启时优先使用验证器动态码
+  if (site.enableAuthenticator !== false) {
+    const credentials = await loadActiveAuthenticators(user.id);
+    if (credentials.length > 0) {
+      const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+      if (!code) throw new LoginError('TWO_FACTOR_AUTHENTICATOR_REQUIRED');
+      const matched = matchAuthenticatorCode(credentials, code);
+      if (!matched) throw new LoginError('TWO_FACTOR_INVALID');
+      touchAuthenticator(matched.id);
+      return 'authenticator';
+    }
+  }
+  let channel: 'EMAIL' | 'PHONE';
+  let target: string;
+  if (isMailChannelEnabled(site) && user.email) {
+    channel = 'EMAIL';
+    target = user.email;
+  } else if (isSmsChannelEnabled(site) && user.phone) {
+    channel = 'PHONE';
+    target = user.phone;
+  } else {
+    // 未配置可用的验证通道时该设置不生效 避免锁死登录
+    return null;
+  }
+
+  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  if (!code) {
+    try {
+      await sendVerificationCode({ target, channel, purpose: 'LOGIN' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      // 60 秒内重复触发仍视为已发送 让用户输入已收到的验证码
+      if (!message.includes('频繁')) throw new LoginError('TWO_FACTOR_SEND_FAILED');
+    }
+    throw new LoginError('TWO_FACTOR_REQUIRED');
+  }
+
+  const ok = await verifyCode({ target, channel, purpose: 'LOGIN', code });
+  if (!ok) throw new LoginError('TWO_FACTOR_INVALID');
+  return channel === 'EMAIL' ? 'email' : 'sms';
+}
+
+/** 读取通用人机验证 Cookie 中的签名 token */
+async function readCaptchaCookie(): Promise<string | undefined> {
+  try {
+    const { cookies } = await import('next/headers');
+    const store = await cookies();
+    return store.get(CAPTCHA_COOKIE)?.value;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 登录场景人机验证：开启后所有登录方式都必须先通过验证 */
+async function assertLoginCaptcha(credentials?: Partial<Record<string, unknown>>): Promise<void> {
+  const meta = await readRequestMeta();
+  const captchaError = await verifyCaptcha({
+    scene: 'login',
+    token: await readCaptchaCookie(),
+    input: typeof credentials?.captchaCode === 'string' ? credentials.captchaCode : '',
+    turnstileToken:
+      typeof credentials?.captchaTurnstileToken === 'string' ? credentials.captchaTurnstileToken : '',
+    ip: meta.ip,
+  });
+  if (captchaError) {
+    throw new LoginError(captchaError === '请填写验证码' ? 'CAPTCHA_REQUIRED' : 'CAPTCHA_INVALID');
+  }
+}
+
 /** 读取当前请求的 UA / IP（用于登录设备记录，失败不影响登录） */
 async function readRequestMeta(): Promise<{ userAgent?: string; ip?: string }> {
   try {
@@ -76,6 +201,39 @@ async function readRequestMeta(): Promise<{ userAgent?: string; ip?: string }> {
     return { userAgent: h.get('user-agent') || undefined, ip };
   } catch {
     return {};
+  }
+}
+
+/** 读取通行密钥挑战 Cookie */
+async function readPasskeyChallenge(): Promise<PasskeyChallengePayload | null> {
+  try {
+    const { cookies } = await import('next/headers');
+    const store = await cookies();
+    return decodePasskeyChallenge(store.get(PASSKEY_CHALLENGE_COOKIE)?.value);
+  } catch {
+    return null;
+  }
+}
+
+/** 清理通行密钥挑战 Cookie（尽力而为） */
+async function clearPasskeyChallenge(): Promise<void> {
+  try {
+    const { cookies } = await import('next/headers');
+    const store = await cookies();
+    store.set(PASSKEY_CHALLENGE_COOKIE, '', { maxAge: 0, path: '/' });
+  } catch {
+    /* 清理失败不影响登录 */
+  }
+}
+
+/** 读取 WebAuthn 校验所需的 Origin / RP ID */
+async function readWebAuthnContext(): Promise<{ rpID: string; origin: string }> {
+  try {
+    const { headers } = await import('next/headers');
+    const h = await headers();
+    return resolveWebAuthnHeaders((name) => h.get(name));
+  } catch {
+    return { rpID: 'localhost', origin: 'http://localhost:3000' };
   }
 }
 
@@ -99,37 +257,120 @@ async function resolveOAuthLocalUser(
   return findUserWithRoles({ email: user.email });
 }
 
+/** LDAP 登录成功后解析并自动绑定本地账号：优先已绑定身份 再按用户名/邮箱匹配 */
+async function resolveLdapLocalUser(
+  profile: LdapProfile,
+  site: SiteSetting,
+  loginName: string
+): Promise<UserWithRoles | null> {
+  const identifier = getLdapIdentityKey(profile);
+  if (!identifier) return null;
+
+  const bound = await db.identity.findUnique({
+    where: { provider_identifier: { provider: 'LDAP', identifier } },
+    include: { user: { include: userInclude } },
+  });
+  if (bound?.user) {
+    void db.identity
+      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .catch(() => {});
+    return bound.user;
+  }
+
+  const candidates: Array<{ username: string } | { email: string }> = [{ username: loginName }];
+  if (profile.uid && profile.uid !== loginName) candidates.push({ username: profile.uid });
+  if (profile.mail) candidates.push({ email: profile.mail });
+
+  let local: UserWithRoles | null = null;
+  for (const where of candidates) {
+    local = await db.user.findUnique({ where, include: userInclude });
+    if (local) break;
+  }
+  if (!local) return null;
+
+  // 本地账号已绑定其他 LDAP 账号时不自动覆盖 需先在个人中心解绑
+  const existing = await db.identity.findFirst({
+    where: { userId: local.id, provider: 'LDAP' },
+    select: { id: true },
+  });
+  if (existing) return null;
+
+  await db.identity
+    .create({
+      data: {
+        userId: local.id,
+        provider: 'LDAP',
+        identifier,
+        authUrl: site.ldapUrl || null,
+        lastUsedAt: new Date(),
+      },
+    })
+    .catch(() => {});
+  return local;
+}
+
 /** 构造动态 providers（OAuth 凭据留空即不启用） */
 function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
   const providers: NextAuthConfig['providers'] = [
     // 用户名 / 邮箱 + 密码登录
     Credentials({
-      credentials: { username: {}, password: {} },
+      credentials: {
+        username: {},
+        password: {},
+        twoFactorCode: {},
+        captchaCode: {},
+        captchaTurnstileToken: {},
+        loginMethod: {},
+      },
       authorize: async (credentials) => {
         const username = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
         const password = typeof credentials?.password === 'string' ? credentials.password : '';
         if (!username || !password) return null;
 
+        // 登录场景人机验证：开启后密码校验前必须先通过验证
+        await assertLoginCaptcha(credentials);
+
         const ldapEnabled = site.enableLdap === true;
+
+        // 登录页 LDAP 图标入口：强制走 LDAP 目录认证，不回退本地密码
+        if (credentials?.loginMethod === 'ldap') {
+          if (!ldapEnabled) return null;
+          let ldapProfile: LdapProfile;
+          try {
+            ldapProfile = await authenticateLdap(username, password);
+          } catch {
+            return null;
+          }
+          const local = await resolveLdapLocalUser(ldapProfile, site, username);
+          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
+          assertAccountUsable(local);
+          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+
+          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+        }
 
         const user = await db.user.findFirst({
           where: { OR: [{ username }, { email: username }] },
           include: userInclude,
         });
 
-        // 本地校验失败时尝试 LDAP
+        // 本地无账号或本地密码不正确时尝试 LDAP（支持已绑定身份与自动绑定）
         if (!user) {
-          if (ldapEnabled) {
-            try {
-              await authenticateLdap(username, password);
-              // LDAP 认证成功但本地无账号 → 提示先注册
-              throw new LoginError('LDAP_NOT_REGISTERED');
-            } catch (err) {
-              if (err instanceof LoginError) throw err;
-              return null;
-            }
+          if (!ldapEnabled) return null;
+          let ldapProfile: LdapProfile;
+          try {
+            ldapProfile = await authenticateLdap(username, password);
+          } catch {
+            return null;
           }
-          return null;
+          const local = await resolveLdapLocalUser(ldapProfile, site, username);
+          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
+          assertAccountUsable(local);
+          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+
+          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
         }
 
         assertAccountUsable(user);
@@ -137,35 +378,142 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
         const valid = await bcrypt.compare(password, user.passwordHash || '');
         if (!valid) {
           if (!ldapEnabled) return null;
-          let ldapProfile;
+          let ldapProfile: LdapProfile;
           try {
             ldapProfile = await authenticateLdap(username, password);
           } catch {
             return null;
           }
-          // LDAP 通过后按邮箱 / 用户名匹配本地账号，不存在则拒绝
-          const local = await db.user.findFirst({
-            where: {
-              OR: [
-                { username },
-                ...(ldapProfile.mail ? [{ email: ldapProfile.mail }] : []),
-              ],
-            },
-            include: userInclude,
-          });
+          const local = await resolveLdapLocalUser(ldapProfile, site, username);
           if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
           assertAccountUsable(local);
+          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
 
           void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-          return toAuthUser(local);
+          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
         }
+
+        const second = await assertLoginTwoFactor(site, user, credentials?.twoFactorCode);
 
         // 记录最后登录时间（fire-and-forget，失败不影响登录）
         void db.user
           .update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
           .catch(() => {});
 
-        return toAuthUser(user);
+        return withLoginMethod(user, second ? `password+${second}` : 'password');
+      },
+    }),
+
+    // 通行密钥（WebAuthn / Passkey）登录：浏览器完成断言后用凭证公钥验签
+    Credentials({
+      id: 'passkey',
+      name: '通行密钥',
+      credentials: { response: {} },
+      authorize: async (credentials) => {
+        const raw = typeof credentials?.response === 'string' ? credentials.response : '';
+        if (!raw) return null;
+        const site = await getSiteSetting();
+        if (site.enablePasskey !== true) throw new LoginError('PASSKEY_DISABLED');
+        let assertion: AuthenticationResponseJSON;
+        try {
+          const parsed = JSON.parse(raw) as AuthenticationResponseJSON;
+          if (
+            !parsed ||
+            typeof parsed.id !== 'string' ||
+            typeof parsed.response?.clientDataJSON !== 'string' ||
+            typeof parsed.response?.authenticatorData !== 'string' ||
+            typeof parsed.response?.signature !== 'string'
+          ) {
+            throw new Error('invalid assertion');
+          }
+          assertion = parsed;
+        } catch {
+          throw new LoginError('PASSKEY_INVALID');
+        }
+
+        const challenge = await readPasskeyChallenge();
+        if (!challenge || challenge.type !== 'authentication') {
+          throw new LoginError('PASSKEY_CHALLENGE_EXPIRED');
+        }
+        if (!consumePasskeyChallenge(challenge.challenge)) {
+          throw new LoginError('PASSKEY_CHALLENGE_EXPIRED');
+        }
+
+        const record = await db.passkeyCredential.findUnique({
+          where: { credentialId: assertion.id },
+          include: { user: { include: userInclude } },
+        });
+        if (!record?.user) throw new LoginError('PASSKEY_NOT_FOUND');
+
+        const ctx = await readWebAuthnContext();
+        let verified = false;
+        let newCounter = record.counter;
+        try {
+          const result = await verifyAuthenticationResponse({
+            response: assertion,
+            expectedChallenge: challenge.challenge,
+            expectedOrigin: ctx.origin,
+            expectedRPID: ctx.rpID,
+            authenticator: {
+              credentialID: Buffer.from(record.credentialId, 'base64url'),
+              credentialPublicKey: new Uint8Array(record.publicKey),
+              counter: record.counter,
+              transports: parseTransports(record.transports),
+            },
+            requireUserVerification: false,
+          });
+          verified = result.verified;
+          if (result.verified && result.authenticationInfo) {
+            newCounter = result.authenticationInfo.newCounter;
+          }
+        } catch {
+          verified = false;
+        }
+        if (!verified) throw new LoginError('PASSKEY_INVALID');
+
+        const user = record.user;
+        assertAccountUsable(user);
+        await clearPasskeyChallenge();
+
+        void db.passkeyCredential
+          .update({ where: { id: record.id }, data: { counter: newCounter, lastUsedAt: new Date() } })
+          .catch(() => {});
+        void db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+
+        return withLoginMethod(user, 'passkey');
+      },
+    }),
+
+    // Authenticator 验证器（TOTP）登录：用户名或邮箱 + 6 位动态验证码
+    Credentials({
+      id: 'authenticator',
+      name: 'Authenticator 登录',
+      credentials: { username: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      authorize: async (credentials) => {
+        const identifier = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
+        const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
+        if (!identifier || !code) return null;
+        const site = await getSiteSetting();
+        if (site.enableAuthenticator !== true) throw new LoginError('AUTHENTICATOR_DISABLED');
+        await assertLoginCaptcha(credentials);
+
+        const user = await db.user.findFirst({
+          where: { OR: [{ username: identifier }, { email: identifier }] },
+          include: userInclude,
+        });
+        if (!user) {
+          throw new LoginError('AUTHENTICATOR_INVALID');
+        }
+        const list = await loadActiveAuthenticators(user.id);
+        const matched = matchAuthenticatorCode(list, code);
+        if (!matched) {
+          throw new LoginError('AUTHENTICATOR_INVALID');
+        }
+        assertAccountUsable(user);
+        touchAuthenticator(matched.id);
+
+        void db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+        return withLoginMethod(user, 'authenticator');
       },
     }),
 
@@ -173,11 +521,12 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
     Credentials({
       id: 'email-code',
       name: '邮箱验证码',
-      credentials: { email: {}, code: {} },
+      credentials: { email: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
       authorize: async (credentials) => {
         const email = typeof credentials?.email === 'string' ? credentials.email.trim() : '';
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
         if (!email || !code) return null;
+        await assertLoginCaptcha(credentials);
 
         const user = await findUserWithRoles({ email });
         if (!user) return null;
@@ -193,7 +542,42 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
           })
           .catch(() => {});
 
-        return toAuthUser(user);
+        return withLoginMethod(user, 'email-code');
+      },
+    }),
+
+    // 短信验证码登录（仅登录已存在且已绑定手机号的用户）
+    Credentials({
+      id: 'sms-code',
+      name: '短信验证码',
+      credentials: { phone: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      authorize: async (credentials) => {
+        // 站点未开启短信通道时禁用该登录方式
+        if (!site.smsEnabled || site.smsProvider === 'none') return null;
+        const rawPhone = typeof credentials?.phone === 'string' ? credentials.phone.trim() : '';
+        const phone = normalizePhone(rawPhone);
+        const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
+        if (!phone || !code) return null;
+        await assertLoginCaptcha(credentials);
+
+        const user = await db.user.findFirst({
+          where: { phone },
+          include: userInclude,
+        });
+        if (!user) return null;
+        assertAccountUsable(user);
+
+        const ok = await verifyCode({ target: phone, channel: 'PHONE', purpose: 'LOGIN', code });
+        if (!ok) throw new LoginError('CODE_INVALID');
+
+        void db.user
+          .update({
+            where: { id: user.id },
+            data: { lastLoginAt: new Date(), ...(user.phoneVerified ? {} : { phoneVerified: new Date() }) },
+          })
+          .catch(() => {});
+
+        return withLoginMethod(user, 'sms-code');
       },
     }),
   ];
@@ -225,6 +609,63 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
       }),
     );
   }
+  if (
+    site.oauth2ClientId &&
+    site.oauth2ClientSecret &&
+    site.oauth2AuthorizeUrl &&
+    site.oauth2TokenUrl &&
+    site.oauth2UserInfoUrl
+  ) {
+    const userInfoUrl = site.oauth2UserInfoUrl;
+    const genericOAuth2 = {
+      id: 'oauth2',
+      name: site.oauth2Name?.trim() || 'OAuth2',
+      type: 'oauth',
+      clientId: site.oauth2ClientId,
+      clientSecret: site.oauth2ClientSecret,
+      authorization: {
+        url: site.oauth2AuthorizeUrl,
+        params: { scope: site.oauth2Scope?.trim() || 'openid profile email' },
+      },
+      token: site.oauth2TokenUrl,
+      userinfo: {
+        url: userInfoUrl,
+        async request({ tokens }: { tokens: { access_token?: string | null } }) {
+          const res = await fetch(userInfoUrl, {
+            headers: {
+              Authorization: `Bearer ${tokens.access_token || ''}`,
+              Accept: 'application/json',
+            },
+          });
+          if (!res.ok) throw new Error('OAuth2 用户信息获取失败');
+          return res.json();
+        },
+      },
+      checks: ['state'] as ('state' | 'pkce' | 'none')[],
+      profile(profile: Record<string, unknown>) {
+        const rawId = profile.sub ?? profile.id ?? profile.user_id ?? profile.email;
+        const id = rawId != null ? String(rawId) : '';
+        if (!id) throw new Error('OAuth2 用户信息缺少唯一标识');
+        const email = typeof profile.email === 'string' ? profile.email : undefined;
+        const name =
+          typeof profile.name === 'string' && profile.name
+            ? profile.name
+            : typeof profile.preferred_username === 'string' && profile.preferred_username
+              ? profile.preferred_username
+              : typeof profile.login === 'string' && profile.login
+                ? profile.login
+                : email || id;
+        const image =
+          typeof profile.picture === 'string'
+            ? profile.picture
+            : typeof profile.avatar_url === 'string'
+              ? profile.avatar_url
+              : undefined;
+        return { id, name, email, image };
+      },
+    };
+    providers.push(genericOAuth2 as unknown as NextAuthConfig['providers'][number]);
+  }
 
   return providers;
 }
@@ -235,6 +676,26 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
   return {
     ...authConfig,
     providers: buildProviders(site),
+    // 登录失败属于正常的凭证校验结果 降级为简短提示并输出原因码 避免刷红色异常堆栈
+    logger: {
+      error(error) {
+        if (
+          error instanceof CredentialsSignin ||
+          (error as { name?: string } | null)?.name === 'CredentialsSignin'
+        ) {
+          const code = (error as { code?: string }).code || 'credentials';
+          console.warn(`[auth] 登录失败 (${code})`);
+          return;
+        }
+        console.error('[auth]', error);
+      },
+      warn(code) {
+        console.warn('[auth]', code);
+      },
+      debug() {
+        /* 保持安静 */
+      },
+    },
     callbacks: {
       ...authConfig.callbacks,
 
@@ -292,6 +753,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
           token.forbidConsole = authUser.forbidConsole;
           token.permSyncedAt = Date.now();
 
+          const loginMethod =
+            typeof (user as { loginMethod?: unknown }).loginMethod === 'string'
+              ? (user as { loginMethod: string }).loginMethod
+              : account?.provider;
+
           // ⭐ 仅登录时写一次 Session 表，后续请求不再写库
           try {
             const meta = await readRequestMeta();
@@ -299,6 +765,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
               userId: authUser.id,
               userAgent: meta.userAgent,
               ip: meta.ip,
+              loginMethod,
             });
             token.sessionToken = created.token;
           } catch {

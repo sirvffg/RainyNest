@@ -48,15 +48,22 @@ function parseConfig(raw: string): Record<string, string> {
   }
 }
 
-/** 按策略行构造提供者实例：内置后端现场创建，插件后端从注册表取 */
+/** 按策略行构造提供者实例：内置后端现场创建，插件后端从注册表取并绑定该策略的配置上下文 */
 async function providerOf(policy: StoragePolicy): Promise<ProviderInstance | null> {
+  const config = parseConfig(policy.config);
   if (isBuiltinProvider(policy.provider)) {
-    return createBuiltinProvider(policy.provider, parseConfig(policy.config));
+    return createBuiltinProvider(policy.provider, config);
   }
   const providers = await getAttachmentStorageProviders().catch(() => []);
   const found = providers.find((item) => item.name === policy.provider);
   if (!found) return null;
-  return { name: found.name, upload: found.upload, delete: found.delete };
+  // 插件提供者的上传 / 删除依赖策略里的配置（endpoint / 密钥等），迁移与清理必须带上
+  const context = { config, policyId: policy.id };
+  return {
+    name: found.name,
+    upload: (input) => found.upload(input, context),
+    delete: found.delete ? (urlOrId) => found.delete!(urlOrId, context) : undefined,
+  };
 }
 
 /** 读取附件原始内容：本地读盘，远端走 URL 下载（30 秒超时） */

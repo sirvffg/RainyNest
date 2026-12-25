@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const check = await requirePermission('settings:read');
+  const check = await requirePermission('settings:view');
   if (check) return check;
   return NextResponse.json({ scenes: await listCaptchaScenes() });
 }

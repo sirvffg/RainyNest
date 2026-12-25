@@ -3,9 +3,25 @@
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 
-export const USERNAME_RE = /^[A-Za-z0-9_-]{3,32}$/;
+export const USERNAME_RE = /^[\u4e00-\u9fffA-Za-z0-9_-]{3,20}$/;
 
-export const USERNAME_RULE_HINT = '用户名只能包含字母 数字 下划线和短横线 长度 3-32 位';
+export const USERNAME_RULE_HINT = '用户名只能包含中文 字母 数字 下划线和短横线 长度 3-20 位';
+
+/** 解析保留名单（换行 / 逗号 / 分号分隔 不区分大小写） */
+export function parseReservedNames(raw: string | null | undefined): Set<string> {
+  const set = new Set<string>();
+  for (const item of String(raw ?? '').split(/[\r\n,，;；]+/)) {
+    const value = item.trim().toLowerCase();
+    if (value) set.add(value);
+  }
+  return set;
+}
+
+/** 判断名称是否命中站点保留名单（用户名与显示名称共用同一份名单） */
+export async function checkReservedName(value: string): Promise<boolean> {
+  const site = await getSiteSetting();
+  return parseReservedNames(site.reservedUsernames).has(value.trim().toLowerCase());
+}
 
 export interface RenameResult {
   changed: boolean;
@@ -19,12 +35,22 @@ export interface RenameResult {
  */
 export async function renameUser(id: string, rawUsername: string): Promise<RenameResult> {
   const username = rawUsername.trim();
+  // 保留名单在事务外读取 避免 SQLite 事务内再走全局连接查询
+  const site = await getSiteSetting();
+  const reserved = parseReservedNames(site.reservedUsernames);
 
   return db.$transaction(async (tx) => {
-    const current = await tx.user.findUnique({ where: { id }, select: { username: true } });
+    const current = await tx.user.findUnique({
+      where: { id },
+      select: { username: true, siteOwner: true },
+    });
     if (!current) return { changed: false, error: '用户不存在' };
     if (current.username === username) return { changed: false };
     if (!USERNAME_RE.test(username)) return { changed: false, error: USERNAME_RULE_HINT };
+    // 站长不受保留名单限制
+    if (!current.siteOwner && reserved.has(username.toLowerCase())) {
+      return { changed: false, error: '该用户名已被保留 不允许使用' };
+    }
 
     const taken = await tx.user.findUnique({ where: { username }, select: { id: true } });
     if (taken) return { changed: false, error: '用户名已被占用' };

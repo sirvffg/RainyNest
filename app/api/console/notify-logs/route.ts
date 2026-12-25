@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const check = await requirePermission('settings:read');
+  const check = await requirePermission('settings:view');
   if (check) return check;
 
   const url = req.nextUrl.searchParams;

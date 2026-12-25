@@ -46,6 +46,8 @@ model User {
   moments        Moment[]
   roles          UserRole[]
   identities     Identity[]
+  passkeys       PasskeyCredential[]
+  authenticatorCredentials AuthenticatorCredential[]
   sessions       Session[]
   attachments    Attachment[]
   usernameHistory UsernameHistory[]
@@ -53,6 +55,23 @@ model User {
 
   @@index([username])
   @@index([email])
+}
+
+// Authenticator 验证器（TOTP）：一个账号可绑定多个验证器
+// secret 为当前生效密钥，pendingSecret 为新增或换绑待确认密钥，verifiedAt 为空表示尚未完成验证
+model AuthenticatorCredential {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  secret        String?
+  pendingSecret String?
+  createdAt     DateTime  @default(now())
+  verifiedAt    DateTime?
+  lastUsedAt    DateTime?
+
+  @@index([userId])
+  @@index([userId, verifiedAt])
 }
 
 // 用户名历史：改名后旧名保留，防止被其他人抢注造成身份混淆
@@ -156,6 +175,26 @@ model Identity {
   @@index([userId])
 }
 
+// 通行密钥（WebAuthn / Passkey 凭证）
+model PasskeyCredential {
+  id           String    @id @default(cuid())
+  userId       String
+  credentialId String    @unique
+  publicKey    Bytes
+  counter      Int       @default(0)
+  transports   String?
+  deviceType   String?
+  backedUp     Boolean   @default(false)
+  aaguid       String?
+  name         String?
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
 model Session {
   id           String   @id @default(cuid())
   userId       String
@@ -163,6 +202,8 @@ model Session {
   userAgent    String?
   ip           String?
   device       String?
+  // 登录方式：password / ldap / email-code / sms-code / authenticator / passkey / github / google / wechat 及 +authenticator 等双重验证后缀
+  loginMethod  String?
   lastActiveAt DateTime @default(now())
   expiresAt    DateTime
   createdAt    DateTime @default(now())
@@ -714,10 +755,14 @@ model SiteSetting {
   captchaArithmeticRange  Int     @default(10)
   captchaCaseSensitive    Boolean @default(false) // 字符验证码是否区分大小写
   commentCaptchaEnabled   Boolean @default(true)  // 评论人机验证场景开关（受全站总开关约束）
+  loginCaptchaEnabled     Boolean @default(false) // 登录人机验证场景开关（受全站总开关约束）
+  registerCaptchaEnabled  Boolean @default(false) // 注册人机验证场景开关（受全站总开关约束）
+  forgotPasswordCaptchaEnabled Boolean @default(false) // 忘记密码人机验证场景开关（受全站总开关约束）
   turnstileSiteKey        String?
   turnstileSecretKey      String?
   // 附件设置（后台「设置 → 附件」页统一配置，保存后立即生效）
   uploadMaxSizeMb               Int     @default(50)  // 通用附件单文件上限（评论图片仍用评论设置）
+  uploadExtraExts               String? // 自定义允许的上传扩展名（逗号分隔，只校验后缀不检测内容）
   uploadDedupeEnabled           Boolean @default(true) // SHA-256 秒传 / 去重
   // 秒传范围：policy 只在本次选择的存储库内复用 | all 全站任意存储库复用
   uploadDedupeScope             String  @default("policy")
@@ -814,8 +859,30 @@ model SiteSetting {
   smsNotifyEnabled Boolean @default(false) // 站长通知同时发短信
   smsUserNotifyEnabled Boolean @default(false) // 用户通知（评论审核/回复）同时发短信
   adminPhone       String?
+  // 用户注册设置（后台「设置 → 用户」）
   // 注册需手机号短信验证
   registerRequirePhone Boolean @default(false)
+  // 注册需邮箱验证码验证
+  registerRequireEmail Boolean @default(false)
+  // 允许注册的邮箱域名（换行或逗号分隔 为空不限制）
+  allowedEmailDomains String?
+  // QQ 邮箱仅允许纯数字 QQ 号
+  qqEmailDigitsOnly Boolean @default(true)
+  // 禁止 Gmail / Outlook 等域名的 + 别名邮箱
+  blockEmailPlusAlias Boolean @default(true)
+  // 禁止 Gmail 点号变体
+  blockGmailDotAlias Boolean @default(true)
+  // 未完成验证账号限制：none 不限制 | readonly 只读 | blocked 完全禁止
+  unverifiedRestriction String @default("none")
+  // 保留用户名 / 保留显示名称（换行或逗号分隔 注册时禁止使用）
+  reservedUsernames     String?
+  reservedDisplayNames  String?
+  // 注册时默认赋予的角色标识（默认 viewer）
+  defaultRegisterRole   String @default("viewer")
+  // 注册时所需协议
+  registerAgreementEnabled Boolean @default(false)
+  registerAgreementTitle   String?
+  registerAgreementContent String?
 
   // 运维：定时备份
   autoBackupCron  String?  // 标准 5 段 cron；为空则关闭
@@ -831,7 +898,21 @@ model SiteSetting {
   oauthGoogleSecret  String?
   oauthWechatId      String?
   oauthWechatSecret  String?
+  // 通用 OAuth2 登录（留空即关闭）
+  oauth2Name         String?
+  oauth2ClientId     String?
+  oauth2ClientSecret String?
+  oauth2AuthorizeUrl String?
+  oauth2TokenUrl     String?
+  oauth2UserInfoUrl  String?
+  oauth2Scope        String?
   enableLdap         Boolean @default(false)
+  // 通行密钥（WebAuthn / Passkey）登录开关
+  enablePasskey      Boolean @default(true)
+  // Authenticator 验证器（TOTP）登录开关
+  enableAuthenticator Boolean @default(true)
+  // 登录双重验证：密码登录成功后需再验证邮箱或短信验证码
+  loginTwoFactorEnabled Boolean @default(false)
   ldapUrl            String?
   ldapBindDn         String?
   ldapBindPassword   String?

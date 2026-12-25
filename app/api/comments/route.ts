@@ -23,7 +23,7 @@ import { resolveIpLocation } from '@/lib/comment/location';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { loadCommentPage, type CommentViewer } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
-import { isCommentTargetKey, commentTargetLabel } from '@/lib/comment/targets';
+import { isCommentTargetKey, commentTargetLabel, commentTargetPath } from '@/lib/comment/targets';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { renderCommentContent } from '@/lib/markdown/comment';
 import {
@@ -412,8 +412,9 @@ export async function POST(req: NextRequest) {
   const commenterName =
     comment.user?.displayName || comment.user?.username || guestName || '匿名访客';
 
-  // 通知站长（邮件 + 站长手机短信，走统一通知层，失败不影响评论创建）
-  const postUrl = comment.post?.slug ? `${site.url}/post/${comment.post.slug}` : site.url;
+  // 评论所在页面：站内消息用站内路径，邮件 / 短信补全站点域名
+  const commentPath = commentTargetPath(comment, comment.id);
+  const postUrl = `${site.url}${commentPath}`;
   if (config.notifyEnabled && config.notifyAdminNew) {
     void notifyAdmins({
       scene: 'new-comment',
@@ -434,7 +435,7 @@ export async function POST(req: NextRequest) {
           type: 'site-new-comment',
           title: `新评论：${targetTitle}`,
           content: `${commenterName}：${plainContent.slice(0, 200)}`,
-          url: postUrl,
+          url: commentPath,
         });
       } catch {
         /* 站内消息失败不影响评论创建 */
@@ -467,7 +468,7 @@ export async function POST(req: NextRequest) {
           type: 'post-comment',
           title: `新评论：${targetTitle}`,
           content: `${commenterName}：${plainContent.slice(0, 200)}`,
-          url: postUrl,
+          url: commentPath,
         });
 
         if (!authorEmail && !author.phone) return;
@@ -517,7 +518,7 @@ export async function POST(req: NextRequest) {
               type: 'comment-reply',
               title: `有人回复了你的评论：${targetTitle}`,
               content: `${commenterName}：${plainContent.slice(0, 200)}`,
-              url: postUrl,
+              url: commentPath,
             });
           }
           if (!email && !phone) return;

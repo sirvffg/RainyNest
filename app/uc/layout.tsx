@@ -14,20 +14,33 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
+const ROLE_LABELS: Record<string, string> = {
+  administrator: '超级管理员',
+  editor: '编辑',
+  author: '作者',
+  trusted_author: '信任作者',
+  viewer: '访客',
+};
+
 export default async function UcLayout({ children }: { children: React.ReactNode }) {
   const session = await auth();
   if (!session?.user?.id) redirect('/signin?redirect=/uc');
 
   let avatar: string | null = null;
+  let email: string | null = null;
   try {
     const user = await db.user.findUnique({
       where: { id: session.user.id },
-      select: { avatar: true },
+      select: { avatar: true, email: true },
     });
     avatar = user?.avatar ?? null;
+    email = user?.email ?? null;
   } catch {
     /* 数据库暂不可用时用默认头像 */
   }
+
+  const roleText =
+    (session.user.roles ?? []).map((r) => ROLE_LABELS[r] ?? r).join(' / ') || '成员';
 
   const canConsole =
     session.user.roles?.includes('administrator') || hasPermission(session, 'console:login');
@@ -60,6 +73,8 @@ export default async function UcLayout({ children }: { children: React.ReactNode
         displayName: session.user.name || session.user.username || '用户',
         username: session.user.username || 'user',
         avatar,
+        email,
+        roleText,
         canConsole,
       }}
       canPosts={canPosts}

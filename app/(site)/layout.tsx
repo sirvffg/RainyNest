@@ -96,7 +96,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
         </Template>
         <LinkApplyLauncher />
         <CaptchaBridge />
-        <UploadBridge />
+        <UploadBridge mode="direct" />
         <MomarkEnhancer />
       </>
     );
@@ -115,7 +115,7 @@ export default async function WebLayout({ children }: { children: React.ReactNod
       {footerContent}
       <LinkApplyLauncher />
       <CaptchaBridge />
-      <UploadBridge />
+      <UploadBridge mode="direct" />
       <MomarkEnhancer />
     </div>
   );

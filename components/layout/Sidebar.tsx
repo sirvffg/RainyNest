@@ -110,7 +110,7 @@ export default async function Sidebar() {
             {tags.map((t) => (
               <Link
                 key={t.slug}
-                href={`/tags/${t.slug}`}
+                href={`/blog/tag/${encodeURIComponent(t.name)}`}
                 className="inline-flex items-center gap-1 rounded-full bg-bg-secondary px-2.5 py-1 text-xs text-fg-muted transition-all duration-200 hover:bg-primary hover:text-white active:scale-95"
               >
                 <TagIcon className="h-3 w-3" />

@@ -16,7 +16,7 @@ export interface CaptchaPayload {
 interface Props {
   onChange: (payload: CaptchaPayload) => void;
   /** 业务场景：不同场景在后台有独立开关 */
-  scene?: 'link-apply' | 'comment';
+  scene?: 'link-apply' | 'comment' | 'login' | 'register' | 'forgot-password';
   /** 签发接口：评论使用 /api/comments/captcha（按用户角色决定是否必填），其余共用 /api/captcha */
   endpoint?: string;
   /** 提交失败后递增该值可刷新验证码 */
@@ -174,6 +174,15 @@ export default function CaptchaField({
     })();
     return () => {
       disposed = true;
+      // 卸载或重建时移除旧 Turnstile 实例 避免弹窗反复打开后残留
+      if (turnstileIdRef.current) {
+        try {
+          getTurnstile()?.remove(turnstileIdRef.current);
+        } catch {
+          /* 已移除 */
+        }
+        turnstileIdRef.current = '';
+      }
     };
   }, [type, siteKey, emit, resetKey, reloadKey]);
 

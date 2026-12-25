@@ -5,6 +5,7 @@ import { randomInt } from 'node:crypto';
 import { db } from './prisma';
 import { getSiteSetting } from './site';
 import { sendCode } from './notify';
+import { isMailChannelEnabled, isSmsChannelEnabled } from './notify/inbox';
 import { normalizePhone } from './sms';
 
 export type VerificationChannel = 'EMAIL' | 'PHONE';
@@ -36,12 +37,15 @@ export async function sendVerificationCode(options: {
     const phone = normalizePhone(target);
     if (!phone) throw new Error('手机号格式不正确');
     target = phone;
-    if (!site.smsEnabled || site.smsProvider === 'none') {
+    if (!isSmsChannelEnabled(site)) {
       throw new Error('短信通道未开启，请先在后台系统设置的通知里开启短信并选择服务商');
     }
   } else {
     if (!target) throw new Error('请填写接收验证码的邮箱');
     if (!EMAIL_RE.test(target)) throw new Error('邮箱格式不正确');
+    if (!isMailChannelEnabled(site)) {
+      throw new Error('邮件通道未开启，请先在后台系统设置的通知里开启邮件');
+    }
   }
 
   // 发送限频：同一目标 + 用途在 60 秒内只允许发送一次

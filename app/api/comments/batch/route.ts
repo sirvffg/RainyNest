@@ -9,7 +9,8 @@ import { db } from '@/lib/prisma';
 import { notifyUser, createInAppNotification } from '@/lib/notify';
 import { getCommentConfig } from '@/lib/comment/config';
 import { publishCommentEvent } from '@/lib/comment/events';
-import { commentTargetLabel } from '@/lib/comment/targets';
+import { commentTargetLabel, commentTargetPath } from '@/lib/comment/targets';
+import { getSiteSetting } from '@/lib/site';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
 
@@ -59,8 +60,8 @@ export async function POST(req: NextRequest) {
       postId: true,
       pageId: true,
       targetKey: true,
-      post: { select: { title: true } },
-      page: { select: { title: true } },
+      post: { select: { title: true, slug: true } },
+      page: { select: { title: true, slug: true } },
       user: { select: { id: true, email: true, phone: true } },
     },
   });
@@ -109,6 +110,7 @@ export async function POST(req: NextRequest) {
       // 评论通知总开关或审核通过通知关闭时跳过补发
       const { notifyEnabled, notifyApproved } = await getCommentConfig();
       if (!notifyEnabled || !notifyApproved) return;
+      const site = await getSiteSetting();
       for (const c of fresh) {
         try {
           const email = c.user?.email || c.guestEmail || '';
@@ -118,6 +120,7 @@ export async function POST(req: NextRequest) {
             c.page?.title ??
             (c.targetKey ? commentTargetLabel(c.targetKey) : '页面评论');
           const plain = commentPlainText(c.content, c.contentFormat);
+          const commentPath = commentTargetPath(c, c.id);
           // 站内消息：评论作者收件箱
           if (c.user?.id) {
             await createInAppNotification({
@@ -125,11 +128,17 @@ export async function POST(req: NextRequest) {
               type: 'comment-approved',
               title: `你的评论已通过审核：${targetTitle}`,
               content: plain.slice(0, 200),
+              url: commentPath,
             });
           }
           if (!email && !phone) continue;
           await notifyUser(
-            { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
+            {
+              scene: 'comment-approved',
+              title: targetTitle,
+              content: escapeHtml(plain),
+              url: `${site.url}${commentPath}`,
+            },
             { email, phone, userId: c.user?.id }
           );
         } catch { /* 通知失败不影响审核结果 */ }

@@ -1,7 +1,7 @@
 // lib/comment/config.ts — 评论配置读取 / 归一化 / 前端公开视图（Server-only）
 import 'server-only';
 import { getSiteSetting } from '@/lib/site';
-import { getCaptchaConfig } from '@/lib/captcha';
+import { getCaptchaConfig, isCaptchaConfigured } from '@/lib/captcha';
 import type { Session } from 'next-auth';
 import {
   DEFAULT_COMMENT_CONFIG,
@@ -106,8 +106,8 @@ export async function getCommentConfig(): Promise<CommentConfig> {
   const captcha = await getCaptchaConfig();
   config.captcha = {
     ...config.captcha,
-    // 是否验证由「总开关 + 评论场景开关」决定，受众规则仍用评论自己的配置
-    enable: site.captchaEnabled && site.commentCaptchaEnabled,
+    // 是否验证由「总开关 + 完成配置 + 评论场景开关」决定，未配置或总开关关闭时直接放行
+    enable: Boolean(site.captchaEnabled && isCaptchaConfigured(site) && site.commentCaptchaEnabled),
     type: captcha.type,
     length: captcha.length,
     ignoreCase: !captcha.caseSensitive,

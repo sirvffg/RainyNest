@@ -7,6 +7,10 @@ import { getSiteSetting, saveSiteSetting } from '@/lib/site';
 import { db } from '@/lib/prisma';
 import { clearThemeCache } from '@/lib/theme';
 import { normalizeCommentConfig, maskCommentConfig } from '@/lib/comment/config';
+import {
+  ALLOWED_UPLOAD_EXTS,
+  normalizeCustomUploadExtsInput,
+} from '@/lib/upload/policy';
 import type { SiteSetting } from '@prisma/client';
 
 // 密钥字段：GET 一律脱敏为空串 + hasXxx 标记；PUT 传空 / 掩码时保留数据库原值
@@ -21,6 +25,7 @@ const SECRET_FIELDS = [
   'oauthGithubSecret',
   'oauthGoogleSecret',
   'oauthWechatSecret',
+  'oauth2ClientSecret',
   'ldapBindPassword',
   // 私有附件签名密钥：由系统自动生成，不允许后台直接读写
   'uploadSignSecret',
@@ -47,7 +52,26 @@ async function uploadExtras() {
     getStorageProviderStatuses().catch(() => []),
     listStoragePolicies().catch(() => []),
   ]);
-  return { storageUsage: usage, storageProviders: providers, storagePolicies: policies };
+  return {
+    storageUsage: usage,
+    storageProviders: providers,
+    storagePolicies: policies,
+    // 内置支持的扩展名清单：设置页展示，前端不再硬编码
+    builtinUploadExts: ALLOWED_UPLOAD_EXTS,
+  };
+}
+
+/** 注册默认角色可选项：排除超级管理员，避免开放注册误授最高权限 */
+async function registerRoleOptions() {
+  try {
+    const roles = await db.role.findMany({
+      select: { name: true, displayName: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return roles.filter((role) => role.name !== 'administrator');
+  } catch {
+    return [];
+  }
 }
 
 // GET（需访问设置界面权限 settings:view），附带 canEdit 标记供前端做只读渲染
@@ -64,6 +88,7 @@ export async function GET() {
     canEdit,
     // 环境变量强制开启防盗链时，前端开关置灰并提示
     hotlinkEnvForced: process.env.UPLOAD_HOTLINK_PROTECTION === '1',
+    registerRoles: await registerRoleOptions(),
     ...(await uploadExtras()),
   });
 }
@@ -121,10 +146,15 @@ const settingSchema = z
     captchaCaseSensitive: z.boolean().optional(),
     commentCaptchaEnabled: z.boolean().optional(),
     linkApplyCaptchaEnabled: z.boolean().optional(),
+    loginCaptchaEnabled: z.boolean().optional(),
+    registerCaptchaEnabled: z.boolean().optional(),
+    forgotPasswordCaptchaEnabled: z.boolean().optional(),
     turnstileSiteKey: z.string().max(200).optional().nullable(),
     turnstileSecretKey: z.string().max(300).optional().nullable(),
-    // 附件设置：上传大小上限 / 秒传去重 / 回收站与孤儿附件保留时长
+    // 附件设置：上传大小上限 / 自定义扩展名 / 秒传去重 / 回收站与孤儿附件保留时长
     uploadMaxSizeMb: z.number().int().min(1).max(512).optional(),
+    // 自定义扩展名（逗号/空格分隔，只校验后缀不做内容检测）
+    uploadExtraExts: z.string().max(500).optional().nullable(),
     // 秒传范围：all 跨后端复用 | policy 仅同一后端
     uploadDedupeScope: z.enum(['all', 'policy']).optional(),
     // 默认存储库：空串 / null 表示按策略优先级
@@ -195,6 +225,18 @@ const settingSchema = z
     smsUserNotifyEnabled: z.boolean().optional(),
     adminPhone: z.string().max(20).optional().nullable(),
     registerRequirePhone: z.boolean().optional(),
+    // 用户注册设置（后台「设置 → 用户」）
+    registerRequireEmail: z.boolean().optional(),
+    allowedEmailDomains: z.string().max(2000).optional().nullable(),
+    qqEmailDigitsOnly: z.boolean().optional(),
+    blockEmailPlusAlias: z.boolean().optional(),
+    blockGmailDotAlias: z.boolean().optional(),
+    unverifiedRestriction: z.enum(['none', 'readonly', 'blocked']).optional(),
+    reservedUsernames: z.string().max(5000).optional().nullable(),
+    defaultRegisterRole: z.string().max(50).optional(),
+    registerAgreementEnabled: z.boolean().optional(),
+    registerAgreementTitle: z.string().max(100).optional().nullable(),
+    registerAgreementContent: z.string().max(20000).optional().nullable(),
     linkApplyPhoneField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyContactVerify: z.enum(['none', 'email', 'sms']).optional(),
     primaryColor: z.string().optional().nullable(),
@@ -210,7 +252,17 @@ const settingSchema = z
     oauthGoogleSecret: z.string().max(300).optional().nullable(),
     oauthWechatId: z.string().max(200).optional().nullable(),
     oauthWechatSecret: z.string().max(300).optional().nullable(),
+    oauth2Name: z.string().max(50).optional().nullable(),
+    oauth2ClientId: z.string().max(200).optional().nullable(),
+    oauth2ClientSecret: z.string().max(300).optional().nullable(),
+    oauth2AuthorizeUrl: z.string().max(500).optional().nullable(),
+    oauth2TokenUrl: z.string().max(500).optional().nullable(),
+    oauth2UserInfoUrl: z.string().max(500).optional().nullable(),
+    oauth2Scope: z.string().max(200).optional().nullable(),
     enableLdap: z.boolean().optional(),
+    enablePasskey: z.boolean().optional(),
+    enableAuthenticator: z.boolean().optional(),
+    loginTwoFactorEnabled: z.boolean().optional(),
     ldapUrl: z.string().max(300).optional().nullable(),
     ldapBindDn: z.string().max(300).optional().nullable(),
     ldapBindPassword: z.string().max(300).optional().nullable(),
@@ -241,6 +293,15 @@ export async function PUT(req: NextRequest) {
       const value = data[key];
       if (value === undefined) continue;
       if (value === null || (typeof value === 'string' && value.trim() === '')) delete data[key];
+    }
+
+    // 自定义上传扩展名：规范化去重，非法/危险后缀直接拒绝
+    if (data.uploadExtraExts !== undefined) {
+      const normalized = normalizeCustomUploadExtsInput(data.uploadExtraExts);
+      if (!normalized.ok) {
+        return NextResponse.json({ error: normalized.error }, { status: 400 });
+      }
+      data.uploadExtraExts = normalized.value;
     }
 
     // 场景存储库：空串统一存 null，表示按优先级自动选
@@ -312,6 +373,7 @@ export async function PUT(req: NextRequest) {
       commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
       canEdit: true,
       hotlinkEnvForced: process.env.UPLOAD_HOTLINK_PROTECTION === '1',
+      registerRoles: await registerRoleOptions(),
       ...(await uploadExtras()),
     });
   } catch (err) {

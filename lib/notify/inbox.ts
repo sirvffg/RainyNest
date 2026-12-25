@@ -2,15 +2,30 @@
 // 站内消息与邮件/短信共用「通知类型」登记表，偏好按类型 × 渠道（站内/邮件/短信）分别开关
 import 'server-only';
 import { db } from '@/lib/prisma';
+import {
+  isMailConfigured,
+  isSmsConfigured,
+  type MailChannelConfig,
+  type SmsChannelConfig,
+} from '@/lib/channel-ready';
 
-export type NotificationAudience = 'all' | 'author' | 'owner';
+/**
+ * 可见人群：
+ * - all：所有登录用户
+ * - non-super-admin：非超级管理员（评论可能进入审核的用户）
+ * - author：有文章 / 页面创作权限且不是站长的作者
+ * - review：参与投稿审核的人（站长，或有文章权限但不能直接发布的作者）
+ * - owner：站长（带 siteOwner 标识）
+ * 可多选，命中任意一项即展示。
+ */
+export type NotificationAudience = 'all' | 'non-super-admin' | 'author' | 'review' | 'owner';
 
 export interface NotificationTypeDef {
   key: string;
   label: string;
   description: string;
   group: string;
-  /** 可见人群：所有人 / 有创作权限的作者 / 站长，可多选 */
+  /** 可见人群，可多选；未命中的人群看不到该类型配置 */
   audience: NotificationAudience[];
   /** 该类型实际支持的发送渠道，前端只为支持的渠道渲染开关 */
   channels: NotificationChannel[];
@@ -31,15 +46,15 @@ export const NOTIFICATION_TYPE_DEFS: NotificationTypeDef[] = [
   {
     key: 'comment-approved',
     label: '评论审核结果',
-    description: '我发表的评论通过了审核',
+    description: '我发表的评论通过了审核（超级管理员评论免审）',
     group: '评论',
-    audience: ['all'],
+    audience: ['non-super-admin'],
     channels: ALL_CHANNELS,
   },
   {
     key: 'post-comment',
     label: '我的文章新评论',
-    description: '我发布的文章收到新评论',
+    description: '我发布的文章或页面收到新评论',
     group: '评论',
     audience: ['author'],
     channels: ALL_CHANNELS,
@@ -55,9 +70,9 @@ export const NOTIFICATION_TYPE_DEFS: NotificationTypeDef[] = [
   {
     key: 'post-review',
     label: '文章审核',
-    description: '我的投稿提交审核与审核结果',
+    description: '投稿提交审核与审核结果（站长还会收到待审核提醒）',
     group: '内容',
-    audience: ['author', 'owner'],
+    audience: ['review'],
     // 当前投稿审核只发站内消息，不发送邮件/短信，因此只展示站内开关
     channels: ['inApp'],
   },
@@ -91,6 +106,41 @@ export const NOTIFICATION_CHANNELS: { key: NotificationChannel; label: string }[
   { key: 'email', label: '邮件' },
   { key: 'sms', label: '短信' },
 ];
+
+/** 邮件通道是否可用：需开启「邮件通知」总开关且发件通道已配置完成 */
+export function isMailChannelEnabled(
+  settings: { mailEnabled?: boolean | null } & MailChannelConfig
+): boolean {
+  return settings.mailEnabled !== false && isMailConfigured(settings);
+}
+
+/** 短信通道是否可用：需开启「短信通知」、选好服务商且配置完整 */
+export function isSmsChannelEnabled(
+  settings: { smsEnabled?: boolean | null; smsProvider?: string | null } & SmsChannelConfig
+): boolean {
+  return (
+    Boolean(settings.smsEnabled) &&
+    settings.smsProvider !== 'none' &&
+    isSmsConfigured(settings)
+  );
+}
+
+/**
+ * 按后台「通知」总开关裁剪前台可配置渠道：
+ * 站内消息始终可用，邮件跟随 mailEnabled + 配置完整，短信跟随 smsEnabled + 服务商 + 配置完整。
+ */
+export function availableNotificationChannels(
+  settings: { mailEnabled?: boolean | null; smsEnabled?: boolean | null; smsProvider?: string | null } &
+    MailChannelConfig &
+    SmsChannelConfig
+): { key: NotificationChannel; label: string }[] {
+  return NOTIFICATION_CHANNELS.filter((channel) => {
+    if (channel.key === 'inApp') return true;
+    if (channel.key === 'email') return isMailChannelEnabled(settings);
+    if (channel.key === 'sms') return isSmsChannelEnabled(settings);
+    return false;
+  });
+}
 
 /** 默认全部渠道开启：站点总开关 / 未配置发信服务时仍会由发送层拦截 */
 export function defaultNotificationPrefs(): NotificationPrefs {
@@ -168,6 +218,16 @@ const SCENE_TYPE: Record<string, NotificationType> = {
 
 export function sceneNotificationType(scene: string): NotificationType | null {
   return SCENE_TYPE[scene] ?? null;
+}
+
+/**
+ * 规范化站内消息的跳转地址：历史版本曾写入 /post/<slug>（含站点绝对地址），
+ * 统一改为站点实际路由 /blog/<slug>，避免点开消息 404。
+ */
+export function normalizeNotificationUrl(raw: string | null): string | null {
+  if (!raw) return raw;
+  const legacy = raw.match(/^(?:https?:\/\/[^/?#]+)?\/post(?=[/?#]|$)(.*)$/);
+  return legacy ? `/blog${legacy[1] || ''}` : raw;
 }
 
 export interface InAppNotificationInput {

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { db } from '@/lib/prisma';
 import { auth } from '@/lib/auth';
+import { hasPermission } from '@/lib/api-auth';
+import { checkReservedName } from '@/lib/username';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -32,6 +34,7 @@ export async function GET() {
       username: true,
       displayName: true,
       email: true,
+      emailVerified: true,
       phone: true,
       phoneVerified: true,
       bio: true,
@@ -49,6 +52,7 @@ export async function GET() {
   return NextResponse.json({
     ...user,
     roles: user.roles.map((ur) => ur.role.displayName),
+    isSuperAdmin: hasPermission(session, '*'),
   });
 }
 
@@ -76,15 +80,32 @@ export async function PATCH(req: Request) {
   }
 
   const data: Record<string, unknown> = {};
-  if (displayName !== undefined) data.displayName = displayName;
+  if (displayName !== undefined) {
+    // 显示名称变更时同样校验保留名单（站长不受限制）
+    if (
+      !user.siteOwner &&
+      displayName.trim() !== (user.displayName ?? '').trim() &&
+      (await checkReservedName(displayName))
+    ) {
+      return NextResponse.json({ error: '该昵称已被保留 请更换显示名称' }, { status: 400 });
+    }
+    data.displayName = displayName;
+  }
   if (bio !== undefined) data.bio = bio;
   if (avatarInput !== undefined) data.avatar = avatarInput;
 
-  // 改邮箱：校验唯一
+  // 改邮箱：普通用户必须走邮箱验证码接口 /api/profile/email，超级管理员可直接保存
   if (emailInput !== undefined && emailInput !== user.email) {
+    if (!hasPermission(session, '*')) {
+      return NextResponse.json(
+        { error: '修改邮箱需要通过邮箱验证码验证' },
+        { status: 403 }
+      );
+    }
     const taken = await db.user.findUnique({ where: { email: emailInput }, select: { id: true } });
     if (taken) return NextResponse.json({ error: '邮箱已被其他账号使用' }, { status: 409 });
     data.email = emailInput;
+    data.emailVerified = new Date();
   }
 
   // 改密码：必须验证旧密码

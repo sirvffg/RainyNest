@@ -198,6 +198,9 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     try {
       await fireExtensionPoint('afterSavePost', post as unknown as Record<string, unknown>);
     } catch { /* ignore */ }
+    // 先同步附件引用索引，再清理被移除的附件：否则索引里仍留着本文章对旧图片的引用，
+    // 引用检查会误判「仍被使用」导致移除的图片永远不进回收站
+    await syncContentUrls('post', id, [post.content, post.coverImage]);
     // 内容变化清理：旧正文 / 封面里被移除的附件移入回收站（失败不影响保存结果）
     try {
       await cleanupRemovedUploads(
@@ -207,8 +210,6 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     } catch (err) {
       console.error('[api/posts/id] 清理附件失败:', err);
     }
-    // 同步附件引用索引，供删除 / 设私密时快速判断引用
-    await syncContentUrls('post', id, [post.content, post.coverImage]);
     revalidatePath('/', 'layout');
     return NextResponse.json(post);
   } catch (err) {

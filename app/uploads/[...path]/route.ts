@@ -41,7 +41,8 @@ function contentHeaders(ext: string): Record<string, string> {
   } else {
     headers['Content-Type'] = EXT_MIME[ext] || 'application/octet-stream';
   }
-  if (ext === 'zip' || ext === '7z' || ext === 'rar') {
+  // 压缩包以及未登记 MIME 的自定义后缀一律强制下载 避免浏览器按内容嗅探直接渲染
+  if (ext === 'zip' || ext === '7z' || ext === 'rar' || !EXT_MIME[ext]) {
     headers['Content-Disposition'] = 'attachment';
   }
   return headers;

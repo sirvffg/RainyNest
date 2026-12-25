@@ -1,0 +1,21 @@
+{
+  "slug": "qa-rbac-plugin",
+  "name": "QA RBAC 插件",
+  "version": "1.0.0",
+  "permissions": [
+    {
+      "name": "plugin:qa-rbac-plugin:control",
+      "displayName": "控制QA",
+      "group": "插件"
+    }
+  ],
+  "roleTemplates": [
+    {
+      "name": "qa_rbac_template",
+      "displayName": "QA模板",
+      "permissions": [
+        "plugin:qa-rbac-plugin:template-perm"
+      ]
+    }
+  ]
+}

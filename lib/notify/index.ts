@@ -105,7 +105,7 @@ function buildMailVars(message: NotifyMessage, site: SiteSetting): Record<string
         ...base,
         name: message.name,
         url: message.url,
-        reviewUrl: `${site.url}/console/links?tab=applications`,
+        reviewUrl: `${site.url}/console/links/applications`,
       };
     case 'link-application-approved':
       return { ...base, name: message.name, url: message.url, linksUrl: `${site.url}/links` };

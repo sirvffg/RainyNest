@@ -2,6 +2,7 @@
 
 // app/console/system/roles/page.tsx — 角色管理（列表 / 创建 / 编辑 / 删除 + 权限勾选）
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Loader2, Pencil, Plus, ShieldCheck, Trash2, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
@@ -64,6 +65,11 @@ function RolesContent() {
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RoleItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // 顶部新建按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
   const [form, setForm] = useState({
     name: '',
     displayName: '',
@@ -219,13 +225,18 @@ function RolesContent() {
 
   return (
     <div className="space-y-6">
-      {/* 页头 */}
-      <div className="flex flex-wrap items-center justify-end gap-3 anim-fade-in-up">
-        <button type="button" onClick={openCreate} className="liquid-btn liquid-btn-sm inline-flex items-center gap-2">
-          <Plus className="h-4 w-4" />
-          新建角色
-        </button>
-      </div>
+      {headerSlot &&
+        createPortal(
+          <button
+            type="button"
+            onClick={openCreate}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
+          >
+            <Plus className="h-4 w-4" />
+            新建角色
+          </button>,
+          headerSlot
+        )}
 
       {/* 角色列表 */}
       <div className="rounded-lg border border-line bg-bg anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
@@ -384,9 +395,11 @@ function RolesContent() {
             <div className="flex items-center justify-between">
               <span className="text-sm text-fg-muted">
                 权限
-                {editing?.builtIn && <span className="ml-2 text-xs text-red-500">内置角色权限不可修改</span>}
+                {isSuperAdminRole(editing) && (
+                  <span className="ml-2 text-xs text-red-500">内置角色权限不可修改</span>
+                )}
               </span>
-              {!editing?.builtIn && (
+              {!isSuperAdminRole(editing) && (
                 <span className="text-xs text-fg-muted">已选 {form.permissionIds.length} 项</span>
               )}
             </div>

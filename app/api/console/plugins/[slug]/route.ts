@@ -9,6 +9,7 @@ import path from 'node:path';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { resetPluginCache } from '@/lib/plugin/engine';
+import { cleanupPluginRbac, type PluginRbacManifest } from '@/lib/plugin/role-templates';
 import { unregisterTasksBySource } from '@/lib/scheduler';
 import { closePluginDb } from '@/lib/plugin-db';
 import { pluginsDbDir } from '@/lib/paths';
@@ -34,11 +35,7 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
   }
   // 内置插件（native）不允许卸载：以磁盘清单为准
   // 同时记录清单里声明的权限点与角色模板，卸载后要清理系统侧注册项，避免数据库残留
-  type DiskManifest = {
-    native?: boolean;
-    permissions?: { name?: string }[];
-    roleTemplates?: { name?: string; permissions?: string[] }[];
-  };
+  type DiskManifest = PluginRbacManifest & { native?: boolean };
   let diskMeta: DiskManifest | null = null;
   const diskManifestPath = path.join(pluginDir, 'plugin.json');
   if (fs.existsSync(diskManifestPath)) {
@@ -68,26 +65,13 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     if (existing) {
       await db.plugin.delete({ where: { slug } });
     }
-    // 清理插件注册在系统侧的 RBAC 数据（目录已删，用前面读到的清单声明）
-    // ① 角色模板：按 pluginSlug 删除（RoleTemplatePermission 级联；引用它的 Role.roleTemplateId 置空）
-    await db.roleTemplate.deleteMany({ where: { pluginSlug: slug } });
-    // ② 权限点：只删本插件声明的，且未被其他角色模板、内置角色引用
-    // （RolePermission / RoleTemplatePermission 级联移除绑定，不会留下孤儿关联）
-    const declaredPermissions = (diskMeta?.permissions ?? [])
-      .map((p) => p?.name)
-      .filter((n): n is string => typeof n === 'string' && n.length > 0);
-    const templatePermissions = (diskMeta?.roleTemplates ?? [])
-      .flatMap((t) => t?.permissions ?? [])
-      .filter((n): n is string => typeof n === 'string' && n.length > 0);
-    const permissionNames = [...new Set([...declaredPermissions, ...templatePermissions])];
-    if (permissionNames.length > 0) {
-      await db.permission.deleteMany({
-        where: {
-          name: { in: permissionNames },
-          roleTemplates: { none: {} },
-          roles: { none: { role: { builtIn: true } } },
-        },
-      });
+    // 清理插件注册在系统侧的 RBAC 数据（目录已删，用前面读到的清单声明 + plugin:<slug>: 前缀兜底）
+    // 角色模板、权限点以及它们在所有角色（含内置角色）上的绑定都会移除
+    const cleaned = await cleanupPluginRbac(slug, diskMeta);
+    if (cleaned.templates > 0 || cleaned.permissions > 0) {
+      console.log(
+        `[Plugin] ${slug} RBAC 已清理：角色模板 ${cleaned.templates} 个，权限点 ${cleaned.permissions} 个`
+      );
     }
     // 处理插件独立库
     if (!keepData) {

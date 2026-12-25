@@ -9,7 +9,8 @@ import { notifyUser, createInAppNotification } from '@/lib/notify';
 import { getCommentConfig } from '@/lib/comment/config';
 import { loadCommentDetail } from '@/lib/comment/query';
 import { publishCommentEvent } from '@/lib/comment/events';
-import { commentTargetLabel } from '@/lib/comment/targets';
+import { commentTargetLabel, commentTargetPath } from '@/lib/comment/targets';
+import { getSiteSetting } from '@/lib/site';
 import { renderCommentHtml, renderCommentMarkdown } from '@/lib/markdown/comment';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { GUEST_COOKIE, readGuestHash } from '@/lib/comment/guest';
@@ -137,8 +138,9 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   // 编辑正文后清理被移除的图片（仍被其它内容引用时保留，失败不影响编辑结果）
   if (content !== undefined) {
     try {
-      await cleanupRemovedUploads([existing.content], [comment.content]);
+      // 先同步引用索引，避免索引里旧的自身引用阻止清理
       await syncContentUrls('comment', id, [comment.content]);
+      await cleanupRemovedUploads([existing.content], [comment.content]);
     } catch (err) {
       console.error('[api/comments/id] 清理附件失败:', err);
     }
@@ -155,12 +157,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
           where: { id },
           include: {
             user: { select: { id: true, email: true, phone: true } },
-            post: { select: { title: true } },
-            page: { select: { title: true } },
+            post: { select: { title: true, slug: true } },
+            page: { select: { title: true, slug: true } },
           },
         });
         const email = detail?.user?.email || detail?.guestEmail || '';
         const phone = detail?.user?.phone || '';
+        const site = await getSiteSetting();
+        const commentPath = detail ? commentTargetPath(detail, detail.id) : '/';
+        const commentUrl = `${site.url}${commentPath}`;
         if (detail?.userId) {
           const plain = commentPlainText(detail.content, detail.contentFormat);
           const targetTitle =
@@ -172,6 +177,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
             type: 'comment-approved',
             title: `你的评论已通过审核：${targetTitle}`,
             content: plain.slice(0, 200),
+            url: commentPath,
           });
         }
         if (email || phone) {
@@ -181,7 +187,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
             (detail?.targetKey ? commentTargetLabel(detail.targetKey) : '页面评论');
           const plain = detail ? commentPlainText(detail.content, detail.contentFormat) : '';
           await notifyUser(
-            { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain) },
+            { scene: 'comment-approved', title: targetTitle, content: escapeHtml(plain), url: commentUrl },
             { email, phone, userId: detail?.userId }
           );
         }

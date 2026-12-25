@@ -18,7 +18,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const check = await requirePermission('settings:read');
+  const check = await requirePermission('settings:view');
   if (check) return check;
 
   const site = await getSiteSetting();
@@ -31,8 +31,8 @@ export async function GET() {
     sample: {
       siteName: site.title || 'RainyNest',
       siteUrl: base,
-      url: base ? `${base}/posts/hello` : '',
-      reviewUrl: base ? `${base}/console/links?tab=applications` : '',
+      url: base ? `${base}/blog/hello` : '',
+      reviewUrl: base ? `${base}/console/links/applications` : '',
       linksUrl: base ? `${base}/links` : '',
     },
   });

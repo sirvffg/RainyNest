@@ -4,21 +4,63 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
-import { CloudRain, KeyRound, Loader2, Lock, Mail, User } from 'lucide-react';
+import {
+  Chrome,
+  CloudRain,
+  Fingerprint,
+  Github,
+  Globe,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  MessageCircle,
+  Server,
+  Smartphone,
+  User,
+} from 'lucide-react';
+import { startAuthentication } from '@simplewebauthn/browser';
+import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
 
-type LoginMode = 'password' | 'code';
+type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator';
 
 /** 根据 NextAuth 返回的错误码显示中文提示 */
 function resolveError(code?: string) {
   switch (code) {
     case 'LDAP_NOT_REGISTERED':
-      return '该 LDAP 账号尚未绑定本地账号，请先注册本地账号';
+      return '该 LDAP 账号尚未绑定本地账号，请先登录本地账号后在个人中心绑定';
     case 'ACCOUNT_DISABLED':
       return '账号已被禁用，无法登录';
     case 'ACCOUNT_LOCKED':
       return '账号已被锁定，请稍后再试';
     case 'CODE_INVALID':
       return '验证码错误或已过期';
+    case 'AUTHENTICATOR_INVALID':
+      return '账号未绑定验证器或验证码错误';
+    case 'AUTHENTICATOR_DISABLED':
+      return '站点未开启 Authenticator 登录';
+    case 'TWO_FACTOR_REQUIRED':
+      return '请输入验证码完成验证';
+    case 'TWO_FACTOR_AUTHENTICATOR_REQUIRED':
+      return '请输入 Authenticator 验证器中的 6 位验证码';
+    case 'TWO_FACTOR_INVALID':
+      return '验证码错误或已过期';
+    case 'TWO_FACTOR_SEND_FAILED':
+      return '验证码发送失败 请稍后重试';
+    case 'TWO_FACTOR_ONLY_PASSWORD':
+      return '站点已启用登录双重验证 请使用密码登录并完成二次验证';
+    case 'CAPTCHA_REQUIRED':
+      return '请完成人机验证';
+    case 'CAPTCHA_INVALID':
+      return '人机验证未通过 请重试';
+    case 'PASSKEY_INVALID':
+      return '通行密钥验证失败 请重试';
+    case 'PASSKEY_NOT_FOUND':
+      return '该通行密钥未绑定账号';
+    case 'PASSKEY_CHALLENGE_EXPIRED':
+      return '通行密钥验证已过期 请重试';
+    case 'PASSKEY_DISABLED':
+      return '站点未开启通行密钥登录';
     default:
       return '用户名或密码错误';
   }
@@ -27,9 +69,38 @@ function resolveError(code?: string) {
 const inputBase =
   'w-full pl-10 pr-3 py-2.5 rounded border border-line bg-bg text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
-export default function SignInForm() {
+/** 仅允许站内相对路径，避免 ?redirect= 跳转到站外或协议相对地址 */
+function safeRedirect(value: string | null): string {
+  const path = (value || '').trim();
+  if (!path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return '/console';
+  return path;
+}
+
+export default function SignInForm({
+  mailEnabled = true,
+  smsEnabled = false,
+  allowRegister = false,
+  ldapEnabled = false,
+  passkeyEnabled = false,
+  authenticatorEnabled = false,
+  oauth = {},
+}: {
+  mailEnabled?: boolean;
+  smsEnabled?: boolean;
+  allowRegister?: boolean;
+  ldapEnabled?: boolean;
+  passkeyEnabled?: boolean;
+  authenticatorEnabled?: boolean;
+  oauth?: {
+    github?: boolean;
+    google?: boolean;
+    wechat?: boolean;
+    oauth2?: boolean;
+    oauth2Name?: string;
+  };
+}) {
   const searchParams = useSearchParams();
-  const redirect = searchParams.get('redirect') || '/console';
+  const redirect = safeRedirect(searchParams.get('redirect'));
 
   const [mode, setMode] = useState<LoginMode>('password');
   const [username, setUsername] = useState('');
@@ -38,8 +109,28 @@ export default function SignInForm() {
   const [code, setCode] = useState('');
   const [countdown, setCountdown] = useState(0);
   const [sending, setSending] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [smsCode, setSmsCode] = useState('');
+  const [smsCountdown, setSmsCountdown] = useState(0);
+  const [smsSending, setSmsSending] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [twoFactorStep, setTwoFactorStep] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [twoFactorNotice, setTwoFactorNotice] = useState('');
+  const [authenticatorName, setAuthenticatorName] = useState('');
+  const [authenticatorCode, setAuthenticatorCode] = useState('');
+  const [passkeySupported, setPasskeySupported] = useState(false);
+  // 人机验证改为点击按钮时弹窗完成
+  const captchaGate = useCaptchaGate('login');
+
+  useEffect(() => {
+    setPasskeySupported(
+      typeof window !== 'undefined' &&
+        window.isSecureContext &&
+        typeof window.PublicKeyCredential !== 'undefined'
+    );
+  }, []);
 
   // 发送验证码后的 60 秒倒计时
   useEffect(() => {
@@ -48,28 +139,109 @@ export default function SignInForm() {
     return () => clearTimeout(timer);
   }, [countdown]);
 
-  // 切换登录方式时清空错误提示
+  useEffect(() => {
+    if (smsCountdown <= 0) return;
+    const timer = setTimeout(() => setSmsCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [smsCountdown]);
+
+  // 切换登录方式时清空错误提示与双重验证状态
   function switchMode(next: LoginMode) {
     setMode(next);
+    setError('');
+    setTwoFactorStep(false);
+    setTwoFactorCode('');
+    setTwoFactorNotice('');
+  }
+
+  function cancelTwoFactor() {
+    setTwoFactorStep(false);
+    setTwoFactorCode('');
+    setTwoFactorNotice('');
     setError('');
   }
 
   async function handlePasswordLogin(e: React.FormEvent) {
     e.preventDefault();
-    setLoading(true);
     setError('');
-    try {
-      const result = await signIn('credentials', { username, password, redirect: false });
-      if (result?.error) {
-        setError(resolveError(result.code));
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('credentials', {
+          username,
+          password,
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          redirect: false,
+        });
+        if (result?.error) {
+          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
+            setTwoFactorStep(true);
+            setTwoFactorCode('');
+            setTwoFactorNotice(
+              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
+                ? '请输入 Authenticator 验证器中的 6 位验证码'
+                : '验证码已发送 请查收邮箱或手机短信'
+            );
+            setError('');
+          } else if (result.code === 'TWO_FACTOR_INVALID') {
+            setTwoFactorStep(true);
+            setError('验证码错误或已过期');
+          } else {
+            setError(resolveError(result.code));
+          }
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
         setLoading(false);
-      } else {
-        window.location.href = redirect;
       }
-    } catch {
-      setError('登录失败 请稍后重试');
-      setLoading(false);
-    }
+    }, '确认登录');
+  }
+
+  async function handleLdapLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('credentials', {
+          username,
+          password,
+          loginMethod: 'ldap',
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          redirect: false,
+        });
+        if (result?.error) {
+          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
+            setTwoFactorStep(true);
+            setTwoFactorCode('');
+            setTwoFactorNotice(
+              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
+                ? '请输入 Authenticator 验证器中的 6 位验证码'
+                : '验证码已发送 请查收邮箱或手机短信'
+            );
+            setError('');
+          } else if (result.code === 'TWO_FACTOR_INVALID') {
+            setTwoFactorStep(true);
+            setError('验证码错误或已过期');
+          } else {
+            setError(resolveError(result.code));
+          }
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认登录');
   }
 
   async function handleSendCode() {
@@ -77,43 +249,188 @@ export default function SignInForm() {
       setError('请先填写邮箱');
       return;
     }
-    setSending(true);
     setError('');
-    try {
-      const res = await fetch('/api/auth/email-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim() }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        setError(data?.error || '验证码发送失败，请稍后重试');
-      } else {
-        setCountdown(60);
+    await captchaGate.request(async (captcha) => {
+      setSending(true);
+      try {
+        const res = await fetch('/api/auth/email-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: email.trim(),
+            captchaCode: captcha.code || '',
+            captchaTurnstileToken: captcha.turnstileToken || '',
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setError(data?.error || '验证码发送失败，请稍后重试');
+        } else {
+          setCountdown(60);
+        }
+      } catch {
+        setError('验证码发送失败，请稍后重试');
       }
-    } catch {
-      setError('验证码发送失败，请稍后重试');
-    }
-    setSending(false);
+      setSending(false);
+    }, '确认发送');
   }
 
   async function handleCodeLogin(e: React.FormEvent) {
     e.preventDefault();
-    setLoading(true);
     setError('');
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('email-code', {
+          email: email.trim(),
+          code: code.trim(),
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          redirect: false,
+        });
+        if (result?.error) {
+          setError(resolveError(result.code));
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认登录');
+  }
+
+  async function handleSendSmsCode() {
+    if (!phone.trim()) {
+      setError('请先填写手机号');
+      return;
+    }
+    setError('');
+    await captchaGate.request(async (captcha) => {
+      setSmsSending(true);
+      try {
+        const res = await fetch('/api/auth/sms-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: phone.trim(),
+            purpose: 'login',
+            captchaCode: captcha.code || '',
+            captchaTurnstileToken: captcha.turnstileToken || '',
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setError(data?.error || '验证码发送失败，请稍后重试');
+        } else {
+          setSmsCountdown(60);
+        }
+      } catch {
+        setError('验证码发送失败，请稍后重试');
+      }
+      setSmsSending(false);
+    }, '确认发送');
+  }
+
+  async function handleSmsLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('sms-code', {
+          phone: phone.trim(),
+          code: smsCode.trim(),
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          redirect: false,
+        });
+        if (result?.error) {
+          setError(resolveError(result.code));
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认登录');
+  }
+
+  async function handleAuthenticatorLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('authenticator', {
+          username: authenticatorName.trim(),
+          code: authenticatorCode.trim(),
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          redirect: false,
+        });
+        if (result?.error) {
+          setError(resolveError(result.code));
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认登录');
+  }
+
+  async function handlePasskeyLogin() {
+    if (loading) return;
+    setError('');
+    setLoading(true);
     try {
-      const result = await signIn('email-code', { email: email.trim(), code: code.trim(), redirect: false });
+      const optRes = await fetch('/api/auth/passkey/options', { method: 'POST', cache: 'no-store' });
+      const options = await optRes.json().catch(() => null);
+      if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥验证');
+      const assertion = await startAuthentication(options);
+      const result = await signIn('passkey', {
+        response: JSON.stringify(assertion),
+        redirect: false,
+      });
       if (result?.error) {
         setError(resolveError(result.code));
         setLoading(false);
       } else {
         window.location.href = redirect;
       }
-    } catch {
-      setError('登录失败 请稍后重试');
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        setError('已取消通行密钥验证');
+      } else {
+        setError(err instanceof Error && err.message ? err.message : '通行密钥验证失败 请重试');
+      }
       setLoading(false);
     }
   }
+
+  // 开启登录双重验证后停用单因子验证码快捷登录
+  // 邮箱 / 短信验证码登录始终按通道配置提供 不再因登录双重验证隐藏
+  const hasOAuth = Boolean(oauth?.github || oauth?.google || oauth?.wechat || oauth?.oauth2);
+
+  function handleOAuthLogin(provider: string) {
+    if (loading) return;
+    setError('');
+    setLoading(true);
+    void signIn(provider, { callbackUrl: redirect });
+  }
+
+  const mailCodeEnabled = mailEnabled;
+  const smsCodeEnabled = smsEnabled;
+  const showModeTabs = mailCodeEnabled || smsCodeEnabled;
+  const tabCount = 1 + (mailCodeEnabled ? 1 : 0) + (smsCodeEnabled ? 1 : 0);
+  const tabCols = tabCount === 3 ? 'grid-cols-3' : tabCount === 2 ? 'grid-cols-2' : 'grid-cols-1';
 
   return (
     <div className="min-h-screen flex items-center justify-center px-4 bg-bg-secondary">
@@ -122,39 +439,134 @@ export default function SignInForm() {
           <div className="text-center anim-fade-in-down">
             <CloudRain className="w-10 h-10 text-primary mx-auto" strokeWidth={1.5} />
             <h1 className="mt-3 text-xl font-bold">登录 RainyNest</h1>
-            <p className="mt-1 text-sm text-fg-muted">进入管理后台</p>
           </div>
 
-          {/* 登录方式切换 */}
-          <div className="mt-6 grid grid-cols-2 gap-1 rounded border border-line p-1">
+          {/* 登录方式切换：对应消息通道关闭时不提供验证码登录 */}
+          {showModeTabs && (
+          <div className={`mt-6 grid ${tabCols} gap-1 rounded border border-line p-1`}>
             <button
               type="button"
               onClick={() => switchMode('password')}
-              className={`rounded px-3 py-1.5 text-sm transition-all duration-200 ${
+              className={`rounded px-2 py-1.5 text-xs transition-all duration-200 sm:text-sm ${
                 mode === 'password' ? 'bg-primary text-white' : 'text-fg-muted hover:text-fg'
               }`}
             >
               密码登录
             </button>
-            <button
-              type="button"
-              onClick={() => switchMode('code')}
-              className={`rounded px-3 py-1.5 text-sm transition-all duration-200 ${
-                mode === 'code' ? 'bg-primary text-white' : 'text-fg-muted hover:text-fg'
-              }`}
-            >
-              邮箱验证码
-            </button>
+            {mailCodeEnabled && (
+              <button
+                type="button"
+                onClick={() => switchMode('code')}
+                className={`rounded px-2 py-1.5 text-xs transition-all duration-200 sm:text-sm ${
+                  mode === 'code' ? 'bg-primary text-white' : 'text-fg-muted hover:text-fg'
+                }`}
+              >
+                邮箱验证码
+              </button>
+            )}
+            {smsCodeEnabled && (
+              <button
+                type="button"
+                onClick={() => switchMode('sms')}
+                className={`rounded px-2 py-1.5 text-xs transition-all duration-200 sm:text-sm ${
+                  mode === 'sms' ? 'bg-primary text-white' : 'text-fg-muted hover:text-fg'
+                }`}
+              >
+                短信验证码
+              </button>
+            )}
           </div>
+          )}
 
-          {mode === 'password' ? (
+          {mode === 'password' && (
             <form onSubmit={handlePasswordLogin} className="mt-6 space-y-4">
+              {twoFactorStep ? (
+                <>
+                  <div className="relative">
+                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="text"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 位验证码"
+                      required
+                      inputMode="numeric"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      className={inputBase}
+                    />
+                  </div>
+                  <p className="text-xs text-fg-muted">
+                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={cancelTwoFactor}
+                    className="w-full text-xs text-fg-muted transition-colors hover:text-fg"
+                  >
+                    返回重新输入密码
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="relative">
+                    <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="用户名或邮箱"
+                      required
+                      autoComplete="username"
+                      className={inputBase}
+                    />
+                  </div>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="密码"
+                      required
+                      autoComplete="current-password"
+                      className={inputBase}
+                    />
+                  </div>
+
+                  {(mailEnabled || smsEnabled) && (
+                    <div className="text-right">
+                      <Link href="/forgot-password" className="text-xs text-primary hover:underline">
+                        忘记密码？
+                      </Link>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {loading ? '登录中...' : twoFactorStep ? '验证并登录' : '登 录'}
+              </button>
+            </form>
+          )}
+
+          {mode === 'authenticator' && authenticatorEnabled && (
+            <form onSubmit={handleAuthenticatorLogin} className="mt-6 space-y-4">
+              <p className="text-xs text-fg-muted">
+                使用 Google Authenticator Microsoft Authenticator 等验证器应用生成的 6 位验证码登录
+              </p>
               <div className="relative">
                 <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
                 <input
                   type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  value={authenticatorName}
+                  onChange={(e) => setAuthenticatorName(e.target.value)}
                   placeholder="用户名或邮箱"
                   required
                   autoComplete="username"
@@ -162,22 +574,18 @@ export default function SignInForm() {
                 />
               </div>
               <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
                 <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="密码"
+                  type="text"
+                  value={authenticatorCode}
+                  onChange={(e) => setAuthenticatorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 位验证码"
                   required
-                  autoComplete="current-password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="one-time-code"
                   className={inputBase}
                 />
-              </div>
-
-              <div className="text-right">
-                <Link href="/forgot-password" className="text-xs text-primary hover:underline">
-                  忘记密码？
-                </Link>
               </div>
 
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
@@ -187,10 +595,19 @@ export default function SignInForm() {
                 disabled={loading}
                 className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {loading ? '登录中...' : '登 录'}
+                {loading ? '登录中...' : '验证并登录'}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('password')}
+                className="w-full text-xs text-fg-muted transition-colors hover:text-fg"
+              >
+                返回密码登录
               </button>
             </form>
-          ) : (
+          )}
+
+          {mode === 'code' && mailCodeEnabled && (
             <form onSubmit={handleCodeLogin} className="mt-6 space-y-4">
               <div className="relative">
                 <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
@@ -239,14 +656,272 @@ export default function SignInForm() {
               </button>
             </form>
           )}
+
+          {mode === 'sms' && smsCodeEnabled && (
+            <form onSubmit={handleSmsLogin} className="mt-6 space-y-4">
+              <div className="relative">
+                <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 11))}
+                  placeholder="手机号"
+                  required
+                  inputMode="numeric"
+                  maxLength={11}
+                  autoComplete="tel"
+                  className={inputBase}
+                />
+              </div>
+              <div className="relative">
+                <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                <input
+                  type="text"
+                  value={smsCode}
+                  onChange={(e) => setSmsCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 位验证码"
+                  required
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="one-time-code"
+                  className={`${inputBase} pr-28`}
+                />
+                <button
+                  type="button"
+                  onClick={handleSendSmsCode}
+                  disabled={smsSending || smsCountdown > 0}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded border border-line px-2.5 py-1 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {smsSending && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {smsCountdown > 0 ? `${smsCountdown} 秒后重发` : '发送验证码'}
+                </button>
+              </div>
+
+              {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {loading ? '登录中...' : '登录'}
+              </button>
+            </form>
+          )}
+
+          {mode === 'ldap' && ldapEnabled && (
+            <form onSubmit={handleLdapLogin} className="mt-6 space-y-4">
+              {twoFactorStep ? (
+                <>
+                  <div className="relative">
+                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="text"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 位验证码"
+                      required
+                      inputMode="numeric"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      className={inputBase}
+                    />
+                  </div>
+                  <p className="text-xs text-fg-muted">
+                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-fg-muted">使用 LDAP 目录账号与密码登录</p>
+                  <div className="relative">
+                    <Server className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="LDAP 账号"
+                      required
+                      autoComplete="username"
+                      className={inputBase}
+                    />
+                  </div>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="LDAP 密码"
+                      required
+                      autoComplete="current-password"
+                      className={inputBase}
+                    />
+                  </div>
+                </>
+              )}
+
+              {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {loading ? '登录中...' : twoFactorStep ? '验证并登录' : 'LDAP 登录'}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('password')}
+                className="w-full text-xs text-fg-muted transition-colors hover:text-fg"
+              >
+                返回密码登录
+              </button>
+            </form>
+          )}
+
+          {(ldapEnabled || (passkeyEnabled && passkeySupported) || authenticatorEnabled || hasOAuth) &&
+            mode !== 'ldap' &&
+            mode !== 'authenticator' &&
+            !twoFactorStep && (
+            <div className="mt-6">
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-line" />
+                <span className="text-xs text-fg-muted">其他登录方式</span>
+                <span className="h-px flex-1 bg-line" />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+                {passkeyEnabled && passkeySupported && (
+                  <button
+                    type="button"
+                    onClick={handlePasskeyLogin}
+                    disabled={loading}
+                    title="使用通行密钥登录"
+                    aria-label="使用通行密钥登录"
+                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <Fingerprint className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      通行密钥
+                    </span>
+                  </button>
+                )}
+                {authenticatorEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('authenticator')}
+                    title="使用 Authenticator 验证器登录"
+                    aria-label="使用 Authenticator 验证器登录"
+                    className="group flex flex-col items-center gap-1.5"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <KeyRound className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      验证器登录
+                    </span>
+                  </button>
+                )}
+                {ldapEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('ldap')}
+                    title="使用 LDAP 登录"
+                    aria-label="使用 LDAP 登录"
+                    className="group flex flex-col items-center gap-1.5"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <Server className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      LDAP 登录
+                    </span>
+                  </button>
+                )}
+                {oauth?.github && (
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthLogin('github')}
+                    disabled={loading}
+                    title="使用 GitHub 登录"
+                    aria-label="使用 GitHub 登录"
+                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <Github className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      GitHub
+                    </span>
+                  </button>
+                )}
+                {oauth?.google && (
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthLogin('google')}
+                    disabled={loading}
+                    title="使用 Google 登录"
+                    aria-label="使用 Google 登录"
+                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <Chrome className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      Google
+                    </span>
+                  </button>
+                )}
+                {oauth?.wechat && (
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthLogin('wechat')}
+                    disabled={loading}
+                    title="使用微信登录"
+                    aria-label="使用微信登录"
+                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <MessageCircle className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      微信
+                    </span>
+                  </button>
+                )}
+                {oauth?.oauth2 && (
+                  <button
+                    type="button"
+                    onClick={() => handleOAuthLogin('oauth2')}
+                    disabled={loading}
+                    title={`使用 ${oauth?.oauth2Name || 'OAuth2'} 登录`}
+                    aria-label={`使用 ${oauth?.oauth2Name || 'OAuth2'} 登录`}
+                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      <Globe className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      {oauth?.oauth2Name || 'OAuth2'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
-        <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
-          还没有账号？
-          <Link href="/register" className="text-primary hover:underline ml-1">
-            去注册
-          </Link>
-        </p>
+        {allowRegister && (
+          <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
+            还没有账号？
+            <Link href="/register" className="text-primary hover:underline ml-1">
+              去注册
+            </Link>
+          </p>
+        )}
       </div>
+      {captchaGate.dialog}
     </div>
   );
 }
