@@ -66,6 +66,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   storagePolicyPost: null,
   storagePolicyOther: null,
   storagePolicyComment: null,
+  storagePolicyAvatar: null,
   storagePolicyScenes: null,
   storageQuotaMb: 0,
   uploadSignSecret: null,

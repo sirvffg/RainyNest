@@ -4,6 +4,7 @@ import type { Comment as CommentRow, Prisma, User } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { renderCommentContent } from '@/lib/markdown/comment';
 import { resolveCommentAvatar } from './avatar';
+import { resolveUserAvatars } from '@/lib/avatar';
 import type { CommentConfig, CommentView } from './types';
 
 export interface CommentViewer {
@@ -66,11 +67,25 @@ function canSeeReply(reply: RowWithUser, rootUserId: string | null, viewer: Comm
   return canSeeComment(reply, rootUserId, viewer);
 }
 
-async function toView(row: RowWithUser, config: CommentConfig, viewer: CommentViewer): Promise<CommentView> {
+/** 批量解析评论用户的头像：用户没配置头像时回退到已绑定第三方账号的头像 */
+async function buildAvatarMap(rows: RowWithUser[]): Promise<Map<string, string | null>> {
+  const users = rows
+    .filter((row) => row.userId && row.user)
+    .map((row) => ({ id: row.userId as string, avatar: row.user?.avatar ?? null }));
+  if (users.length === 0) return new Map();
+  return resolveUserAvatars(users);
+}
+
+async function toView(
+  row: RowWithUser,
+  config: CommentConfig,
+  viewer: CommentViewer,
+  avatarMap: Map<string, string | null>
+): Promise<CommentView> {
   const isGuest = !row.userId;
   const email = row.user?.email ?? row.guestEmail ?? null;
   const avatar = resolveCommentAvatar(config.avatar, {
-    avatar: row.user?.avatar ?? null,
+    avatar: (row.userId ? avatarMap.get(row.userId) : null) ?? null,
     email,
     isGuest,
   });
@@ -157,9 +172,11 @@ export async function loadCommentPage(
     repliesByRoot.set(reply.parentId || '', list);
   }
 
+  const avatarMap = await buildAvatarMap([...(roots as RowWithUser[]), ...(replies as RowWithUser[])]);
+
   const list: CommentView[] = [];
   for (const root of roots as RowWithUser[]) {
-    const view = await toView(root, config, viewer);
+    const view = await toView(root, config, viewer, avatarMap);
     const allReplies = (repliesByRoot.get(root.id) ?? []).filter((r) =>
       canSeeReply(r, root.userId, viewer)
     );
@@ -167,7 +184,7 @@ export async function loadCommentPage(
       ? allReplies.slice(0, Math.min(config.preloadReplyCount, config.replyPageSize))
       : [];
     view.replyCount = allReplies.length;
-    view.replies = await Promise.all(preload.map((r) => toView(r, config, viewer)));
+    view.replies = await Promise.all(preload.map((r) => toView(r, config, viewer, avatarMap)));
     view.hasMoreReplies = view.replies.length < allReplies.length;
     list.push(view);
   }
@@ -201,9 +218,10 @@ export async function loadReplyPage(
   const pageSize = config.replyPageSize;
   const start = (Math.max(1, page) - 1) * pageSize;
   const slice = visible.slice(start, start + pageSize);
+  const avatarMap = await buildAvatarMap([root as RowWithUser, ...slice]);
 
   return {
-    list: await Promise.all(slice.map((r) => toView(r, config, viewer))),
+    list: await Promise.all(slice.map((r) => toView(r, config, viewer, avatarMap))),
     total: visible.length,
     page: Math.max(1, page),
     pageSize,
@@ -237,5 +255,6 @@ export async function loadCommentDetail(
     return null;
   }
 
-  return toView(row as RowWithUser, config, viewer);
+  const avatarMap = await buildAvatarMap([row as RowWithUser]);
+  return toView(row as RowWithUser, config, viewer, avatarMap);
 }

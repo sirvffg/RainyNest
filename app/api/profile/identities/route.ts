@@ -3,6 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
+import { invalidateUserAvatarCache } from '@/lib/avatar';
 import { getSiteSetting } from '@/lib/site';
 import { authenticateLdap, getLdapIdentityKey } from '@/lib/ldap';
 import {
@@ -11,6 +12,61 @@ import {
   isSocialProviderReady,
 } from '@/lib/social-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
+import { serializeProfileSnapshot, parseProfileSnapshot } from '@/lib/identity-profile';
+
+/** 从第三方 / LDAP 资料快照中提取展示用的名称与头像 */
+function extractProfileSummary(raw?: string | null): {
+  name: string | null;
+  avatar: string | null;
+  unionId: string | null;
+} | null {
+  const snapshot = parseProfileSnapshot(raw);
+  if (!snapshot) return null;
+  const nested =
+    snapshot.profile && typeof snapshot.profile === 'object' && !Array.isArray(snapshot.profile)
+      ? (snapshot.profile as Record<string, unknown>)
+      : snapshot.userinfo && typeof snapshot.userinfo === 'object' && !Array.isArray(snapshot.userinfo)
+        ? (snapshot.userinfo as Record<string, unknown>)
+        : snapshot;
+  const source = nested;
+  const pick = (...keys: string[]): string | null => {
+    for (const key of keys) {
+      const value = source[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (typeof value === 'number') return String(value);
+    }
+    return null;
+  };
+  return {
+    name: pick('name', 'nickname', 'displayName', 'screen_name', 'login_name', 'uname', 'nick', 'cn'),
+    avatar: pick(
+      'image',
+      'avatar',
+      'avatar_url',
+      'avatarUrl',
+      'headimgurl',
+      'avatar_large',
+      'profile_image_url',
+      'figureurl_qq_2',
+      'figureurl_qq_1',
+      'portrait',
+      'thumb_avatar'
+    ),
+    unionId: pick('unionId', 'unionid', 'union_id', 'openid'),
+  };
+}
+
+const SOCIAL_ICON_FILES: Record<string, string> = {
+  'wechat-mp': 'wechat_mp',
+  wecom: 'wechatwork',
+  'wecom-third': 'wechatwork',
+  qq: 'qq',
+  dingtalk: 'dingtalk',
+  feishu: 'feishu',
+  baidu: 'baidu',
+  weibo: 'weibo',
+  aliyun: 'aliyun',
+};
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -44,7 +100,7 @@ export async function GET() {
     }).catch(() => []),
     db.identity.findMany({
       where: { userId, provider: { in: socialKeys } },
-      select: { provider: true, identifier: true, createdAt: true },
+      select: { provider: true, identifier: true, createdAt: true, profileData: true },
     }),
   ]);
 
@@ -53,13 +109,18 @@ export async function GET() {
   );
   const socialProviders = SOCIAL_SIGNIN_PROVIDERS.map((item) => {
     const bound = socialBoundMap.get(buildSocialIdentityProvider(item.id));
+    const summary = bound ? extractProfileSummary(bound.profileData) : null;
     return {
       id: item.id,
       title: item.title,
+      icon: `/icons/auth/${SOCIAL_ICON_FILES[item.id] || item.id}.svg`,
       ready: isSocialProviderReady(site, item.id),
       bound: Boolean(bound),
       identifier: bound?.identifier ?? null,
       boundAt: bound?.createdAt ?? null,
+      displayName: summary?.name ?? null,
+      avatar: summary?.avatar ?? null,
+      unionId: summary?.unionId ?? null,
     };
   });
 
@@ -113,6 +174,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '该 LDAP 账号已绑定其他本地账号' }, { status: 409 });
   }
 
+  const ldapProfileData = serializeProfileSnapshot({ provider: 'LDAP', profile });
   await db.$transaction(async (tx) => {
     // 一个本地账号只保留一个 LDAP 绑定，绑定新账号时替换旧绑定
     await tx.identity.deleteMany({
@@ -125,11 +187,13 @@ export async function POST(req: NextRequest) {
         provider: 'LDAP',
         identifier,
         authUrl: site.ldapUrl || null,
+        profileData: ldapProfileData,
         lastUsedAt: new Date(),
       },
       update: {
         userId,
         authUrl: site.ldapUrl || null,
+        profileData: ldapProfileData,
         lastUsedAt: new Date(),
       },
     });
@@ -144,5 +208,6 @@ export async function DELETE() {
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   await db.identity.deleteMany({ where: { userId, provider: 'LDAP' } });
+  invalidateUserAvatarCache(userId);
   return NextResponse.json({ ok: true });
 }

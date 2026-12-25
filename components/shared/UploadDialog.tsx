@@ -166,10 +166,13 @@ export default function UploadDialog({
     if (files.length === 0) return;
     const selected = multiple ? files : files.slice(0, 1);
     // 先在本地过滤：超大小 / 扩展名不支持的直接提示，不发起上传
+    const compactScene = scene === 'login' || scene === 'logo';
     const globalBytes = maxMb > 0 ? maxMb * 1024 * 1024 : 0;
     const policyBytes = policies.find((item) => item.id === policyId)?.maxSize ?? 0;
-    const limitBytes =
-      globalBytes > 0 && policyBytes > 0
+    // 登录图标 / 头像会由服务端自动缩小并压缩到 1MB 内 原始图片统一放宽到 10MB
+    const limitBytes = compactScene
+      ? 10 * 1024 * 1024
+      : globalBytes > 0 && policyBytes > 0
         ? Math.min(globalBytes, policyBytes)
         : globalBytes || policyBytes;
     const extOf = (file: File) => {
@@ -196,7 +199,7 @@ export default function UploadDialog({
     const oversize: File[] = [];
     const badType: File[] = [];
     const picked = selected.filter((file) => {
-      if (scene === 'login' && file.type && !file.type.startsWith('image/')) {
+      if (compactScene && file.type && !file.type.startsWith('image/')) {
         badType.push(file);
         return false;
       }
@@ -213,15 +216,15 @@ export default function UploadDialog({
     const messages: string[] = [];
     if (oversize.length > 0) {
       messages.push(
-        scene === 'login'
-          ? `登录图标文件不能超过 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
+        compactScene
+          ? `图片文件不能超过 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
           : `超过单文件上限 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
       );
     }
     if (badType.length > 0) {
       messages.push(
-        scene === 'login'
-          ? `登录图标仅支持图片格式 已跳过：${badType.map((file) => file.name).join('、')}`
+        compactScene
+          ? `仅支持图片格式 已跳过：${badType.map((file) => file.name).join('、')}`
           : `不支持的文件类型 已跳过：${badType.map((file) => file.name).join('、')}`
       );
     }

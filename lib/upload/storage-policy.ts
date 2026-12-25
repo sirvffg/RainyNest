@@ -368,7 +368,14 @@ export async function resolveRequestedPolicy(
 }
 
 /** 支持在设置里单独指定存储库的上传场景 */
-export type ScenePolicyScene = 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post' | 'comment';
+export type ScenePolicyScene =
+  | 'attachment'
+  | 'gallery'
+  | 'friend_link'
+  | 'moment'
+  | 'post'
+  | 'comment'
+  | 'logo';
 
 /** 解析插件页面场景映射（storagePolicyScenes 存 JSON 对象：sceneKey → 存储库 ID） */
 export function parseScenePolicyMap(raw: string | null | undefined): Record<string, string> {
@@ -401,6 +408,8 @@ export function scenePolicyId(site: SiteSetting, scene?: string | null): string 
       return site.storagePolicyPost ?? null;
     case 'comment':
       return site.storagePolicyComment ?? null;
+    case 'logo':
+      return site.storagePolicyAvatar ?? null;
     case 'login':
       return site.storagePolicyOther ?? null;
     default: {

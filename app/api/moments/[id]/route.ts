@@ -6,6 +6,7 @@ import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
+import { resolveUserAvatar } from '@/lib/avatar';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -59,7 +60,8 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     console.error('[api/moments/id] 清理附件失败:', err);
   }
   revalidatePath('/', 'layout');
-  return NextResponse.json(moment);
+  const avatar = await resolveUserAvatar(moment.user.id, moment.user.avatar);
+  return NextResponse.json({ ...moment, user: { ...moment.user, avatar } });
 }
 
 export async function DELETE(_req: NextRequest, { params }: Ctx) {

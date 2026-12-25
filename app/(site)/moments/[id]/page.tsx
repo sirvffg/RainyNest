@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { ArrowLeft, ArrowRight, CloudRain, User } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { resolveUserAvatar } from '@/lib/avatar';
 import PhotoLightbox from '@/components/gallery/PhotoLightbox';
 import {
   resolveSystemTemplate,
@@ -50,16 +51,18 @@ export default async function MomentDetailPage({ params }: Props) {
     images: string | null;
     createdAt: Date;
     status: string;
-    user: { displayName: string; avatar: string | null };
+    user: { id: string; displayName: string; avatar: string | null };
   } | null = null;
   try {
     moment = await db.moment.findUnique({
       where: { id },
-      include: { user: { select: { displayName: true, avatar: true } } },
+      include: { user: { select: { id: true, displayName: true, avatar: true } } },
     });
   } catch { /* 数据库未就绪 */ }
 
   if (!moment || moment.status !== 'PUBLISHED') notFound();
+  // 没配置头像的作者回退使用已绑定第三方账号的头像
+  moment.user.avatar = await resolveUserAvatar(moment.user.id, moment.user.avatar);
 
   // 上一篇 / 下一篇（同状态内按创建时间）
   let prev: { id: string; content: string } | null = null;

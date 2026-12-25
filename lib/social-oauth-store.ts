@@ -6,6 +6,15 @@ export interface SocialProfile {
   name?: string;
   email?: string;
   image?: string;
+  /** 开放平台 unionid（跨应用统一标识） */
+  unionId?: string;
+  phone?: string;
+  gender?: string | number;
+  province?: string;
+  city?: string;
+  country?: string;
+  /** 平台返回的完整用户资料快照（原始响应字段） */
+  raw?: Record<string, unknown>;
 }
 
 interface StateEntry {

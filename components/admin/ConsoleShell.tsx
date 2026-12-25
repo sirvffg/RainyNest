@@ -49,6 +49,7 @@ import type { LucideIcon } from 'lucide-react';
 export interface ConsoleUser {
   displayName: string;
   roles: string[];
+  avatar?: string | null;
 }
 
 interface NavItem {
@@ -744,8 +745,17 @@ export default function ConsoleShell({
         <div className="relative shrink-0 px-3 pb-3">
           <div aria-hidden="true" className="mx-1 border-t-2 border-dashed border-line" />
           <div className="anim-fade-in mt-2 flex items-center gap-2.5 rounded-xl border border-dashed border-line/80 bg-bg-secondary/50 p-2 backdrop-blur-[10px] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_3px_12px_color-mix(in_srgb,var(--color-primary)_14%,transparent)]">
-            <span className="nav-avatar flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-medium">
-              {user.displayName.slice(0, 1).toUpperCase()}
+            <span className="nav-avatar flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-medium">
+              {user.avatar ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={user.avatar}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                user.displayName.slice(0, 1).toUpperCase()
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium leading-tight">{user.displayName}</div>

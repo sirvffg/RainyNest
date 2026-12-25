@@ -10,6 +10,7 @@ import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 import type { Prisma } from '@prisma/client';
+import { resolveUserAvatar } from '@/lib/avatar';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -31,7 +32,15 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: '文章不存在' }, { status: 404 });
   }
   // 关联表结构 [{ postId, tagId, tag }] 扁平化为标签对象数组，调用方按 { name } 使用
-  return NextResponse.json({ ...post, tags: post.tags?.map((t) => t.tag) ?? [] });
+  // 没配置头像的作者回退使用已绑定第三方账号的头像
+  const authorAvatar = post.author
+    ? await resolveUserAvatar(post.author.id, post.author.avatar)
+    : null;
+  return NextResponse.json({
+    ...post,
+    author: post.author ? { ...post.author, avatar: authorAvatar } : post.author,
+    tags: post.tags?.map((t) => t.tag) ?? [],
+  });
 }
 
 // 更新（保存草稿时标题与正文可为空，发布时标题必填）

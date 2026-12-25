@@ -36,6 +36,7 @@ import {
 } from './oauth-providers';
 import { buildSocialIdentityProvider } from './social-providers';
 import { consumeBridgeTicket, type SocialProfile } from './social-oauth-store';
+import { serializeProfileSnapshot } from './identity-profile';
 import type { OAuthProvider, SiteSetting } from '@prisma/client';
 
 // 登录失败时可返回给客户端的错误码（SignInForm 据此显示中文提示）
@@ -265,9 +266,16 @@ async function resolveCustomOAuthLocalUser(
     where: { provider_identifier: { provider: identityProvider, identifier } },
     include: { user: { include: userInclude } },
   });
+  const customProfileData = serializeProfileSnapshot({
+    provider: { slug: provider.slug, displayName: provider.displayName },
+    userinfo: attrs,
+  });
   if (bound?.user) {
     void db.identity
-      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .update({
+        where: { id: bound.id },
+        data: { lastUsedAt: new Date(), profileData: customProfileData },
+      })
       .catch(() => {});
     return bound.user;
   }
@@ -295,6 +303,7 @@ async function resolveCustomOAuthLocalUser(
           provider: identityProvider,
           identifier,
           authUrl: provider.userInfoUrl,
+          profileData: customProfileData,
           lastUsedAt: new Date(),
         },
       })
@@ -314,9 +323,13 @@ async function resolveSocialLocalUser(
     where: { provider_identifier: { provider: identityProvider, identifier: profile.id } },
     include: { user: { include: userInclude } },
   });
+  const socialProfileData = serializeProfileSnapshot({ provider: providerId, profile });
   if (bound?.user) {
     void db.identity
-      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .update({
+        where: { id: bound.id },
+        data: { lastUsedAt: new Date(), profileData: socialProfileData },
+      })
       .catch(() => {});
     return bound.user;
   }
@@ -337,6 +350,7 @@ async function resolveSocialLocalUser(
           provider: identityProvider,
           identifier: profile.id,
           authUrl: providerId,
+          profileData: socialProfileData,
           lastUsedAt: new Date(),
         },
       })
@@ -359,6 +373,11 @@ async function resolveOAuthLocalUser(
     return resolveCustomOAuthLocalUser(user, account, profile, customProvider);
   }
 
+  const rawProfileSnapshot = serializeProfileSnapshot({
+    provider: account.provider,
+    providerAccountId: account.providerAccountId,
+    profile: profile ?? user,
+  });
   if (account.provider === 'wechat') {
     const openid = (profile as { openid?: string } | undefined)?.openid;
     if (!openid) return null;
@@ -366,10 +385,48 @@ async function resolveOAuthLocalUser(
       where: { provider_identifier: { provider: 'OAUTH2_WECHAT', identifier: openid } },
       include: { user: { include: userInclude } },
     });
+    if (identity?.user) {
+      void db.identity
+        .update({
+          where: { id: identity.id },
+          data: { lastUsedAt: new Date(), profileData: rawProfileSnapshot },
+        })
+        .catch(() => {});
+    }
     return identity?.user ?? null;
   }
   if (!user?.email) return null;
-  return findUserWithRoles({ email: user.email });
+  const local = await findUserWithRoles({ email: user.email });
+  // GitHub / Google 等标准 OAuth：登录时保留完整资料快照到 Identity
+  if (local && (account.provider === 'github' || account.provider === 'google')) {
+    const providerKey = account.provider === 'github' ? 'OAUTH2_GITHUB' : 'OAUTH2_GOOGLE';
+    const identifier = String(account.providerAccountId || (profile as { sub?: string } | undefined)?.sub || '').trim();
+    if (identifier) {
+      try {
+        const taken = await db.identity.findUnique({
+          where: { provider_identifier: { provider: providerKey, identifier } },
+          select: { userId: true },
+        });
+        if (!taken || taken.userId === local.id) {
+          await db.identity.upsert({
+            where: { provider_identifier: { provider: providerKey, identifier } },
+            create: {
+              userId: local.id,
+              provider: providerKey,
+              identifier,
+              authUrl: account.provider,
+              profileData: rawProfileSnapshot,
+              lastUsedAt: new Date(),
+            },
+            update: { profileData: rawProfileSnapshot, lastUsedAt: new Date() },
+          });
+        }
+      } catch {
+        /* 资料快照写入失败不影响登录 */
+      }
+    }
+  }
+  return local;
 }
 
 /** LDAP 登录成功后解析并自动绑定本地账号：优先已绑定身份 再按用户名/邮箱匹配 */
@@ -381,13 +438,17 @@ async function resolveLdapLocalUser(
   const identifier = getLdapIdentityKey(profile);
   if (!identifier) return null;
 
+  const ldapProfileData = serializeProfileSnapshot({ provider: 'LDAP', profile });
   const bound = await db.identity.findUnique({
     where: { provider_identifier: { provider: 'LDAP', identifier } },
     include: { user: { include: userInclude } },
   });
   if (bound?.user) {
     void db.identity
-      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .update({
+        where: { id: bound.id },
+        data: { lastUsedAt: new Date(), profileData: ldapProfileData },
+      })
       .catch(() => {});
     return bound.user;
   }
@@ -445,6 +506,7 @@ async function resolveLdapLocalUser(
             provider: 'LDAP',
             identifier,
             authUrl: site.ldapUrl || null,
+            profileData: ldapProfileData,
             lastUsedAt: new Date(),
           },
         })
@@ -469,6 +531,7 @@ async function resolveLdapLocalUser(
         provider: 'LDAP',
         identifier,
         authUrl: site.ldapUrl || null,
+        profileData: ldapProfileData,
         lastUsedAt: new Date(),
       },
     })

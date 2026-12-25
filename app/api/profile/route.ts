@@ -6,16 +6,34 @@ import { db } from '@/lib/prisma';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { checkReservedName } from '@/lib/username';
+import { invalidateUserAvatarCache, resolveUserAvatar } from '@/lib/avatar';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** 头像地址校验：允许站内上传路径（/uploads/logo/...）或 http(s) 图片链接 */
+function isAvatarUrl(value: string): boolean {
+  if (value.startsWith('/')) return !value.startsWith('//');
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 const updateSchema = z.object({
   displayName: z.string().trim().min(1).max(30).optional(),
   // 用户可能没有邮箱 '' 视为不修改
   email: z.string().email('邮箱格式不正确').or(z.literal('')).optional().nullable(),
   bio: z.string().max(200).optional().nullable(),
-  avatar: z.string().url('头像必须是图片链接').or(z.literal('')).optional().nullable(),
+  avatar: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((value) => value === '' || isAvatarUrl(value), '头像必须是图片链接')
+    .optional()
+    .nullable(),
   currentPassword: z.string().optional(),
   newPassword: z.string().min(6, '新密码至少 6 位').max(72).optional(),
 });
@@ -49,8 +67,12 @@ export async function GET() {
     return NextResponse.json({ error: '用户不存在或已禁用' }, { status: 404 });
   }
 
+  // 没有配置头像时回退使用已绑定第三方账号的资料头像
+  const displayAvatar = await resolveUserAvatar(user.id, user.avatar);
+
   return NextResponse.json({
     ...user,
+    displayAvatar,
     roles: user.roles.map((ur) => ur.role.displayName),
     isSuperAdmin: hasPermission(session, '*'),
   });
@@ -118,5 +140,8 @@ export async function PATCH(req: Request) {
   }
 
   await db.user.update({ where: { id: user.id }, data });
-  return NextResponse.json({ ok: true });
+  invalidateUserAvatarCache(user.id);
+  const savedAvatar = avatarInput !== undefined ? avatarInput : user.avatar;
+  const displayAvatar = await resolveUserAvatar(user.id, savedAvatar);
+  return NextResponse.json({ ok: true, avatar: savedAvatar, displayAvatar });
 }

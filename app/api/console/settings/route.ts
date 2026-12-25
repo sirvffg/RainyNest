@@ -177,6 +177,8 @@ const settingSchema = z
     storagePolicyOther: z.string().max(64).optional().nullable(),
     // 评论图片单独指定的存储库
     storagePolicyComment: z.string().max(64).optional().nullable(),
+    // 用户头像单独指定的存储库
+    storagePolicyAvatar: z.string().max(64).optional().nullable(),
     // 插件页面场景指定的存储库：JSON 对象（sceneKey → 存储库 ID）
     storagePolicyScenes: z.string().max(8000).optional().nullable(),
     // 全站附件存储配额（MB，0 表示不限制）
@@ -365,6 +367,7 @@ export async function PUT(req: NextRequest) {
       'storagePolicyPost',
       'storagePolicyOther',
       'storagePolicyComment',
+      'storagePolicyAvatar',
       'storagePolicyScenes',
     ] as const) {
       if (data[key] === '') data[key] = null;

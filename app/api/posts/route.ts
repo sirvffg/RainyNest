@@ -9,6 +9,7 @@ import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint, firstWins } from '@/lib/plugin/engine';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
+import { resolveUserAvatars } from '@/lib/avatar';
 import type { Prisma } from '@prisma/client';
 
 // 列表查询
@@ -68,9 +69,16 @@ async function listPosts(opts: {
   // 插件扩展点：postListItemOperation（行操作按钮，降级为链接型 href 模板）
   let operations: unknown[] = [];
   let fields: { key: string; label: string; width?: number; sortable?: boolean }[] = [];
+  // 没配置头像的作者回退使用已绑定第三方账号的头像
+  const avatarMap = await resolveUserAvatars(
+    list.filter((post) => post.author).map((post) => ({ id: post.author.id, avatar: post.author.avatar }))
+  );
   // 关联表结构 [{ postId, tagId, tag }] 扁平化为标签对象数组，前端按 { name } 使用
   const flatten = (post: (typeof list)[number]) => ({
     ...post,
+    author: post.author
+      ? { ...post.author, avatar: avatarMap.get(post.author.id) ?? post.author.avatar }
+      : post.author,
     tags: post.tags?.map((t) => t.tag) ?? [],
   });
   let rows: unknown[] = list.map(flatten);

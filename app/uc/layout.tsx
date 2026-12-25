@@ -5,6 +5,7 @@ import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getPluginUcRoutes, pluginUcHref } from '@/lib/plugin/uc-routes';
+import { resolveUserAvatar } from '@/lib/avatar';
 import UcShell, { type UcPluginNavItem } from '@/components/uc/UcShell';
 
 export const dynamic = 'force-dynamic';
@@ -33,7 +34,8 @@ export default async function UcLayout({ children }: { children: React.ReactNode
       where: { id: session.user.id },
       select: { avatar: true, email: true },
     });
-    avatar = user?.avatar ?? null;
+    // 没配置头像时回退使用已绑定第三方账号的资料头像
+    avatar = await resolveUserAvatar(session.user.id, user?.avatar ?? null);
     email = user?.email ?? null;
   } catch {
     /* 数据库暂不可用时用默认头像 */

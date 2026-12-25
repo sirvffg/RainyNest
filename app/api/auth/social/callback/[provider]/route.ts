@@ -10,6 +10,8 @@ import {
   pickSocialCode,
 } from '@/lib/social-providers';
 import { consumeSocialState, createBridgeTicket } from '@/lib/social-oauth-store';
+import { serializeProfileSnapshot } from '@/lib/identity-profile';
+import { invalidateUserAvatarCache } from '@/lib/avatar';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -63,6 +65,11 @@ export async function GET(req: NextRequest, { params }: Params) {
         );
       }
       const bindUserId = entry.bindUserId;
+      const profileData = serializeProfileSnapshot({
+        provider,
+        title: provider,
+        profile,
+      });
       await db.$transaction(async (tx) => {
         await tx.identity.deleteMany({
           where: {
@@ -78,15 +85,18 @@ export async function GET(req: NextRequest, { params }: Params) {
             provider: identityProvider,
             identifier: profile.id,
             authUrl: provider,
+            profileData,
             lastUsedAt: new Date(),
           },
           update: {
             userId: bindUserId,
             authUrl: provider,
+            profileData,
             lastUsedAt: new Date(),
           },
         });
       });
+      invalidateUserAvatarCache(bindUserId);
       return NextResponse.redirect(
         new URL(`/uc/profile?tab=identity&socialBound=${encodeURIComponent(provider)}`, req.url)
       );

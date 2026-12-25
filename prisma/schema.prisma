@@ -166,6 +166,8 @@ model Identity {
   identifier String
   credential String?
   authUrl    String?
+  // 第三方 / LDAP 登录返回的完整资料快照（JSON：昵称、头像、unionid、性别、地区、原始用户信息等）
+  profileData String?
   lastUsedAt DateTime?
   createdAt  DateTime         @default(now())
 
@@ -775,6 +777,8 @@ model SiteSetting {
   storagePolicyOther            String?
   // 评论图片（评论框上传）单独指定的存储库
   storagePolicyComment          String?
+  // 用户头像（个人中心头像上传）单独指定的存储库
+  storagePolicyAvatar           String?
   // 插件页面场景指定的存储库：JSON 对象，键为 plugin:admin|uc|frontend:<slug>:<path>
   storagePolicyScenes           String?
   attachmentTrashRetentionHours Int     @default(48)  // 回收站保留小时

@@ -7,6 +7,7 @@ import { requireSession, requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
+import { resolveUserAvatars, resolveUserAvatar } from '@/lib/avatar';
 
 // 列表（未登录只看已发布；登录可看全部，支持 ?status= 筛选）
 export async function GET(req: NextRequest) {
@@ -30,7 +31,17 @@ export async function GET(req: NextRequest) {
       take: size,
     }),
   ]);
-  return NextResponse.json({ list, total });
+  // 没配置头像的作者回退使用已绑定第三方账号的头像
+  const avatarMap = await resolveUserAvatars(
+    list.map((moment) => ({ id: moment.user.id, avatar: moment.user.avatar }))
+  );
+  return NextResponse.json({
+    list: list.map((moment) => ({
+      ...moment,
+      user: { ...moment.user, avatar: avatarMap.get(moment.user.id) ?? moment.user.avatar },
+    })),
+    total,
+  });
 }
 
 // 发布说说（登录 + moment:create 权限）
@@ -71,5 +82,6 @@ export async function POST(req: NextRequest) {
   });
   await syncContentUrls('moment', moment.id, [moment.content, moment.images]);
   revalidatePath('/', 'layout');
-  return NextResponse.json(moment, { status: 201 });
+  const avatar = await resolveUserAvatar(moment.user.id, moment.user.avatar);
+  return NextResponse.json({ ...moment, user: { ...moment.user, avatar } }, { status: 201 });
 }

@@ -7,6 +7,8 @@ export interface LdapProfile {
   mail?: string;
   uid?: string;
   cn?: string;
+  /** 目录返回的全部属性（用于完整保留登录资料） */
+  attrs?: Record<string, string>;
 }
 
 /** LDAP 身份在 Identity 表中的唯一标识：优先用户名属性 其次邮箱 最后 DN */
@@ -118,7 +120,7 @@ export async function authenticateLdap(username: string, password: string): Prom
         {
           filter,
           scope,
-          attributes: [usernameAttr, emailAttr, displayNameAttr],
+          attributes: ['*'],
           sizeLimit: 2,
         },
         (err: Error | null, res: any) => {
@@ -188,7 +190,7 @@ export async function authenticateLdap(username: string, password: string): Prom
     const mail = pick(emailAttr, 'mail');
     const cn = pick(displayNameAttr, 'cn', 'displayname');
 
-    return { dn: entry.dn, mail, uid, cn };
+    return { dn: entry.dn, mail, uid, cn, attrs: entry.object };
   } catch (err) {
     unbindQuietly(searchClient);
     throw err instanceof Error ? err : new Error('LDAP 认证失败');

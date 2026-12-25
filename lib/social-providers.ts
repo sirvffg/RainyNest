@@ -218,6 +218,12 @@ export async function completeSocialLogin(
         id: String(info.openid),
         name: String(info.nickname || info.openid),
         image: typeof info.headimgurl === 'string' ? info.headimgurl : undefined,
+        unionId: typeof info.unionid === 'string' ? info.unionid : undefined,
+        gender: info.sex,
+        province: typeof info.province === 'string' ? info.province : undefined,
+        city: typeof info.city === 'string' ? info.city : undefined,
+        country: typeof info.country === 'string' ? info.country : undefined,
+        raw: { userinfo: info },
       };
     }
 
@@ -247,6 +253,9 @@ export async function completeSocialLogin(
             name: String(detail.name || userid),
             email: detail.biz_mail || detail.email || undefined,
             image: detail.avatar || detail.thumb_avatar || undefined,
+            phone: detail.mobile || undefined,
+            gender: detail.gender,
+            raw: { auth: authRes, userinfo: detail },
           };
         }
       } catch {
@@ -307,6 +316,9 @@ export async function completeSocialLogin(
               name: String(detail.name || authRes?.userid || userid),
               email: detail.biz_mail || detail.email || undefined,
               image: detail.avatar || undefined,
+              phone: detail.mobile || undefined,
+              gender: detail.gender,
+              raw: { auth: authRes, userinfo: detail },
             };
           }
         } catch {
@@ -359,6 +371,16 @@ export async function completeSocialLogin(
             id: String(openid),
             name: String(info.nickname || profile.name),
             image: info.figureurl_qq_2 || info.figureurl_qq_1 || undefined,
+            unionId:
+              typeof me?.unionid === 'string'
+                ? me.unionid
+                : typeof info.unionid === 'string'
+                  ? info.unionid
+                  : undefined,
+            gender: info.gender,
+            province: typeof info.province === 'string' ? info.province : undefined,
+            city: typeof info.city === 'string' ? info.city : undefined,
+            raw: { me, userinfo: info },
           };
         }
       } catch {
@@ -392,6 +414,9 @@ export async function completeSocialLogin(
         name: String(info.nick || info.mobile || dingId),
         email: typeof info.email === 'string' && info.email ? info.email : undefined,
         image: typeof info.avatarUrl === 'string' ? info.avatarUrl : undefined,
+        unionId: typeof info.unionId === 'string' ? info.unionId : undefined,
+        phone: typeof info.mobile === 'string' ? info.mobile : undefined,
+        raw: { userinfo: info },
       };
     }
 
@@ -423,11 +448,15 @@ export async function completeSocialLogin(
         throw new Error(userTokenRes?.msg || '获取飞书用户 Token 失败');
       }
       let data = tokenData;
+      let rawUserInfo: Record<string, unknown> | null = null;
       try {
         const infoRes = await requestJson('https://open.feishu.cn/open-apis/authen/v1/user_info', {
           headers: { Authorization: `Bearer ${tokenData.access_token}` },
         });
-        if (infoRes?.data) data = { ...tokenData, ...infoRes.data };
+        if (infoRes?.data) {
+          data = { ...tokenData, ...infoRes.data };
+          rawUserInfo = infoRes.data;
+        }
       } catch {
         /* 获取用户详情失败时回退到 Token 返回的 open_id */
       }
@@ -443,6 +472,27 @@ export async function completeSocialLogin(
               ? data.enterprise_email
               : undefined,
         image: typeof data.avatar_url === 'string' ? data.avatar_url : undefined,
+        unionId: typeof data.union_id === 'string' ? data.union_id : undefined,
+        phone: typeof data.mobile === 'string' && data.mobile ? data.mobile : undefined,
+        raw: {
+          userinfo:
+            rawUserInfo ??
+            ({
+              open_id: data.open_id,
+              union_id: data.union_id,
+              user_id: data.user_id,
+              name: data.name,
+              en_name: data.en_name,
+              email: data.email,
+              enterprise_email: data.enterprise_email,
+              mobile: data.mobile,
+              avatar_url: data.avatar_url,
+              avatar_thumb: data.avatar_thumb,
+              avatar_middle: data.avatar_middle,
+              avatar_big: data.avatar_big,
+              tenant_key: data.tenant_key,
+            } as Record<string, unknown>),
+        },
       };
     }
 
@@ -471,6 +521,8 @@ export async function completeSocialLogin(
           typeof info.portrait === 'string' && /^https?:\/\//i.test(info.portrait)
             ? info.portrait
             : undefined,
+        unionId: typeof info.unionid === 'string' ? info.unionid : undefined,
+        raw: { userinfo: info },
       };
     }
 
@@ -506,6 +558,11 @@ export async function completeSocialLogin(
         id: weiboId,
         name: String(info.screen_name || info.name || weiboId),
         image: info.avatar_large || info.profile_image_url || undefined,
+        unionId: typeof info.unionid === 'string' ? info.unionid : undefined,
+        gender: info.gender,
+        province: typeof info.province === 'string' ? info.province : undefined,
+        city: typeof info.city === 'string' ? info.city : undefined,
+        raw: { userinfo: info },
       };
     }
 
@@ -546,6 +603,14 @@ export async function completeSocialLogin(
             : typeof info.avatar_url === 'string'
               ? info.avatar_url
               : undefined,
+        unionId: typeof info.sub === 'string' ? info.sub : undefined,
+        phone:
+          typeof info.mobile === 'string'
+            ? info.mobile
+            : typeof info.phone === 'string'
+              ? info.phone
+              : undefined,
+        raw: { userinfo: info },
       };
     }
 

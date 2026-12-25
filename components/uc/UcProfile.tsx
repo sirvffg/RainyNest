@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
+import ImageInput from '@/components/admin/ImageInput';
 
 interface ProfileData {
   username: string;
@@ -37,6 +38,8 @@ interface ProfileData {
   status: string;
   bio: string | null;
   avatar: string | null;
+  /** 实际展示头像：未配置头像时为已绑定第三方账号的头像 */
+  displayAvatar?: string | null;
   createdAt: string;
   lastLoginAt: string | null;
   roles: string[];
@@ -279,10 +282,14 @@ export default function UcProfile({
     Array<{
       id: string;
       title: string;
+      icon?: string;
       ready: boolean;
       bound: boolean;
       identifier: string | null;
       boundAt: string | null;
+      displayName?: string | null;
+      avatar?: string | null;
+      unionId?: string | null;
     }>
   >([]);
   const [socialMsg, setSocialMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -345,7 +352,10 @@ export default function UcProfile({
       .then(async (res) => {
         if (!res.ok) throw new Error();
         const data = (await res.json()) as ProfileData;
-        setProfile(data);
+        setProfile({
+          ...data,
+          displayAvatar: data.displayAvatar ?? data.avatar ?? null,
+        });
         setInfo({
           displayName: data.displayName || '',
           bio: data.bio || '',
@@ -459,6 +469,7 @@ export default function UcProfile({
               displayName: info.displayName,
               bio: info.bio || null,
               avatar: info.avatar || null,
+              displayAvatar: data?.displayAvatar ?? (info.avatar || null),
             }
           : p
       );
@@ -941,15 +952,17 @@ export default function UcProfile({
     <div className="space-y-6">
       {/* 头部 */}
       <div className="anim-fade-in-up flex flex-wrap items-center gap-4 rounded-xl border border-line bg-bg p-6 shadow-sm">
-        {profile?.avatar ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={profile.avatar}
-            alt=""
-            className="h-16 w-16 rounded-full border border-line object-cover"
-          />
+        {profile?.displayAvatar || profile?.avatar ? (
+          <span className="flex h-16 w-16 shrink-0 overflow-hidden rounded-full border border-line bg-bg-secondary">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={(profile.displayAvatar || profile.avatar) as string}
+              alt=""
+              className="h-full w-full object-cover"
+            />
+          </span>
         ) : (
-          <span className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 text-primary">
+          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
             <CircleUserRound className="h-8 w-8" strokeWidth={1.5} />
           </span>
         )}
@@ -1728,30 +1741,55 @@ export default function UcProfile({
                   key={provider.id}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 transition-colors duration-200 hover:bg-bg-secondary/70"
                 >
-                  <div className="min-w-0">
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                      {provider.title}
-                      {provider.bound ? (
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-                          已绑定
-                        </span>
-                      ) : provider.ready ? (
-                        <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
-                          未绑定
-                        </span>
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-bg">
+                      {provider.bound && provider.avatar ? (
+                        <img
+                          src={provider.avatar}
+                          alt={provider.displayName || provider.title}
+                          className="h-full w-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : provider.icon ? (
+                        <img
+                          src={provider.icon}
+                          alt={provider.title}
+                          className="h-5 w-5"
+                          referrerPolicy="no-referrer"
+                        />
                       ) : (
-                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
-                          站点未开启
-                        </span>
+                        <Link2 className="h-4 w-4 text-fg-muted" />
                       )}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-fg-muted">
-                      {provider.bound
-                        ? `第三方标识 ${provider.identifier || '—'}`
-                        : provider.ready
-                          ? '授权后即可绑定到当前账号'
-                          : '需要先在后台身份认证中配置并启用该登录方式'}
-                    </p>
+                    </span>
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                        <span className="truncate">
+                          {provider.bound && provider.displayName
+                            ? provider.displayName
+                            : provider.title}
+                        </span>
+                        {provider.bound ? (
+                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                            已绑定
+                          </span>
+                        ) : provider.ready ? (
+                          <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                            未绑定
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
+                            站点未开启
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-fg-muted">
+                        {provider.bound
+                          ? `${provider.title}${provider.identifier ? ` · 标识 ${provider.identifier}` : ''}`
+                          : provider.ready
+                            ? '授权后即可绑定到当前账号'
+                            : '需要先在后台身份认证中配置并启用该登录方式'}
+                      </p>
+                    </div>
                   </div>
                   <div className="shrink-0">
                     {provider.bound ? (
@@ -1975,13 +2013,17 @@ export default function UcProfile({
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-fg-muted">头像链接</label>
-            <input
+            <label className="mb-1 block text-xs font-medium text-fg-muted">头像</label>
+            <ImageInput
               value={info.avatar}
-              onChange={(e) => setInfo({ ...info, avatar: e.target.value })}
-              placeholder="头像图片链接（选填）"
-              className={INPUT_CLS}
+              onChange={(value) => setInfo({ ...info, avatar: value })}
+              scene="logo"
+              uploadOnly
+              uploadText="上传头像"
             />
+            <p className="mt-1 text-[11px] leading-relaxed text-fg-muted">
+              上传的头像保存在本地 logo 目录并自动压缩到合适尺寸 留空时使用已绑定第三方账号的头像 都没有则显示默认头像
+            </p>
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-fg-muted">个人简介</label>

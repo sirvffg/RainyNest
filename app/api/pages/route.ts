@@ -6,6 +6,7 @@ import { requireSession, requirePermission } from '@/lib/api-auth';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
+import { resolveUserAvatars } from '@/lib/avatar';
 
 export async function GET() {
   const session = await requireSession();
@@ -16,10 +17,22 @@ export async function GET() {
     orderBy: { createdAt: 'desc' },
     include: { author: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });
+  // 没配置头像的作者回退使用已绑定第三方账号的头像
+  const avatarMap = await resolveUserAvatars(
+    list.flatMap((page) =>
+      page.author ? [{ id: page.author.id, avatar: page.author.avatar }] : []
+    )
+  );
+  const withAvatar = list.map((page) => ({
+    ...page,
+    author: page.author
+      ? { ...page.author, avatar: avatarMap.get(page.author.id) ?? page.author.avatar }
+      : page.author,
+  }));
   // 插件扩展点：pageListItemField / pageListItemOperation（仅登录后台需要）
   let fields: { key: string; label: string; width?: number }[] = [];
   let operations: unknown[] = [];
-  let rows: unknown[] = list;
+  let rows: unknown[] = withAvatar;
   if (session) {
     try {
       const { collectListFields, renderListFieldValues, collectListOperations } = await import('@/lib/plugin/ui');
@@ -27,7 +40,7 @@ export async function GET() {
       fields = defs.map(({ key, label, width }) => ({ key, label, width }));
       if (defs.length > 0) {
         rows = await Promise.all(
-          list.map(async (page) => ({ ...page, _fields: await renderListFieldValues(defs, page) }))
+          withAvatar.map(async (page) => ({ ...page, _fields: await renderListFieldValues(defs, page) }))
         );
       }
       operations = await collectListOperations('pageListItemOperation', session.user.permissions);

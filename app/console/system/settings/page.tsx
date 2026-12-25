@@ -1843,6 +1843,13 @@ function SettingsContent() {
                   defaultPolicyOptions,
                   ''
                 )}
+                {selectField(
+                  'storagePolicyAvatar',
+                  '用户头像',
+                  '个人中心上传头像默认落到这个存储库 留空按优先级（0 最高）自动选一条',
+                  defaultPolicyOptions,
+                  ''
+                )}
               </div>
               {pluginSceneList.length > 0 && (
                 <>
@@ -1872,7 +1879,7 @@ function SettingsContent() {
                 </>
               )}
               <p className="text-xs text-fg-muted">
-                上传弹窗里可自主选择存储库 本地根目录库会按场景自动分目录（相册 友链 说说 文章 评论 其他）
+                上传弹窗里可自主选择存储库 本地根目录库会按场景自动分目录（相册 友链 说说 文章 评论 头像 其他）
               </p>
               <p className="pt-2 text-sm font-medium">存储运维</p>
               <div className="space-y-2 rounded border border-line bg-bg px-3.5 py-3">

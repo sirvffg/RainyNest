@@ -4,6 +4,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { buildSocialIdentityProvider, isKnownSocialProvider } from '@/lib/social-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
+import { invalidateUserAvatarCache } from '@/lib/avatar';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,5 +25,6 @@ export async function DELETE(req: NextRequest) {
   await db.identity.deleteMany({
     where: { userId, provider: buildSocialIdentityProvider(provider) },
   });
+  invalidateUserAvatarCache(userId);
   return NextResponse.json({ ok: true });
 }

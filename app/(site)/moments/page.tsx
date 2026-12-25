@@ -1,6 +1,7 @@
 // app/moments/page.tsx — 说说时间流（卡片式时间轴）
 import { CloudRain } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { resolveUserAvatars } from '@/lib/avatar';
 import MomentCard, { type MomentCardData } from '@/components/moments/MomentCard';
 import {
   resolveSystemTemplate,
@@ -24,11 +25,22 @@ function parseImages(raw: string | null): string[] {
 export default async function MomentsPage() {
   let moments: MomentCardData[] = [];
   try {
-    moments = await db.moment.findMany({
+    const rows = await db.moment.findMany({
       where: { status: 'PUBLISHED' },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: { displayName: true, avatar: true } } },
+      include: { user: { select: { id: true, displayName: true, avatar: true } } },
     });
+    // 没配置头像的作者回退使用已绑定第三方账号的头像
+    const avatarMap = await resolveUserAvatars(
+      rows.map((moment) => ({ id: moment.user.id, avatar: moment.user.avatar }))
+    );
+    moments = rows.map((moment) => ({
+      ...moment,
+      user: {
+        ...moment.user,
+        avatar: avatarMap.get(moment.user.id) ?? moment.user.avatar,
+      },
+    }));
   } catch { /* 数据库未就绪 */ }
 
   // 时间轴容器提取为变量，默认分支与主题模板共用
