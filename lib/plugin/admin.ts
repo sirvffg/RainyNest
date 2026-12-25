@@ -49,11 +49,14 @@ export async function getPluginNavItems(permissions: string[] = []): Promise<Plu
       if (!('path' in route)) {
         return { ...base, children: route.children.map((child) => toNavItem(child)) };
       }
+      // 带 children 的路由：父菜单自身可跳转，同时保留可展开子菜单
+      const children = route.children?.map((child) => toNavItem(child));
       return {
         ...base,
         path: route.path,
         href: `/console/plugin-ext/${plugin.slug}/${route.path}`,
         parent: route.parent,
+        ...(children?.length ? { children } : {}),
       };
     };
 

@@ -19,6 +19,7 @@ import {
   FileText,
   FolderOpen,
   Images,
+  KeyRound,
   LayoutDashboard,
   Link2,
   Mail,
@@ -103,8 +104,16 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: '系统',
     items: [
       { href: '/console/system/settings', title: '设置', icon: Settings },
-      { href: '/console/system/users', title: '用户', icon: Users },
-      { href: '/console/system/roles', title: '角色', icon: ShieldCheck },
+      {
+        // Halo 风格：父菜单自身可跳转，同时带可展开子菜单
+        href: '/console/system/users',
+        title: '用户',
+        icon: Users,
+        children: [
+          { href: '/console/system/roles', title: '角色管理', icon: ShieldCheck },
+          { href: '/console/users/auth-providers', title: '身份认证', icon: KeyRound },
+        ],
+      },
       {
         // 嵌套折叠项：低频入口收进「更多」，不新增分组
         title: '更多',
@@ -330,24 +339,34 @@ export default function ConsoleShell({
       return created;
     };
 
-    const toLeaf = (p: PluginNavItem): NavItem | null =>
-      p.href ? { href: p.href, title: p.title, icon: Puzzle } : null;
+    // 插件菜单支持「父项可跳转 + 子菜单」以及纯折叠项
+    const toNav = (p: PluginNavItem): NavItem | null => {
+      const kids = p.children?.map(toNav).filter((i): i is NavItem => i !== null);
+      if (!p.href && !kids?.length) return null;
+      return {
+        ...(p.href ? { href: p.href } : {}),
+        title: p.title,
+        icon: Puzzle,
+        ...(kids?.length ? { children: kids } : {}),
+      };
+    };
 
     for (const p of navItems) {
       const group = ensureGroup(p.group);
+      const leaf = toNav(p);
+      if (!leaf) continue;
 
-      // 插件自建的嵌套折叠项：同名已存在就并入其子项
-      if (p.children?.length) {
-        const kids = p.children.map(toLeaf).filter((i): i is NavItem => i !== null);
-        if (kids.length === 0) continue;
-        const existed = group.items.find((i) => i.children && i.title === p.title);
-        if (existed?.children) existed.children.push(...kids);
-        else group.items.push({ title: p.title, icon: Puzzle, children: kids });
+      // 插件自建的嵌套项 / 可跳转父菜单：同名已存在就合并子项
+      if (leaf.children?.length && !p.parent) {
+        const existed = group.items.find((i) => i.children && i.title === leaf.title);
+        if (existed?.children) {
+          existed.children.push(...leaf.children);
+          if (leaf.href && !existed.href) existed.href = leaf.href;
+        } else {
+          group.items.push(leaf);
+        }
         continue;
       }
-
-      const leaf = toLeaf(p);
-      if (!leaf) continue;
 
       // 塞进嵌套折叠项：优先本分组，其次整个侧栏的同名项，都没有就按 parent 标题新建
       if (p.parent) {
@@ -379,7 +398,9 @@ export default function ConsoleShell({
       const next = { ...prev };
       for (const group of navGroups) {
         for (const item of group.items) {
-          if (!item.children?.some((c) => c.href && isActive(pathname, c.href))) continue;
+          const hitChild = item.children?.some((c) => c.href && isActive(pathname, c.href));
+          const hitParent = Boolean(item.href && isActive(pathname, item.href));
+          if (!hitChild && !hitParent) continue;
           const key = `${group.label}/${item.title}`;
           if (!next[key]) {
             next[key] = true;
@@ -583,30 +604,74 @@ export default function ConsoleShell({
                         {group.items.map((item) => {
                           const Icon = item.icon;
 
-                          // 嵌套折叠项（「更多」）：按钮 + 缩进子项，不新增侧栏分组
+                          // 嵌套项：父菜单可同时带路由与子菜单（Halo 风格：点击标题跳转，点击箭头展开收起）
                           if (item.children) {
                             const subKey = `${group.label}/${item.title}`;
                             const subOpen = openSubs[subKey] ?? false;
+                            const parentActive = Boolean(item.href && activeNavHref === item.href);
+                            const subHeight = Math.min(360, item.children.length * 40 + 8);
+                            const itemBase =
+                              'group/item relative flex h-9 items-center gap-3 rounded-[14px] border border-transparent px-3 text-left text-[13px] font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] hover:-translate-y-px hover:border-white/55 hover:bg-white/35 hover:text-primary hover:shadow-[0_3px_10px_rgba(59,95,150,0.07)] active:translate-y-0 active:scale-[0.975] active:duration-100';
                             return (
                               <div key={`sub:${item.title}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleSub(subKey)}
-                                  aria-expanded={subOpen}
-                                  className="group/item relative flex h-9 w-full items-center gap-3 rounded-[14px] border border-transparent px-3 text-left text-[13px] font-medium text-fg-muted transition-[color,background-color,border-color,box-shadow,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] hover:-translate-y-px hover:border-white/55 hover:bg-white/35 hover:text-primary hover:shadow-[0_3px_10px_rgba(59,95,150,0.07)] active:translate-y-0 active:scale-[0.975] active:duration-100"
-                                >
-                                  <Icon className="h-[18px] w-[18px] shrink-0 text-current transition-[transform,color] duration-400 ease-[cubic-bezier(.2,1.3,.35,1)] group-hover/item:scale-[1.12] group-hover/item:-translate-y-0.5 group-hover/item:-rotate-3" />
-                                  <span className="truncate">{item.title}</span>
-                                  <ChevronDown
-                                    className={`ml-auto h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-300 ease-smooth ${
-                                      subOpen ? '' : '-rotate-90'
-                                    }`}
-                                  />
-                                </button>
+                                {item.href ? (
+                                  <div className="flex items-center gap-0.5">
+                                    <Link
+                                      href={item.href}
+                                      onClick={() => {
+                                        setDrawerOpen(false);
+                                        setOpenSubs((prev) => ({ ...prev, [subKey]: true }));
+                                      }}
+                                      data-nav-active={parentActive ? 'true' : 'false'}
+                                      className={`${itemBase} min-w-0 flex-1 ${
+                                        parentActive
+                                          ? 'text-primary drop-shadow-[0_1px_5px_color-mix(in_srgb,var(--color-primary)_16%,transparent)]'
+                                          : 'text-fg-muted'
+                                      }`}
+                                    >
+                                      <Icon
+                                        className={`h-[18px] w-[18px] shrink-0 transition-[transform,color,filter] duration-400 ease-[cubic-bezier(.2,1.3,.35,1)] ${
+                                          parentActive
+                                            ? 'scale-[1.08] text-primary drop-shadow-[0_2px_4px_color-mix(in_srgb,var(--color-primary)_22%,transparent)]'
+                                            : 'text-current group-hover/item:scale-[1.12] group-hover/item:-translate-y-0.5 group-hover/item:-rotate-3'
+                                        }`}
+                                      />
+                                      <span className="truncate">{item.title}</span>
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleSub(subKey)}
+                                      aria-expanded={subOpen}
+                                      aria-label={subOpen ? `收起${item.title}` : `展开${item.title}`}
+                                      className="flex h-9 w-7 shrink-0 items-center justify-center rounded-[10px] text-fg-muted transition-all duration-200 hover:bg-white/35 hover:text-primary active:scale-90"
+                                    >
+                                      <ChevronDown
+                                        className={`h-3.5 w-3.5 transition-transform duration-300 ease-smooth ${
+                                          subOpen ? '' : '-rotate-90'
+                                        }`}
+                                      />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSub(subKey)}
+                                    aria-expanded={subOpen}
+                                    className={`${itemBase} w-full text-fg-muted`}
+                                  >
+                                    <Icon className="h-[18px] w-[18px] shrink-0 text-current transition-[transform,color] duration-400 ease-[cubic-bezier(.2,1.3,.35,1)] group-hover/item:scale-[1.12] group-hover/item:-translate-y-0.5 group-hover/item:-rotate-3" />
+                                    <span className="truncate">{item.title}</span>
+                                    <ChevronDown
+                                      className={`ml-auto h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-300 ease-smooth ${
+                                        subOpen ? '' : '-rotate-90'
+                                      }`}
+                                    />
+                                  </button>
+                                )}
                                 <div
                                   onTransitionEnd={updateActiveIndicator}
                                   className="overflow-hidden transition-[max-height,opacity] duration-300 ease-smooth"
-                                  style={{ maxHeight: subOpen ? 120 : 0, opacity: subOpen ? 1 : 0 }}
+                                  style={{ maxHeight: subOpen ? subHeight : 0, opacity: subOpen ? 1 : 0 }}
                                 >
                                   <div className="ml-[21px] mt-0.5 space-y-0.5 border-l border-line pb-1 pl-2">
                                     {item.children.map((child) => {

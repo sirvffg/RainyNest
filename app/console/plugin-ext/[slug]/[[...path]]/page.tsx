@@ -18,12 +18,27 @@ export const dynamic = 'force-dynamic';
 
 type Params = { params: Promise<{ slug: string; path?: string[] }> };
 
+/** 递归收集带页面地址的后台路由（支持父菜单带 children 的嵌套菜单） */
+function collectAdminRoutes(routes: unknown): AdminRouteDef[] {
+  const out: AdminRouteDef[] = [];
+  for (const item of (routes as Array<Record<string, unknown>>) ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    if ('path' in item && typeof item.path === 'string') {
+      out.push(item as unknown as AdminRouteDef);
+    }
+    if (Array.isArray(item.children)) {
+      out.push(...collectAdminRoutes(item.children));
+    }
+  }
+  return out;
+}
+
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { slug, path } = await params;
   await bootPlugins();
   const plugin = getLoadedPlugins().find((p) => p.slug === slug);
   const routePath = (path ?? []).join('/');
-  const route = plugin?.handlers.customAdminRoutes?.find((r) => 'path' in r && r.path === routePath);
+  const route = collectAdminRoutes(plugin?.handlers.customAdminRoutes).find((r) => r.path === routePath);
   return { title: route?.title ?? (plugin?.meta.name ?? '插件') };
 }
 
@@ -32,10 +47,8 @@ export default async function PluginAdminPage({ params }: Params) {
   await bootPlugins();
 
   const plugin = getLoadedPlugins().find((p) => p.slug === slug);
-  // 侧栏嵌套折叠项（AdminNestedNavDef）没有页面，只取带 path 的菜单路由
-  const routes = (plugin?.handlers.customAdminRoutes ?? []).filter(
-    (r): r is AdminRouteDef => 'path' in r,
-  );
+  // 侧栏嵌套折叠项（AdminNestedNavDef）没有页面；带 path 的路由及其 children 都可访问
+  const routes = collectAdminRoutes(plugin?.handlers.customAdminRoutes);
   const routePath = (path ?? []).join('/');
   const route = routes.find((r) => r.path === routePath) ?? (routePath ? undefined : routes[0]);
   if (!plugin || !route) notFound();

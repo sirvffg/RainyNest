@@ -309,6 +309,7 @@ interface AdminRouteDef {
   group?: string;                                  // 归入的侧栏分组（默认 "插件"）
   parent?: string;                                 // 塞进某个嵌套折叠项（如 "更多"），不存在则新建
   hideSidebar?: boolean;                           // 是否隐藏侧栏
+  children?: AdminRouteDef[];                      // 可选一层子菜单：父菜单自身可跳转 同时可展开子项（Halo 风格）
   component: () => Promise<{ default: ComponentType }>;  // 异步加载组件
 }
 
@@ -325,6 +326,7 @@ interface AdminNestedNavDef {
 - `parent: '更多'` 把入口塞进「系统」分组里已有的嵌套项，展开后作为缩进子项。
 - 同名嵌套项不存在时，宿主在目标分组按 `parent` 标题新建一个。
 - `AdminNestedNavDef` 用于一次自建嵌套项并塞多个入口；同名项会合并子项。
+- 带 `path` 的 `AdminRouteDef` 也可以带 `children`：父菜单可点击跳转 同时支持展开子菜单（Halo 风格），子项页面同样可访问。
 - 嵌套项只是入口，按钮触发的写操作仍须在服务端接口校验权限。
 
 #### FrontendRouteDef — 前台页面
