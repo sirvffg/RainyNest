@@ -526,6 +526,9 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
         const email = typeof credentials?.email === 'string' ? credentials.email.trim() : '';
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
         if (!email || !code) return null;
+        // 身份认证页开关关闭或邮件通道不可用时禁用该登录方式
+        const currentSite = await getSiteSetting();
+        if (!isMailChannelEnabled(currentSite) || currentSite.enableEmailCode === false) return null;
         await assertLoginCaptcha(credentials);
 
         const user = await findUserWithRoles({ email });
@@ -552,8 +555,8 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
       name: '短信验证码',
       credentials: { phone: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
       authorize: async (credentials) => {
-        // 站点未开启短信通道时禁用该登录方式
-        if (!site.smsEnabled || site.smsProvider === 'none') return null;
+        // 站点未开启短信通道或身份认证页关闭短信登录时禁用该登录方式
+        if (!isSmsChannelEnabled(site) || site.enableSmsCode === false) return null;
         const rawPhone = typeof credentials?.phone === 'string' ? credentials.phone.trim() : '';
         const phone = normalizePhone(rawPhone);
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
@@ -582,7 +585,7 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
     }),
   ];
 
-  if (site.oauthGithubId && site.oauthGithubSecret) {
+  if (site.oauthGithubId && site.oauthGithubSecret && site.enableOAuthGithub !== false) {
     providers.push(
       GitHub({
         clientId: site.oauthGithubId,
@@ -591,7 +594,7 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
       }),
     );
   }
-  if (site.oauthGoogleId && site.oauthGoogleSecret) {
+  if (site.oauthGoogleId && site.oauthGoogleSecret && site.enableOAuthGoogle !== false) {
     providers.push(
       Google({
         clientId: site.oauthGoogleId,
@@ -600,7 +603,7 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
       }),
     );
   }
-  if (site.oauthWechatId && site.oauthWechatSecret) {
+  if (site.oauthWechatId && site.oauthWechatSecret && site.enableOAuthWechat !== false) {
     providers.push(
       WeChat({
         clientId: site.oauthWechatId,
@@ -610,6 +613,7 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
     );
   }
   if (
+    site.enableOAuth2 !== false &&
     site.oauth2ClientId &&
     site.oauth2ClientSecret &&
     site.oauth2AuthorizeUrl &&

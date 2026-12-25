@@ -6,7 +6,6 @@ import {
   FileCode2,
   Globe,
   HardDrive,
-  KeyRound,
   Link2,
   Loader2,
   Mail,
@@ -146,8 +145,8 @@ function SettingsContent() {
   const [commentTab, setCommentTab] = useState<'basic' | 'editor' | 'captcha' | 'avatar' | 'notify'>(
     'basic'
   );
-  // 用户分页：注册 / 登录 / 人机验证
-  const [userTab, setUserTab] = useState<'register' | 'login' | 'captcha'>('register');
+  // 用户分页：注册 / 人机验证（登录配置统一在「身份认证」页面）
+  const [userTab, setUserTab] = useState<'register' | 'captcha'>('register');
   // 已登记人机验证场景（含插件登记的）
   const [captchaScenes, setCaptchaScenes] = useState<
     Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
@@ -845,12 +844,11 @@ function SettingsContent() {
 
           {activeTab === 'user' && (
             <>
-              {/* 用户分页：注册 / 登录 / 人机验证 */}
+              {/* 用户分页：注册 / 人机验证 */}
               <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
                 {(
                   [
                     { key: 'register', label: '注册', icon: UserRound },
-                    { key: 'login', label: '登录', icon: KeyRound },
                     { key: 'captcha', label: '人机验证', icon: ShieldCheck },
                   ] as const
                 ).map((item) => (
@@ -972,65 +970,6 @@ function SettingsContent() {
                           className={`${inputClass} resize-y`}
                         />
                       </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {userTab === 'login' && (
-                <div key="user-login" className="anim-fade-in space-y-4">
-                  <p className="text-sm font-medium">登录安全</p>
-                  {toggleRow(
-                    'loginTwoFactorEnabled',
-                    '启用登录双重验证',
-                    '开启后密码登录成功后需再输入邮箱或短信验证码 优先使用邮箱 未开启邮件时使用已绑定手机号的短信 未配置可用通道时不生效 已绑定 Authenticator 时优先使用验证器动态码'
-                  )}
-                  {toggleRow(
-                    'enablePasskey',
-                    '启用通行密钥登录',
-                    '允许用户使用通行密钥（WebAuthn / Passkey）登录 关闭后登录页不再显示入口 个人中心不再支持添加与查看 已绑定的通行密钥保留但暂不可用'
-                  )}
-                  {toggleRow(
-                    'enableAuthenticator',
-                    '启用 Authenticator 登录',
-                    '允许用户使用 Google Authenticator 等验证器应用生成的一次性验证码登录 关闭后登录页不再显示验证器登录入口 个人中心不再支持绑定与查看 已绑定的验证器保留但暂不可用'
-                  )}
-
-                  <p className="pt-2 text-sm font-medium">第三方登录</p>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {text('oauthGithubId', 'GitHub Client ID')}
-                    {secret('oauthGithubSecret', 'GitHub Client Secret')}
-                    {text('oauthGoogleId', 'Google Client ID')}
-                    {secret('oauthGoogleSecret', 'Google Client Secret')}
-                    {text('oauthWechatId', '微信 AppID')}
-                    {secret('oauthWechatSecret', '微信 AppSecret')}
-                  </div>
-                  <p className="pt-2 text-sm font-medium">通用 OAuth2</p>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {text('oauth2Name', '显示名称', 'OAuth2')}
-                    {text('oauth2ClientId', 'Client ID')}
-                    {secret('oauth2ClientSecret', 'Client Secret')}
-                    {text('oauth2Scope', 'Scope', 'openid profile email')}
-                    {text('oauth2AuthorizeUrl', '授权地址', 'https://example.com/oauth/authorize')}
-                    {text('oauth2TokenUrl', 'Token 地址', 'https://example.com/oauth/token')}
-                    {text('oauth2UserInfoUrl', '用户信息地址', 'https://example.com/oauth/userinfo')}
-                  </div>
-                  <p className="text-xs text-fg-muted">
-                    回调地址：站点的 /api/auth/callback/github、/api/auth/callback/google、/api/auth/callback/wechat、/api/auth/callback/oauth2；留空即关闭对应登录方式。
-                    通用 OAuth2 会自动读取用户信息中的 sub / id / user_id、email、name / preferred_username、picture / avatar_url，并仅允许已存在的本地账号登录。
-                  </p>
-
-                  <p className="pt-2 text-sm font-medium">LDAP</p>
-                  {toggleRow('enableLdap', '启用 LDAP 登录', '使用目录服务校验账号密码 支持个人中心绑定 LDAP 账号')}
-                  {settings.enableLdap === true && (
-                    <>
-                      {text('ldapUrl', 'LDAP 地址', 'ldap://127.0.0.1:389')}
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        {text('ldapBindDn', 'Bind DN', 'cn=admin,dc=example,dc=com')}
-                        {secret('ldapBindPassword', 'Bind 密码')}
-                      </div>
-                      {text('ldapBaseDn', 'Base DN', 'ou=users,dc=example,dc=com')}
-                      {text('ldapUserFilter', '用户过滤器', '(uid={username})')}
                     </>
                   )}
                 </div>

@@ -10,18 +10,19 @@ export default async function SignInPage() {
   return (
     <Suspense fallback={null}>
       <SignInForm
-        mailEnabled={isMailChannelEnabled(site)}
-        smsEnabled={isSmsChannelEnabled(site)}
+        mailEnabled={isMailChannelEnabled(site) && site.enableEmailCode !== false}
+        smsEnabled={isSmsChannelEnabled(site) && site.enableSmsCode !== false}
         allowRegister={site.allowRegister === true}
         ldapEnabled={site.enableLdap === true}
         passkeyEnabled={site.enablePasskey === true}
         authenticatorEnabled={site.enableAuthenticator === true}
         oauth={{
-          github: Boolean(site.oauthGithubId && site.oauthGithubSecret),
-          google: Boolean(site.oauthGoogleId && site.oauthGoogleSecret),
-          wechat: Boolean(site.oauthWechatId && site.oauthWechatSecret),
+          github: Boolean(site.oauthGithubId && site.oauthGithubSecret && site.enableOAuthGithub !== false),
+          google: Boolean(site.oauthGoogleId && site.oauthGoogleSecret && site.enableOAuthGoogle !== false),
+          wechat: Boolean(site.oauthWechatId && site.oauthWechatSecret && site.enableOAuthWechat !== false),
           oauth2: Boolean(
-            site.oauth2ClientId &&
+            site.enableOAuth2 !== false &&
+              site.oauth2ClientId &&
               site.oauth2ClientSecret &&
               site.oauth2AuthorizeUrl &&
               site.oauth2TokenUrl &&

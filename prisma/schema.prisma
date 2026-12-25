@@ -913,6 +913,14 @@ model SiteSetting {
   enableAuthenticator Boolean @default(true)
   // 登录双重验证：密码登录成功后需再验证邮箱或短信验证码
   loginTwoFactorEnabled Boolean @default(false)
+  // OAuth2 第三方登录开关（配置凭据后再由开关决定是否在登录页启用）
+  enableOAuthGithub   Boolean @default(true)
+  enableOAuthGoogle   Boolean @default(true)
+  enableOAuthWechat   Boolean @default(true)
+  enableOAuth2        Boolean @default(true)
+  // 邮箱 / 短信验证码登录开关（仍受通知通道是否可用约束）
+  enableEmailCode     Boolean @default(true)
+  enableSmsCode       Boolean @default(true)
   ldapUrl            String?
   ldapBindDn         String?
   ldapBindPassword   String?
