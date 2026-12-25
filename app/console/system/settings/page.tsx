@@ -6,6 +6,7 @@ import {
   FileCode2,
   Globe,
   HardDrive,
+  KeyRound,
   Link2,
   Loader2,
   Mail,
@@ -146,7 +147,7 @@ function SettingsContent() {
     'basic'
   );
   // 用户分页：注册 / 人机验证（登录配置统一在「身份认证」页面）
-  const [userTab, setUserTab] = useState<'register' | 'captcha'>('register');
+  const [userTab, setUserTab] = useState<'register' | 'login' | 'captcha'>('register');
   // 已登记人机验证场景（含插件登记的）
   const [captchaScenes, setCaptchaScenes] = useState<
     Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
@@ -849,6 +850,7 @@ function SettingsContent() {
                 {(
                   [
                     { key: 'register', label: '注册', icon: UserRound },
+                    { key: 'login', label: '登录', icon: KeyRound },
                     { key: 'captcha', label: '人机验证', icon: ShieldCheck },
                   ] as const
                 ).map((item) => (
@@ -972,6 +974,29 @@ function SettingsContent() {
                       </div>
                     </>
                   )}
+                </div>
+              )}
+
+              {userTab === 'login' && (
+                <div key="user-login" className="anim-fade-in space-y-4">
+                  <p className="text-sm font-medium">登录与安全</p>
+                  {numberField(
+                    'rememberMeDays',
+                    '记住登录天数',
+                    '登录页勾选「记住账户」后保持登录状态的有效天数 未勾选时关闭浏览器即退出（服务端 24 小时后强制失效）',
+                    1,
+                    365
+                  )}
+                  {numberField(
+                    'loginLockMinutes',
+                    '登录失败锁定时长（分钟）',
+                    '同一账号连续 5 次登录失败后锁定的时长 锁定期间即使密码正确也无法登录 其他登录方式共享该锁定状态',
+                    1,
+                    1440
+                  )}
+                  <p className="rounded border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+                    登录双重验证、通行密钥、验证器与其他登录方式的开关在「用户 → 身份认证」页配置
+                  </p>
                 </div>
               )}
 

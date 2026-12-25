@@ -13,6 +13,7 @@ export default function SocialBridgeClient() {
   const startedRef = useRef(false);
   const ticket = searchParams.get('ticket') || '';
   const callbackUrl = safeRedirectPath(searchParams.get('callbackUrl'));
+  const rememberFlag = searchParams.get('remember') === '0' ? '0' : '1';
 
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState('');
@@ -32,6 +33,7 @@ export default function SocialBridgeClient() {
       try {
         const res = await signIn('social-bridge', {
           ticket,
+          remember: rememberFlag,
           ...(code ? { twoFactorCode: code } : {}),
           redirect: false,
           callbackUrl,
@@ -64,7 +66,7 @@ export default function SocialBridgeClient() {
         setSubmitting(false);
       }
     },
-    [ticket, callbackUrl]
+    [ticket, callbackUrl, rememberFlag]
   );
 
   useEffect(() => {

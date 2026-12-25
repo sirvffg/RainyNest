@@ -952,6 +952,10 @@ model SiteSetting {
   enableAuthenticator Boolean @default(true)
   // 登录双重验证：密码登录成功后需再验证邮箱或短信验证码
   loginTwoFactorEnabled Boolean @default(false)
+  // 登录记忆：勾选「记住账户」后保持登录状态的有效天数
+  rememberMeDays        Int     @default(30)
+  // 登录失败锁定：同一账号连续失败达到阈值后锁定的分钟数
+  loginLockMinutes      Int     @default(15)
   // OAuth2 第三方登录开关（配置凭据后再由开关决定是否在登录页启用）
   enableOAuthGithub   Boolean @default(true)
   enableOAuthGoogle   Boolean @default(true)

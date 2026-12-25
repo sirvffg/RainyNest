@@ -134,7 +134,9 @@ export async function GET(req: NextRequest, { params }: Params) {
 
     const ticket = createBridgeTicket(provider, profile, entry.returnTo);
     return redirectTo(
-      `/signin/social-bridge?ticket=${encodeURIComponent(ticket)}&callbackUrl=${encodeURIComponent(entry.returnTo)}`
+      `/signin/social-bridge?ticket=${encodeURIComponent(ticket)}&callbackUrl=${encodeURIComponent(
+        entry.returnTo
+      )}&remember=${entry.rememberMe === false ? '0' : '1'}`
     );
   } catch (err) {
     console.warn('[social-login] 回调失败', provider, err instanceof Error ? err.message : err);

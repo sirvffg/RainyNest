@@ -6,6 +6,13 @@ import { db } from './prisma';
 
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
+
+/** 将后台设置的「登录失败锁定分钟数」归一化为毫秒（1~1440 分钟 默认 15 分钟） */
+export function loginLockMs(minutes?: number | null): number {
+  const n = Number(minutes);
+  const safe = Number.isFinite(n) && n > 0 ? Math.min(1440, Math.max(1, Math.round(n))) : 15;
+  return safe * 60_000;
+}
 const THROTTLE_WINDOW_MS = 10 * 60 * 1000;
 const THROTTLE_MAX_FAILURES = 20;
 
@@ -61,8 +68,11 @@ export function clearLoginThrottle(identifier: string): void {
   throttleMap.delete(throttleKey(identifier));
 }
 
-/** 记录本地用户一次登录失败；达到阈值后锁定账号 */
-export async function recordUserLoginFailure(userId: string): Promise<void> {
+/** 记录本地用户一次登录失败；达到阈值后按 lockMs 锁定账号 */
+export async function recordUserLoginFailure(
+  userId: string,
+  lockMs: number = LOGIN_LOCK_MS
+): Promise<void> {
   try {
     const user = await db.user.findUnique({
       where: { id: userId },
@@ -78,7 +88,9 @@ export async function recordUserLoginFailure(userId: string): Promise<void> {
       data: {
         loginFailCount: nextCount,
         lockedUntil:
-          nextCount >= LOGIN_MAX_FAILURES ? new Date(now + LOGIN_LOCK_MS) : null,
+          nextCount >= LOGIN_MAX_FAILURES
+            ? new Date(now + (lockMs > 0 ? lockMs : LOGIN_LOCK_MS))
+            : null,
       },
     });
   } catch {

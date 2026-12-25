@@ -49,6 +49,7 @@ export default async function SignInPage({
           more: listReadySocialProviders(site),
         }}
         pluginProviders={pluginProviders}
+        rememberMeDays={site.rememberMeDays ?? 30}
       />
     </Suspense>
   );

@@ -35,6 +35,8 @@ declare module '@auth/core/jwt' {
     sessionToken?: string;
     /** 权限快照上次从 DB 刷新的时间戳（服务端 jwt 回调定期自愈刷新） */
     permSyncedAt?: number;
+    /** 登录时是否勾选「记住账户」（决定会话有效期） */
+    rememberMe?: boolean;
   }
 }
 

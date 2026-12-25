@@ -30,7 +30,9 @@ import {
   type PasskeyChallengePayload,
 } from './passkey';
 import {
+  NON_REMEMBER_SESSION_TTL_MS,
   createSession,
+  rememberMeTtlMs,
   revokeSessionByToken,
   validateActiveSession,
 } from './session-store';
@@ -46,6 +48,7 @@ import {
   clearLoginThrottle,
   clearUserLoginFailures,
   isLoginThrottled,
+  loginLockMs,
   recordLoginThrottleFailure,
   recordUserLoginFailure,
 } from './login-guard';
@@ -164,9 +167,25 @@ async function matchAuthenticatorCode(
   return null;
 }
 
-/** 给认证用户附加登录方式 供登录设备记录展示 */
-function withLoginMethod(user: UserWithRoles, loginMethod: string) {
-  return { ...toAuthUser(user), loginMethod };
+/** 给认证用户附加登录方式与记住账户标记 供登录设备记录与会话有效期使用 */
+function withLoginMethod(user: UserWithRoles, loginMethod: string, rememberMe = true) {
+  return { ...toAuthUser(user), loginMethod, rememberMe };
+}
+
+/** 解析登录表单提交的「记住账户」开关（未提交时默认记住） */
+function parseRememberFlag(value: unknown): boolean {
+  return !(value === false || value === 0 || value === '0' || value === 'false');
+}
+
+/** 第三方 OAuth 直连回调通过短时 Cookie 传递「不记住账户」标记 */
+async function readNoRememberCookie(): Promise<boolean> {
+  try {
+    const { cookies } = await import('next/headers');
+    const store = await cookies();
+    return store.get('rn_no_remember')?.value === '1';
+  } catch {
+    return false;
+  }
 }
 
 /** 登录双重验证：密码校验通过后要求 Authenticator 或邮箱/短信验证码 */
@@ -184,7 +203,7 @@ async function assertLoginTwoFactor(
       if (!code) throw new LoginError('TWO_FACTOR_AUTHENTICATOR_REQUIRED');
       const matched = await matchAuthenticatorCode(credentials, code);
       if (!matched) {
-        await recordUserLoginFailure(user.id);
+        await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
         throw new LoginError('TWO_FACTOR_INVALID');
       }
       return 'authenticator';
@@ -217,7 +236,7 @@ async function assertLoginTwoFactor(
 
   const ok = await verifyCode({ target, channel, purpose: 'LOGIN', code });
   if (!ok) {
-    await recordUserLoginFailure(user.id);
+    await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
     throw new LoginError('TWO_FACTOR_INVALID');
   }
   return channel === 'EMAIL' ? 'email' : 'sms';
@@ -876,6 +895,7 @@ function buildProviders(
         captchaCode: {},
         captchaTurnstileToken: {},
         loginMethod: {},
+        remember: {},
       },
       authorize: async (credentials) => {
         const username = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
@@ -904,7 +924,11 @@ function buildProviders(
           await clearUserLoginFailures(local.id);
           clearLoginThrottle(username);
           void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+          return withLoginMethod(
+            local,
+            second ? `ldap+${second}` : 'ldap',
+            parseRememberFlag(credentials?.remember)
+          );
         };
 
         // 尝试 LDAP 目录认证（失败返回 null 由调用方返回通用失败）
@@ -944,7 +968,9 @@ function buildProviders(
         const hasPassword = Boolean(user.passwordHash);
         const valid = hasPassword ? await bcrypt.compare(password, user.passwordHash as string) : false;
         if (!valid) {
-          if (hasPassword) await recordUserLoginFailure(user.id);
+          if (hasPassword) {
+            await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
+          }
           recordLoginThrottleFailure(username);
           const result = await tryLdapLogin();
           if (result) return result;
@@ -967,7 +993,11 @@ function buildProviders(
           .update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
           .catch(() => {});
 
-        return withLoginMethod(user, second ? `password+${second}` : 'password');
+        return withLoginMethod(
+          user,
+          second ? `password+${second}` : 'password',
+          parseRememberFlag(credentials?.remember)
+        );
       },
     }),
 
@@ -975,7 +1005,7 @@ function buildProviders(
     Credentials({
       id: 'passkey',
       name: '通行密钥',
-      credentials: { response: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      credentials: { response: {}, captchaCode: {}, captchaTurnstileToken: {}, remember: {} },
       authorize: async (credentials) => {
         const raw = typeof credentials?.response === 'string' ? credentials.response : '';
         if (!raw) return null;
@@ -1048,7 +1078,7 @@ function buildProviders(
           .catch(() => {});
         void db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
 
-        return withLoginMethod(user, 'passkey');
+        return withLoginMethod(user, 'passkey', parseRememberFlag(credentials?.remember));
       },
     }),
 
@@ -1056,7 +1086,7 @@ function buildProviders(
     Credentials({
       id: 'authenticator',
       name: 'Authenticator 登录',
-      credentials: { username: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      credentials: { username: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {}, remember: {} },
       authorize: async (credentials) => {
         const identifier = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
@@ -1075,7 +1105,7 @@ function buildProviders(
         const list = await loadActiveAuthenticators(user.id);
         const matched = await matchAuthenticatorCode(list, code);
         if (!matched) {
-          await recordUserLoginFailure(user.id);
+          await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
           recordLoginThrottleFailure(throttleKey);
           throw new LoginError('AUTHENTICATOR_INVALID');
         }
@@ -1084,7 +1114,7 @@ function buildProviders(
         clearLoginThrottle(throttleKey);
 
         void db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-        return withLoginMethod(user, 'authenticator');
+        return withLoginMethod(user, 'authenticator', parseRememberFlag(credentials?.remember));
       },
     }),
 
@@ -1092,7 +1122,7 @@ function buildProviders(
     Credentials({
       id: 'email-code',
       name: '邮箱验证码',
-      credentials: { email: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      credentials: { email: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {}, remember: {} },
       authorize: async (credentials) => {
         const email = normalizeEmail(typeof credentials?.email === 'string' ? credentials.email : '');
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
@@ -1108,7 +1138,9 @@ function buildProviders(
         // 先核验验证码再判断账号状态 避免未持有邮箱就泄露账号是否存在 / 被禁用
         const ok = await verifyCode({ target: email, channel: 'EMAIL', purpose: 'LOGIN', code });
         if (!ok) {
-          if (user) await recordUserLoginFailure(user.id);
+          if (user) {
+            await recordUserLoginFailure(user.id, loginLockMs(currentSite.loginLockMinutes));
+          }
           recordLoginThrottleFailure(throttleKey);
           throw new LoginError('CODE_INVALID');
         }
@@ -1127,7 +1159,7 @@ function buildProviders(
           })
           .catch(() => {});
 
-        return withLoginMethod(user, 'email-code');
+        return withLoginMethod(user, 'email-code', parseRememberFlag(credentials?.remember));
       },
     }),
 
@@ -1135,7 +1167,7 @@ function buildProviders(
     Credentials({
       id: 'sms-code',
       name: '短信验证码',
-      credentials: { phone: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      credentials: { phone: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {}, remember: {} },
       authorize: async (credentials) => {
         // 站点未开启短信通道或身份认证页关闭短信登录时禁用该登录方式
         if (!isSmsChannelEnabled(site) || site.enableSmsCode === false) return null;
@@ -1154,7 +1186,9 @@ function buildProviders(
         // 先核验验证码再判断账号状态 避免泄露手机号是否已注册 / 账号状态
         const ok = await verifyCode({ target: phone, channel: 'PHONE', purpose: 'LOGIN', code });
         if (!ok) {
-          if (user) await recordUserLoginFailure(user.id);
+          if (user) {
+            await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
+          }
           recordLoginThrottleFailure(throttleKey);
           throw new LoginError('CODE_INVALID');
         }
@@ -1173,7 +1207,7 @@ function buildProviders(
           })
           .catch(() => {});
 
-        return withLoginMethod(user, 'sms-code');
+        return withLoginMethod(user, 'sms-code', parseRememberFlag(credentials?.remember));
       },
     }),
   ];
@@ -1183,7 +1217,14 @@ function buildProviders(
     Credentials({
       id: 'plugin-login',
       name: '插件登录',
-      credentials: { providerKey: {}, fields: {}, twoFactorCode: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      credentials: {
+        providerKey: {},
+        fields: {},
+        twoFactorCode: {},
+        captchaCode: {},
+        captchaTurnstileToken: {},
+        remember: {},
+      },
       authorize: async (credentials) => {
         const providerKey = typeof credentials?.providerKey === 'string' ? credentials.providerKey : '';
         const parsed = parsePluginAuthId(providerKey);
@@ -1243,7 +1284,11 @@ function buildProviders(
         await clearUserLoginFailures(local.id);
         clearLoginThrottle(throttleKey);
         void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-        return withLoginMethod(local, second ? `${provider.id}+${second}` : provider.id);
+        return withLoginMethod(
+          local,
+          second ? `${provider.id}+${second}` : provider.id,
+          parseRememberFlag(credentials?.remember)
+        );
       },
     }) as NextAuthConfig['providers'][number],
   );
@@ -1253,7 +1298,7 @@ function buildProviders(
     Credentials({
       id: 'social-bridge',
       name: '第三方登录',
-      credentials: { ticket: {}, twoFactorCode: {} },
+      credentials: { ticket: {}, twoFactorCode: {}, remember: {} },
       authorize: async (credentials) => {
         const ticket = typeof credentials?.ticket === 'string' ? credentials.ticket : '';
         if (!ticket) return null;
@@ -1294,7 +1339,11 @@ function buildProviders(
         await clearUserLoginFailures(local.id);
         deleteBridgeTicket(ticket);
         void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-        return withLoginMethod(local, second ? `${entry.provider}+${second}` : entry.provider);
+        return withLoginMethod(
+          local,
+          second ? `${entry.provider}+${second}` : entry.provider,
+          parseRememberFlag(credentials?.remember)
+        );
       },
     }) as NextAuthConfig['providers'][number],
   );
@@ -1420,8 +1469,20 @@ const nextAuth = NextAuth(async () => {
   const site = await getSiteSetting();
   const customProviders = await listActiveOAuthProviders();
 
+  // 记住登录天数：同时决定 JWT Cookie 的最大有效期（未勾选记住时由登录响应去掉持久化属性）
+  const rememberDaysRaw = Number(site.rememberMeDays ?? 30);
+  const rememberDays =
+    Number.isFinite(rememberDaysRaw) && rememberDaysRaw > 0
+      ? Math.min(365, Math.max(1, Math.round(rememberDaysRaw)))
+      : 30;
+
   return {
     ...authConfig,
+    session: {
+      ...authConfig.session,
+      strategy: 'jwt' as const,
+      maxAge: rememberDays * 24 * 60 * 60,
+    },
     providers: buildProviders(site, customProviders),
     // 登录失败属于正常的凭证校验结果 降级为简短提示并输出原因码 避免刷红色异常堆栈
     logger: {
@@ -1505,6 +1566,17 @@ const nextAuth = NextAuth(async () => {
               ? (user as { loginMethod: string }).loginMethod
               : account?.provider;
 
+          // 是否记住账户：凭据登录读取表单开关；OAuth 直连回调读取短时 Cookie
+          const rawRemember = (user as { rememberMe?: unknown }).rememberMe;
+          const rememberMe =
+            rawRemember === undefined
+              ? account?.type === 'oauth'
+                ? !(await readNoRememberCookie())
+                : true
+              : parseRememberFlag(rawRemember);
+          token.rememberMe = rememberMe;
+          const ttlMs = rememberMe ? rememberMeTtlMs(site.rememberMeDays) : NON_REMEMBER_SESSION_TTL_MS;
+
           // ⭐ 仅登录时写一次 Session 表，后续请求不再写库
           try {
             const meta = await readRequestMeta();
@@ -1513,6 +1585,7 @@ const nextAuth = NextAuth(async () => {
               userAgent: meta.userAgent,
               ip: meta.ip,
               loginMethod,
+              ttlMs,
             });
             token.sessionToken = created.token;
           } catch {

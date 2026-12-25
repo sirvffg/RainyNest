@@ -297,6 +297,8 @@ const settingSchema = z
     enablePasskey: z.boolean().optional(),
     enableAuthenticator: z.boolean().optional(),
     loginTwoFactorEnabled: z.boolean().optional(),
+    rememberMeDays: z.number().int().min(1).max(365).optional(),
+    loginLockMinutes: z.number().int().min(1).max(1440).optional(),
     enableOAuthGithub: z.boolean().optional(),
     enableOAuthGoogle: z.boolean().optional(),
     enableOAuthWechat: z.boolean().optional(),

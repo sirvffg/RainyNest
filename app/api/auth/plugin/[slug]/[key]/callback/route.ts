@@ -166,7 +166,9 @@ export async function GET(req: NextRequest, { params }: Params) {
       { slug, key }
     );
     return redirectTo(
-      `/signin/social-bridge?ticket=${encodeURIComponent(ticket)}&callbackUrl=${encodeURIComponent(entry.returnTo)}`
+      `/signin/social-bridge?ticket=${encodeURIComponent(ticket)}&callbackUrl=${encodeURIComponent(
+        entry.returnTo
+      )}&remember=${entry.rememberMe === false ? '0' : '1'}`
     );
   } catch (err) {
     console.warn(`[plugin-auth] ${provider.id} 回调失败：`, err);

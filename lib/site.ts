@@ -192,6 +192,8 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   enablePasskey: true,
   enableAuthenticator: true,
   loginTwoFactorEnabled: false,
+  rememberMeDays: 30,
+  loginLockMinutes: 15,
   enableOAuthGithub: true,
   enableOAuthGoogle: true,
   enableOAuthWechat: true,

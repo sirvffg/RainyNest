@@ -3,7 +3,15 @@
 import { randomUUID } from 'node:crypto';
 import { db } from './prisma';
 
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 天
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 记住登录默认 30 天
+export const NON_REMEMBER_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 未勾选记住账户：服务端 24 小时后失效
+
+/** 将后台设置的「记住登录天数」归一化为毫秒（1~365 天 默认 30 天） */
+export function rememberMeTtlMs(days?: number | null): number {
+  const n = Number(days);
+  const safe = Number.isFinite(n) && n > 0 ? Math.min(365, Math.max(1, Math.round(n))) : 30;
+  return safe * 24 * 60 * 60 * 1000;
+}
 
 /** 根据 UA 粗略识别设备类型（仅用于展示） */
 function detectDevice(userAgent?: string | null): string {
@@ -39,6 +47,8 @@ export async function createSession(options: {
   ip?: string | null;
   device?: string | null;
   loginMethod?: string | null;
+  /** 会话有效期（毫秒）；不传使用默认 30 天 */
+  ttlMs?: number;
 }): Promise<{ id: string; token: string }> {
   // 顺手清理该用户已过期的会话
   await db.session
@@ -54,7 +64,9 @@ export async function createSession(options: {
       ip: options.ip?.slice(0, 100) ?? null,
       device: options.device ?? detectDevice(options.userAgent),
       loginMethod: options.loginMethod?.slice(0, 40) ?? null,
-      expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      expiresAt: new Date(
+        Date.now() + (options.ttlMs && options.ttlMs > 0 ? options.ttlMs : SESSION_TTL_MS)
+      ),
     },
     select: { id: true, token: true },
   });

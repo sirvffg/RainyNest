@@ -36,6 +36,8 @@ interface StateEntry {
   returnTo: string;
   /** 绑定模式：已登录用户把第三方身份绑定到该用户 */
   bindUserId?: string;
+  /** 登录页「记住账户」开关（OAuth 登录完成后决定会话有效期） */
+  rememberMe: boolean;
   expiresAt: number;
 }
 
@@ -88,7 +90,8 @@ export function sanitizeReturnTo(raw?: string | null): string {
 export function createSocialState(
   provider: string,
   returnTo: string,
-  bindUserId?: string
+  bindUserId?: string,
+  rememberMe = true
 ): string {
   prune(store.states);
   const state = crypto.randomUUID().replace(/-/g, '');
@@ -96,6 +99,7 @@ export function createSocialState(
     provider,
     returnTo: sanitizeReturnTo(returnTo),
     bindUserId,
+    rememberMe: rememberMe !== false,
     expiresAt: Date.now() + 10 * 60_000,
   });
   return state;

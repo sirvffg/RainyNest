@@ -126,6 +126,7 @@ export default function SignInForm({
   authenticatorEnabled = false,
   oauth = {},
   pluginProviders = [],
+  rememberMeDays = 30,
 }: {
   mailEnabled?: boolean;
   smsEnabled?: boolean;
@@ -133,6 +134,8 @@ export default function SignInForm({
   ldapEnabled?: boolean;
   passkeyEnabled?: boolean;
   authenticatorEnabled?: boolean;
+  /** 后台设置的「记住登录天数」 */
+  rememberMeDays?: number;
   oauth?: {
     github?: boolean;
     google?: boolean;
@@ -160,6 +163,7 @@ export default function SignInForm({
   const [smsCountdown, setSmsCountdown] = useState(0);
   const [smsSending, setSmsSending] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [error, setError] = useState('');
   const [twoFactorStep, setTwoFactorStep] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
@@ -172,6 +176,23 @@ export default function SignInForm({
   // 其他登录方式：单行横向滑动 支持鼠标按住拖动
   const oauthScrollRef = useRef<HTMLDivElement>(null);
   const oauthDragRef = useRef({ down: false, moved: false, startX: 0, startLeft: 0 });
+  const rememberDays = Math.max(1, Math.min(365, Math.round(Number(rememberMeDays) || 30)));
+  const rememberValue = remember ? '1' : '0';
+
+  /** OAuth 直连回调通过短时 Cookie 传递「不记住账户」标记 */
+  function syncNoRememberCookie(checked: boolean) {
+    if (typeof document === 'undefined') return;
+    if (checked) {
+      document.cookie = 'rn_no_remember=; Path=/; Max-Age=0; SameSite=Lax';
+    } else {
+      document.cookie = 'rn_no_remember=1; Path=/; Max-Age=600; SameSite=Lax';
+    }
+  }
+
+  function toggleRemember(checked: boolean) {
+    setRemember(checked);
+    syncNoRememberCookie(checked);
+  }
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -252,6 +273,7 @@ export default function SignInForm({
           fields: JSON.stringify(fields),
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
           redirect: false,
         });
@@ -300,6 +322,7 @@ export default function SignInForm({
           password,
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
           redirect: false,
         });
@@ -342,6 +365,7 @@ export default function SignInForm({
           loginMethod: 'ldap',
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
           redirect: false,
         });
@@ -414,6 +438,7 @@ export default function SignInForm({
           code: code.trim(),
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           redirect: false,
         });
         if (result?.error) {
@@ -472,6 +497,7 @@ export default function SignInForm({
           code: smsCode.trim(),
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           redirect: false,
         });
         if (result?.error) {
@@ -498,6 +524,7 @@ export default function SignInForm({
           code: authenticatorCode.trim(),
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           redirect: false,
         });
         if (result?.error) {
@@ -527,6 +554,7 @@ export default function SignInForm({
           response: JSON.stringify(assertion),
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
           redirect: false,
         });
         if (result?.error) {
@@ -588,6 +616,7 @@ export default function SignInForm({
     if (loading) return;
     setError('');
     setLoading(true);
+    syncNoRememberCookie(remember);
     void signIn(provider, { callbackUrl: redirect });
   }
 
@@ -642,6 +671,17 @@ export default function SignInForm({
             )}
           </div>
           )}
+
+          {/* 记住账户：勾选后按后台设置的记住天数保持登录 未勾选关闭浏览器即退出 */}
+          <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-fg-muted transition-colors hover:text-fg">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => toggleRemember(e.target.checked)}
+              className="h-3.5 w-3.5 accent-primary"
+            />
+            <span>记住账户（{rememberDays} 天内免登录）</span>
+          </label>
 
           {mode === 'password' && (
             <form onSubmit={handlePasswordLogin} className="mt-6 space-y-4">
@@ -1104,7 +1144,7 @@ export default function SignInForm({
                   provider.group === 'oauth2' ? (
                     <a
                       key={provider.id}
-                      href={`/api/auth/plugin/${provider.slug}/${provider.key}/start?callbackUrl=${encodeURIComponent(redirect)}`}
+                      href={`/api/auth/plugin/${provider.slug}/${provider.key}/start?callbackUrl=${encodeURIComponent(redirect)}&remember=${rememberValue}`}
                       title={provider.description || `使用 ${provider.title} 登录`}
                       aria-label={`使用 ${provider.title} 登录`}
                       className="group flex shrink-0 flex-col items-center gap-1.5"
@@ -1230,7 +1270,7 @@ export default function SignInForm({
                   return (
                     <a
                       key={provider.id}
-                      href={`/api/auth/social/start/${provider.id}?callbackUrl=${encodeURIComponent(redirect)}`}
+                      href={`/api/auth/social/start/${provider.id}?callbackUrl=${encodeURIComponent(redirect)}&remember=${rememberValue}`}
                       title={`使用 ${provider.title} 登录`}
                       aria-label={`使用 ${provider.title} 登录`}
                       className="group flex shrink-0 flex-col items-center gap-1.5"

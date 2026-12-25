@@ -58,7 +58,13 @@ export async function GET(req: NextRequest, { params }: Params) {
   }
 
   const returnTo = req.nextUrl.searchParams.get('callbackUrl') || '/';
-  const state = createSocialState(provider.id, bindMode ? '/uc/profile?tab=identity' : returnTo, bindUserId);
+  const rememberMe = req.nextUrl.searchParams.get('remember') !== '0';
+  const state = createSocialState(
+    provider.id,
+    bindMode ? '/uc/profile?tab=identity' : returnTo,
+    bindUserId,
+    rememberMe
+  );
   const redirectUri = `${resolveOrigin(req)}/api/auth/plugin/${slug}/${key}/callback`;
 
   try {
