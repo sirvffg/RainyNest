@@ -14,6 +14,7 @@ import { unregisterTasksBySource } from '@/lib/scheduler';
 import { closePluginDb } from '@/lib/plugin-db';
 import { pluginsDbDir } from '@/lib/paths';
 import { deletePluginJsonFiles } from '@/lib/plugin/json-store';
+import { deletePluginAuthProviderStates } from '@/lib/plugin/auth-providers';
 import { rmDirSafe, revalidateSitePages } from '@/lib/ext-installer';
 
 export const runtime = 'nodejs';
@@ -82,6 +83,8 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
       }
       // 删除 JSON 存储（run.json 运行数据 + config.json 配置）
       deletePluginJsonFiles(slug);
+      // 清理宿主保存的插件登录方式启用状态与配置
+      await deletePluginAuthProviderStates(slug);
     }
   } catch (err) {
     console.error('[api/console/plugins/uninstall] failed:', err);

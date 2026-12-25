@@ -294,6 +294,38 @@ export default function UcProfile({
   >([]);
   const [socialMsg, setSocialMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [socialRemoving, setSocialRemoving] = useState<string | null>(null);
+  // 插件提供的登录方式绑定状态
+  const [pluginProviders, setPluginProviders] = useState<
+    Array<{
+      id: string;
+      slug: string;
+      key: string;
+      title: string;
+      description?: string | null;
+      logo?: string | null;
+      group: 'form' | 'oauth2';
+      supportsBinding: boolean;
+      ready: boolean;
+      enabled: boolean;
+      loginFields: Array<{
+        key: string;
+        label: string;
+        type?: 'text' | 'password';
+        placeholder?: string;
+        required?: boolean;
+        defaultValue?: string;
+      }>;
+      bound: boolean;
+      identifier: string | null;
+      boundAt: string | null;
+      displayName?: string | null;
+      avatar?: string | null;
+      unionId?: string | null;
+    }>
+  >([]);
+  const [pluginBindOpen, setPluginBindOpen] = useState<string | null>(null);
+  const [pluginBindFields, setPluginBindFields] = useState<Record<string, string>>({});
+  const [pluginBindSaving, setPluginBindSaving] = useState(false);
 
   // 登录设备
   const [sessions, setSessions] = useState<SessionItem[] | null>(null);
@@ -380,16 +412,15 @@ export default function UcProfile({
         setLdapEnabled(Boolean(data?.ldapEnabled));
         setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
         setSocialProviders(Array.isArray(data?.socialProviders) ? data.socialProviders : []);
-        setOauthNames(
-          Array.isArray(data?.oauthProviders)
-            ? Object.fromEntries(
-                (data.oauthProviders as Array<{ slug: string; displayName: string }>).map((p) => [
-                  p.slug,
-                  p.displayName,
-                ])
-              )
-            : {}
-        );
+        setPluginProviders(Array.isArray(data?.pluginProviders) ? data.pluginProviders : []);
+        const names: Record<string, string> = {};
+        for (const item of (data?.oauthProviders ?? []) as Array<{ slug: string; displayName: string }>) {
+          names[item.slug] = item.displayName;
+        }
+        for (const item of (data?.pluginProviders ?? []) as Array<{ id: string; title: string }>) {
+          names[item.id] = item.title;
+        }
+        setOauthNames(names);
       })
       .catch(() => {})
       .finally(() => setLdapLoading(false));
@@ -655,16 +686,15 @@ export default function UcProfile({
       setLdapEnabled(Boolean(data?.ldapEnabled));
       setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
       setSocialProviders(Array.isArray(data?.socialProviders) ? data.socialProviders : []);
-      setOauthNames(
-        Array.isArray(data?.oauthProviders)
-          ? Object.fromEntries(
-              (data.oauthProviders as Array<{ slug: string; displayName: string }>).map((p) => [
-                p.slug,
-                p.displayName,
-              ])
-            )
-          : {}
-      );
+      setPluginProviders(Array.isArray(data?.pluginProviders) ? data.pluginProviders : []);
+      const names: Record<string, string> = {};
+      for (const item of (data?.oauthProviders ?? []) as Array<{ slug: string; displayName: string }>) {
+        names[item.slug] = item.displayName;
+      }
+      for (const item of (data?.pluginProviders ?? []) as Array<{ id: string; title: string }>) {
+        names[item.id] = item.title;
+      }
+      setOauthNames(names);
     }
   }
 
@@ -725,6 +755,32 @@ export default function UcProfile({
       setSocialMsg({ ok: false, text: err instanceof Error ? err.message : '解绑失败 请稍后重试' });
     }
     setSocialRemoving(null);
+  }
+
+  async function bindPluginForm(
+    e: React.FormEvent,
+    provider: { id: string; title: string }
+  ) {
+    e.preventDefault();
+    if (pluginBindSaving) return;
+    setSocialMsg(null);
+    setPluginBindSaving(true);
+    try {
+      const res = await fetch('/api/profile/identities/plugin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: provider.id, fields: pluginBindFields }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '绑定失败');
+      setPluginBindOpen(null);
+      setPluginBindFields({});
+      await refreshLdapBindings();
+      setSocialMsg({ ok: true, text: `${provider.title} 绑定成功 之后可直接用该登录方式登录当前账号` });
+    } catch (err) {
+      setSocialMsg({ ok: false, text: err instanceof Error ? err.message : '绑定失败 请稍后重试' });
+    }
+    setPluginBindSaving(false);
   }
 
   async function refreshPasskeys() {
@@ -1704,13 +1760,18 @@ export default function UcProfile({
             </h2>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] ${
-                socialProviders.some((item) => item.bound)
+                socialProviders.some((item) => item.bound) ||
+                pluginProviders.some((item) => item.bound)
                   ? 'bg-primary/10 text-primary'
                   : 'bg-bg-secondary text-fg-muted'
               }`}
             >
-              {socialProviders.some((item) => item.bound)
-                ? `已绑定 ${socialProviders.filter((item) => item.bound).length}`
+              {socialProviders.some((item) => item.bound) ||
+              pluginProviders.some((item) => item.bound)
+                ? `已绑定 ${
+                    socialProviders.filter((item) => item.bound).length +
+                    pluginProviders.filter((item) => item.bound).length
+                  }`
                 : '未绑定'}
             </span>
           </div>
@@ -1730,11 +1791,13 @@ export default function UcProfile({
             </p>
           )}
 
-          {socialProviders.length === 0 ? (
+          {socialProviders.length === 0 && pluginProviders.length === 0 ? (
             <p className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
               站点暂未配置可用的第三方登录方式 如需绑定请联系站长在后台身份认证中配置
             </p>
           ) : (
+            <>
+              {socialProviders.length > 0 && (
             <div className="space-y-2">
               {socialProviders.map((provider) => (
                 <div
@@ -1817,6 +1880,139 @@ export default function UcProfile({
                 </div>
               ))}
             </div>
+              )}
+
+              {pluginProviders.length > 0 && (
+                <div className={socialProviders.length > 0 ? 'mt-5' : ''}>
+                  <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+                    <Server className="h-3.5 w-3.5" />
+                    插件登录方式
+                  </p>
+                  <div className="space-y-2">
+                    {pluginProviders.map((provider) => (
+                      <div
+                        key={provider.id}
+                        className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 transition-colors duration-200 hover:bg-bg-secondary/70"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-bg">
+                              {provider.bound && provider.avatar ? (
+                                <img
+                                  src={provider.avatar}
+                                  alt={provider.displayName || provider.title}
+                                  className="h-full w-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : provider.logo ? (
+                                <img
+                                  src={provider.logo}
+                                  alt={provider.title}
+                                  className="h-5 w-5 rounded-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                <Server className="h-4 w-4 text-fg-muted" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                                <span className="truncate">
+                                  {provider.bound && provider.displayName
+                                    ? provider.displayName
+                                    : provider.title}
+                                </span>
+                                {provider.bound ? (
+                                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                                    已绑定
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                                    未绑定
+                                  </span>
+                                )}
+                              </p>
+                              <p className="mt-0.5 truncate text-xs text-fg-muted">
+                                {provider.bound
+                                  ? `${provider.title}${provider.identifier ? ` · 标识 ${provider.identifier}` : ''}`
+                                  : provider.group === 'oauth2'
+                                    ? '授权后即可绑定到当前账号'
+                                    : '填写该登录方式的账号信息完成绑定'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="shrink-0">
+                            {provider.bound ? (
+                              <button
+                                type="button"
+                                onClick={() => unbindSocial(provider.id)}
+                                disabled={socialRemoving !== null}
+                                className={BTN_OUTLINE}
+                              >
+                                <LogOut className="h-4 w-4" />
+                                {socialRemoving === provider.id ? '处理中...' : '解除绑定'}
+                              </button>
+                            ) : provider.group === 'oauth2' ? (
+                              <a
+                                href={`/api/auth/plugin/${provider.slug}/${provider.key}/start?bind=1`}
+                                className={BTN_OUTLINE}
+                              >
+                                <Link2 className="h-4 w-4" />
+                                绑定
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPluginBindOpen(pluginBindOpen === provider.id ? null : provider.id);
+                                  setPluginBindFields({});
+                                }}
+                                className={BTN_OUTLINE}
+                              >
+                                <Link2 className="h-4 w-4" />
+                                {pluginBindOpen === provider.id ? '取消' : '绑定'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {pluginBindOpen === provider.id && !provider.bound && provider.group === 'form' && (
+                          <form
+                            onSubmit={(e) => bindPluginForm(e, provider)}
+                            className="mt-3 space-y-2 border-t border-line pt-3 anim-fade-in"
+                          >
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              {provider.loginFields.map((field) => (
+                                <input
+                                  key={field.key}
+                                  type={field.type === 'password' ? 'password' : 'text'}
+                                  value={pluginBindFields[field.key] ?? field.defaultValue ?? ''}
+                                  onChange={(e) =>
+                                    setPluginBindFields((prev) => ({
+                                      ...prev,
+                                      [field.key]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={field.placeholder || field.label}
+                                  required={field.required !== false}
+                                  className={INPUT_CLS}
+                                />
+                              ))}
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={pluginBindSaving}
+                              className={BTN_PRIMARY}
+                            >
+                              {pluginBindSaving ? '绑定中...' : '确认绑定'}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </section>
         </>

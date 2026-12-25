@@ -13,6 +13,11 @@ import {
 } from '@/lib/social-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { serializeProfileSnapshot, parseProfileSnapshot } from '@/lib/identity-profile';
+import { bootPlugins } from '@/lib/plugin/engine';
+import {
+  buildPluginAuthIdentityProvider,
+  listEffectivePluginAuthProviders,
+} from '@/lib/plugin/auth-providers';
 
 /** 从第三方 / LDAP 资料快照中提取展示用的名称与头像 */
 function extractProfileSummary(raw?: string | null): {
@@ -87,22 +92,59 @@ export async function GET() {
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const site = await getSiteSetting();
+  await bootPlugins();
   const socialKeys = SOCIAL_SIGNIN_PROVIDERS.map((item) => buildSocialIdentityProvider(item.id));
-  const [identities, oauthProviders, socialIdentities] = await Promise.all([
-    db.identity.findMany({
-      where: { userId, provider: 'LDAP' },
-      select: { identifier: true, createdAt: true, lastUsedAt: true },
-      orderBy: { createdAt: 'desc' },
-    }),
-    db.oAuthProvider.findMany({
-      select: { slug: true, displayName: true },
-      orderBy: { createdAt: 'asc' },
-    }).catch(() => []),
-    db.identity.findMany({
-      where: { userId, provider: { in: socialKeys } },
-      select: { provider: true, identifier: true, createdAt: true, profileData: true },
-    }),
-  ]);
+  const [identities, oauthProviders, socialIdentities, pluginIdentities, effectivePlugins] =
+    await Promise.all([
+      db.identity.findMany({
+        where: { userId, provider: 'LDAP' },
+        select: { identifier: true, createdAt: true, lastUsedAt: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+      db.oAuthProvider.findMany({
+        select: { slug: true, displayName: true },
+        orderBy: { createdAt: 'asc' },
+      }).catch(() => []),
+      db.identity.findMany({
+        where: { userId, provider: { in: socialKeys } },
+        select: { provider: true, identifier: true, createdAt: true, profileData: true },
+      }),
+      db.identity.findMany({
+        where: { userId, provider: { startsWith: 'PLUGIN_' } },
+        select: { provider: true, identifier: true, createdAt: true, profileData: true },
+      }),
+      listEffectivePluginAuthProviders(),
+    ]);
+
+  const pluginIdentityMap = new Map(pluginIdentities.map((item) => [item.provider, item] as const));
+  // 个人中心只展示：已绑定的（可解绑）或 已启用+配置齐全+支持绑定的
+  const pluginProviders = effectivePlugins
+    .map((item) => {
+      const identityProvider = buildPluginAuthIdentityProvider(item.pluginSlug, item.key);
+      const bound = pluginIdentityMap.get(identityProvider);
+      const summary = bound ? extractProfileSummary(bound.profileData) : null;
+      return {
+        id: item.id,
+        slug: item.pluginSlug,
+        key: item.key,
+        title: item.def.title,
+        description: item.def.description ?? null,
+        logo: item.def.logo ?? null,
+        group: item.group,
+        supportsBinding: item.def.supportsBinding === true,
+        ready: item.ready,
+        enabled: item.enabled,
+        loginFields: item.group === 'form' ? item.loginFields : [],
+        bound: Boolean(bound),
+        identifier: bound?.identifier ?? null,
+        boundAt: bound?.createdAt ?? null,
+        displayName: summary?.name ?? null,
+        avatar: summary?.avatar ?? null,
+        unionId: summary?.unionId ?? null,
+      };
+    })
+    .filter((item) => item.bound || (item.enabled && item.ready && item.supportsBinding))
+    .sort((a, b) => Number(b.bound) - Number(a.bound));
 
   const socialBoundMap = new Map(
     socialIdentities.map((item) => [item.provider, item] as const)
@@ -131,6 +173,8 @@ export async function GET() {
     oauthProviders,
     // 内置第三方账号绑定状态
     socialProviders,
+    // 插件提供的登录方式绑定状态
+    pluginProviders,
   });
 }
 

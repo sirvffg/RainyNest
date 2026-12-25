@@ -29,6 +29,8 @@ export interface BridgeTicketEntry {
   provider: string;
   profile: SocialProfile;
   returnTo: string;
+  /** 插件提供的 OAuth2 登录方式：存在时由宿主按插件登录方式解析本地账号 */
+  plugin?: { slug: string; key: string };
   expiresAt: number;
 }
 
@@ -97,7 +99,8 @@ export function consumeSocialState(state: string): StateEntry | null {
 export function createBridgeTicket(
   provider: string,
   profile: SocialProfile,
-  returnTo: string
+  returnTo: string,
+  plugin?: { slug: string; key: string }
 ): string {
   prune(store.tickets);
   const ticket = crypto.randomUUID().replace(/-/g, '');
@@ -105,6 +108,7 @@ export function createBridgeTicket(
     provider,
     profile,
     returnTo: sanitizeReturnTo(returnTo),
+    plugin,
     expiresAt: Date.now() + 60_000,
   });
   return ticket;

@@ -1103,3 +1103,20 @@ model OAuthProvider {
 // ═══════════════ 内置社交登录配置（除 GitHub / Google / 微信开放平台外） ═══════════════
 
 // 以下字段挂在 SiteSetting 上 沿用身份认证页统一配置与脱敏机制
+
+// ═══════════════ 插件提供的登录方式状态 ═══════════════
+
+// 插件通过 ctx.authProviders.register 声明登录方式，宿主在此保存启用状态、排序与字段配置（含密钥）
+model PluginAuthProviderState {
+  id         String   @id @default(cuid())
+  pluginSlug String
+  key        String
+  enabled    Boolean  @default(false)
+  priority   Int      @default(0)
+  configJson String   @default("{}")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([pluginSlug, key])
+  @@index([pluginSlug])
+}

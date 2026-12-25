@@ -25,6 +25,11 @@ import {
   parseAttachmentScene,
 } from './attachment-scenes';
 import {
+  registerPluginAuthProvider,
+  clearPluginAuthProviders,
+  clearAllPluginAuthProviders,
+} from './auth-providers';
+import {
   registerPluginMailTemplate,
   clearPluginMailTemplates,
   clearAllPluginMailTemplates,
@@ -232,6 +237,11 @@ export async function bootPlugins(): Promise<void> {
             },
             // 附件上传场景：插件主动登记后才会出现在「设置 → 附件 → 存储 → 插件页面上传」
             attachmentScenes: createAttachmentScenesApi(dir, meta.name || dir),
+            // 登录方式：插件声明后出现在「后台 → 身份认证」与登录页 启用/配置/会话/绑定由宿主统一处理
+            authProviders: {
+              register: (def: Parameters<typeof registerPluginAuthProvider>[2]) =>
+                registerPluginAuthProvider(dir, meta.name || dir, def),
+            },
             // 服务端统一上传：与 /api/upload 同一条校验 / 存储 / 落库链路
             upload: createPluginUploadApi(),
             // 通知：登记自定义邮件模板（后台通知记录里可编辑）+ 走统一接口发送
@@ -261,6 +271,7 @@ export async function bootPlugins(): Promise<void> {
           plugins.push({ slug: dir, meta, handlers, enabled: true, config: ctx.config });
         } catch (err) {
           clearPluginAttachmentScenes(dir);
+          clearPluginAuthProviders(dir);
           console.error(`[Plugin] Failed to load ${dir}:`, err);
         }
       }
@@ -312,6 +323,10 @@ export async function bootPlugins(): Promise<void> {
                 registerPluginPageWidget(p.slug, def),
             },
             attachmentScenes: createAttachmentScenesApi(p.slug, p.meta.name || p.slug),
+            authProviders: {
+              register: (def: Parameters<typeof registerPluginAuthProvider>[2]) =>
+                registerPluginAuthProvider(p.slug, p.meta.name || p.slug, def),
+            },
             upload: createPluginUploadApi(),
             notify: {
               registerTemplate: (meta: {
@@ -353,6 +368,7 @@ export function resetPluginCache() {
   g.__rnPlugins = null;
   clearAllPluginCaptchaScenes();
   clearAllPluginAttachmentScenes();
+  clearAllPluginAuthProviders();
   clearAllPluginMailTemplates();
   for (const slug of [...g.__rnPluginSlugs ?? []]) unregisterPluginPageWidgets(slug);
   g.__rnPluginSlugs = null;
@@ -369,6 +385,7 @@ export function reloadPlugin(slug: string) {
   unregisterTasksBySource(`plugin:${slug}`);
   clearPluginCaptchaScenes(slug);
   clearPluginAttachmentScenes(slug);
+  clearPluginAuthProviders(slug);
   clearPluginMailTemplates(slug);
   unregisterPluginPageWidgets(slug);
   resetPluginCache();

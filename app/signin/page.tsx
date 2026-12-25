@@ -3,14 +3,18 @@ import { getSiteSetting } from '@/lib/site';
 import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { listPublicOAuthProviders } from '@/lib/oauth-providers';
 import { listReadySocialProviders } from '@/lib/social-providers';
+import { bootPlugins } from '@/lib/plugin/engine';
+import { listPublicPluginAuthProviders } from '@/lib/plugin/auth-providers';
 import SignInForm from './SignInForm';
 
 export const metadata = { title: '登录' };
 
 export default async function SignInPage() {
-  const [site, customOAuthProviders] = await Promise.all([
+  await bootPlugins();
+  const [site, customOAuthProviders, pluginProviders] = await Promise.all([
     getSiteSetting(),
     listPublicOAuthProviders(),
+    listPublicPluginAuthProviders(),
   ]);
   return (
     <Suspense fallback={null}>
@@ -28,6 +32,7 @@ export default async function SignInPage() {
           custom: customOAuthProviders,
           more: listReadySocialProviders(site),
         }}
+        pluginProviders={pluginProviders}
       />
     </Suspense>
   );

@@ -9,6 +9,7 @@ import {
   Info,
   KeyRound,
   Plus,
+  Server,
   Settings2,
   XCircle,
 } from 'lucide-react';
@@ -68,17 +69,35 @@ export interface CustomOAuthProviderAdminItem {
   configured: boolean;
 }
 
+export interface PluginAuthProviderAdminItem {
+  id: string;
+  slug: string;
+  key: string;
+  title: string;
+  description: string | null;
+  logo: string | null;
+  group: 'form' | 'oauth2';
+  pluginName: string;
+  enabled: boolean;
+  ready: boolean;
+  supportsBinding: boolean;
+  priority: number;
+}
+
 export default function AuthProvidersClient({
   initial,
   canEdit,
   customProviders: initialCustomProviders = [],
+  pluginProviders: initialPluginProviders = [],
 }: {
   initial: AuthProviderState;
   canEdit: boolean;
   customProviders?: CustomOAuthProviderAdminItem[];
+  pluginProviders?: PluginAuthProviderAdminItem[];
 }) {
   const [state, setState] = useState(initial);
   const [customProviders, setCustomProviders] = useState(initialCustomProviders);
+  const [pluginProviders, setPluginProviders] = useState(initialPluginProviders);
   const [saving, setSaving] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -130,6 +149,35 @@ export default function AuthProvidersClient({
     } catch (err) {
       setCustomProviders((current) =>
         current.map((item) => (item.id === id ? { ...item, enabled: prev } : item))
+      );
+      setMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
+    }
+    setSaving(null);
+  }
+
+  async function updatePluginToggle(item: PluginAuthProviderAdminItem, next: boolean) {
+    if (!canEdit || saving) return;
+    const prev = item.enabled;
+    setSaving(`plugin:${item.id}`);
+    setMsg(null);
+    setPluginProviders((current) =>
+      current.map((row) => (row.id === item.id ? { ...row, enabled: next } : row))
+    );
+    try {
+      const res = await fetch(
+        `/api/console/plugin-auth-providers/${item.slug}/${item.key}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: next }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '保存失败');
+      setMsg({ ok: true, text: next ? '登录方式已启用' : '登录方式已停用' });
+    } catch (err) {
+      setPluginProviders((current) =>
+        current.map((row) => (row.id === item.id ? { ...row, enabled: prev } : row))
       );
       setMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
     }
@@ -340,6 +388,74 @@ export default function AuthProvidersClient({
           </section>
         );
       })}
+
+      {pluginProviders.length > 0 && (
+        <section className="anim-fade-in-up space-y-2.5 overflow-hidden">
+          <div className="flex items-baseline justify-between gap-3 px-0.5">
+            <h2 className="text-sm font-semibold">插件认证</h2>
+            <p className="text-xs text-fg-muted">由已安装插件声明的登录方式 配置与会话由宿主统一管理</p>
+          </div>
+          <div className="overflow-hidden rounded-xl border border-line bg-bg shadow-sm">
+            {pluginProviders.map((item) => {
+              const href = `/console/users/auth-providers/plugin/${item.slug}/${item.key}`;
+              const rowDelay = delayIndex * 35;
+              delayIndex += 1;
+              return (
+                <div
+                  key={item.id}
+                  className="anim-fade-in-up group flex items-center gap-3 border-b border-line px-4 py-3.5 transition-colors duration-200 last:border-b-0 hover:bg-bg-secondary/50"
+                  style={{ animationDelay: `${rowDelay}ms` }}
+                >
+                  <Link href={href} className="flex min-w-0 flex-1 items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-primary/10 text-primary transition-transform duration-200 group-hover:scale-105">
+                      {item.logo ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img src={item.logo} alt="" className="h-6 w-6 rounded-full object-cover" />
+                      ) : (
+                        <Server className="h-5 w-5" />
+                      )}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium transition-colors duration-200 group-hover:text-primary">
+                          {item.title}
+                        </span>
+                        <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                          {item.group === 'oauth2' ? 'OAuth2' : '表单'} · {item.pluginName}
+                        </span>
+                        {!item.ready && (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
+                            未配置完整
+                          </span>
+                        )}
+                      </span>
+                      <span className="mt-0.5 block truncate text-xs text-fg-muted">
+                        {item.description || `插件 ${item.pluginName} 提供的登录方式`}
+                      </span>
+                    </span>
+                  </Link>
+
+                  <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+                    <Toggle
+                      checked={item.enabled}
+                      onChange={(value) => updatePluginToggle(item, value)}
+                      disabled={
+                        !canEdit || saving !== null || (!item.ready && !item.enabled)
+                      }
+                      label={item.title}
+                    />
+                    <Link href={href} className={SETTING_BTN}>
+                      <Settings2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">设置</span>
+                      <ChevronRight className="h-3 w-3 transition-transform duration-200 group-hover:translate-x-0.5 sm:hidden" />
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

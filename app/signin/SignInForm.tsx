@@ -21,7 +21,25 @@ import { startAuthentication } from '@simplewebauthn/browser';
 import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
 import { BRAND_AUTH_ICONS } from '@/lib/brand-icons';
 
-type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator';
+type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator' | 'plugin';
+
+interface PluginProviderItem {
+  id: string;
+  slug: string;
+  key: string;
+  title: string;
+  description?: string | null;
+  logo?: string | null;
+  group: 'form' | 'oauth2';
+  loginFields?: Array<{
+    key: string;
+    label: string;
+    type?: 'text' | 'password';
+    placeholder?: string;
+    required?: boolean;
+    defaultValue?: string;
+  }>;
+}
 
 /** 根据 NextAuth 返回的错误码显示中文提示 */
 function resolveError(code?: string) {
@@ -30,6 +48,26 @@ function resolveError(code?: string) {
       return '该 LDAP 账号尚未绑定本地账号，请先登录本地账号后在个人中心绑定';
     case 'LDAP_AUTO_CREATE_FAILED':
       return 'LDAP 账号自动创建失败 请检查目录返回的用户名与邮箱或联系管理员';
+    case 'PLUGIN_FIELDS_REQUIRED':
+      return '请填写完整的登录信息';
+    case 'PLUGIN_AUTH_FAILED':
+      return '插件登录验证失败 请检查账号或输入';
+    case 'PLUGIN_NOT_BOUND':
+      return '该账号尚未绑定本地账号 请先使用本地账号登录后在个人中心绑定 或联系管理员开启自动创建';
+    case 'plugin_invalid':
+      return '该插件登录方式不可用 请检查插件是否已启用';
+    case 'plugin_unavailable':
+      return '该登录方式尚未启用或配置不完整 请联系管理员';
+    case 'plugin_error':
+      return '插件登录发起失败 请稍后重试';
+    case 'plugin_state':
+      return '登录请求已过期 请重新发起';
+    case 'plugin_denied':
+      return '已取消授权或未获得授权码';
+    case 'plugin_failed':
+      return '插件登录验证失败 请稍后重试';
+    case 'plugin_bind_disabled':
+      return '该登录方式不支持在个人中心绑定';
     case 'ACCOUNT_DISABLED':
       return '账号已被禁用，无法登录';
     case 'ACCOUNT_LOCKED':
@@ -85,6 +123,7 @@ export default function SignInForm({
   passkeyEnabled = false,
   authenticatorEnabled = false,
   oauth = {},
+  pluginProviders = [],
 }: {
   mailEnabled?: boolean;
   smsEnabled?: boolean;
@@ -99,11 +138,15 @@ export default function SignInForm({
     custom?: Array<{ slug: string; displayName: string; description?: string | null; logoUrl?: string | null }>;
     more?: Array<{ id: string; title: string; icon: string }>;
   };
+  /** 插件提供的登录方式（已启用且配置齐全） */
+  pluginProviders?: PluginProviderItem[];
 }) {
   const searchParams = useSearchParams();
   const redirect = safeRedirect(searchParams.get('redirect'));
 
   const [mode, setMode] = useState<LoginMode>('password');
+  const [pluginModeId, setPluginModeId] = useState<string | null>(null);
+  const [pluginFields, setPluginFields] = useState<Record<string, Record<string, string>>>({});
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
@@ -177,12 +220,64 @@ export default function SignInForm({
   }, [smsCountdown]);
 
   // 切换登录方式时清空错误提示与双重验证状态
-  function switchMode(next: LoginMode) {
+  function switchMode(next: LoginMode, pluginId?: string) {
     setMode(next);
+    setPluginModeId(next === 'plugin' ? (pluginId ?? null) : null);
     setError('');
     setTwoFactorStep(false);
     setTwoFactorCode('');
     setTwoFactorNotice('');
+  }
+
+  // 回调地址携带的插件/社交错误码：首次进入时提示
+  useEffect(() => {
+    const code = searchParams.get('error');
+    if (code && (code.startsWith('plugin_') || code.startsWith('social_'))) {
+      setError(resolveError(code));
+    }
+  }, [searchParams]);
+
+  // 插件表单登录：宿主渲染输入字段 校验与账号策略由宿主统一处理
+  async function handlePluginLogin(e: React.FormEvent, provider: PluginProviderItem) {
+    e.preventDefault();
+    setError('');
+    const fields = pluginFields[provider.id] ?? {};
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const result = await signIn('plugin-login', {
+          providerKey: provider.id,
+          fields: JSON.stringify(fields),
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          redirect: false,
+        });
+        if (result?.error) {
+          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
+            setTwoFactorStep(true);
+            setTwoFactorCode('');
+            setTwoFactorNotice(
+              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
+                ? '请输入 Authenticator 验证器中的 6 位验证码'
+                : '验证码已发送 请查收邮箱或手机短信'
+            );
+            setError('');
+          } else if (result.code === 'TWO_FACTOR_INVALID') {
+            setTwoFactorStep(true);
+            setError('验证码错误或已过期');
+          } else {
+            setError(resolveError(result.code));
+          }
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('登录失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认登录');
   }
 
   function cancelTwoFactor() {
@@ -453,8 +548,21 @@ export default function SignInForm({
       oauth?.google ||
       oauth?.wechat ||
       (oauth?.custom && oauth.custom.length > 0) ||
-      (oauth?.more && oauth.more.length > 0)
+      (oauth?.more && oauth.more.length > 0) ||
+      pluginProviders.length > 0
   );
+  const selectedPlugin = pluginProviders.find(
+    (item) => item.group === 'form' && item.id === pluginModeId
+  );
+  const pluginLoginFields = selectedPlugin?.loginFields ?? [];
+  const pluginFormValues = selectedPlugin
+    ? Object.fromEntries(
+        pluginLoginFields.map((field) => [
+          field.key,
+          pluginFields[selectedPlugin.id]?.[field.key] ?? field.defaultValue ?? '',
+        ])
+      )
+    : {};
 
   // 鼠标滚轮纵向滚动转为横向滑动
   useEffect(() => {
@@ -831,9 +939,83 @@ export default function SignInForm({
             </form>
           )}
 
+          {mode === 'plugin' && selectedPlugin && (
+            <form onSubmit={(e) => handlePluginLogin(e, selectedPlugin)} className="mt-6 space-y-4">
+              {selectedPlugin.description && (
+                <p className="text-xs text-fg-muted">{selectedPlugin.description}</p>
+              )}
+              {twoFactorStep ? (
+                <>
+                  <div className="relative">
+                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    <input
+                      type="text"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 位验证码"
+                      required
+                      inputMode="numeric"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      className={inputBase}
+                    />
+                  </div>
+                  <p className="text-xs text-fg-muted">
+                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
+                  </p>
+                </>
+              ) : (
+                pluginLoginFields.map((field) => (
+                  <div key={field.key} className="relative">
+                    {field.type === 'password' ? (
+                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    ) : (
+                      <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+                    )}
+                    <input
+                      type={field.type === 'password' ? 'password' : 'text'}
+                      value={pluginFormValues[field.key] ?? ''}
+                      onChange={(e) =>
+                        setPluginFields((prev) => ({
+                          ...prev,
+                          [selectedPlugin.id]: {
+                            ...(prev[selectedPlugin.id] ?? {}),
+                            [field.key]: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder={field.placeholder || field.label}
+                      required={field.required !== false}
+                      autoComplete={field.type === 'password' ? 'current-password' : 'username'}
+                      className={inputBase}
+                    />
+                  </div>
+                ))
+              )}
+
+              {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded bg-primary text-white text-sm font-medium transition-all duration-200 hover:bg-primary-hover active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {loading ? '登录中...' : twoFactorStep ? '验证并登录' : `${selectedPlugin.title} 登录`}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('password')}
+                className="w-full text-xs text-fg-muted transition-colors hover:text-fg"
+              >
+                返回密码登录
+              </button>
+            </form>
+          )}
+
           {(ldapEnabled || (passkeyEnabled && passkeySupported) || authenticatorEnabled || hasOAuth) &&
             mode !== 'ldap' &&
             mode !== 'authenticator' &&
+            mode !== 'plugin' &&
             !twoFactorStep && (
             <div className="mt-6">
               <div className="flex items-center gap-3">
@@ -911,6 +1093,51 @@ export default function SignInForm({
                       LDAP 登录
                     </span>
                   </button>
+                )}
+                {pluginProviders.map((provider) =>
+                  provider.group === 'oauth2' ? (
+                    <a
+                      key={provider.id}
+                      href={`/api/auth/plugin/${provider.slug}/${provider.key}/start?callbackUrl=${encodeURIComponent(redirect)}`}
+                      title={provider.description || `使用 ${provider.title} 登录`}
+                      aria-label={`使用 ${provider.title} 登录`}
+                      className="group flex shrink-0 flex-col items-center gap-1.5"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                        {provider.logo ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={provider.logo} alt="" className="h-5 w-5 rounded-full object-cover" />
+                        ) : (
+                          <Globe className="h-5 w-5" />
+                        )}
+                      </span>
+                      <span className="max-w-[72px] truncate text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                        {provider.title}
+                      </span>
+                    </a>
+                  ) : (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      onClick={() => switchMode('plugin', provider.id)}
+                      disabled={loading}
+                      title={provider.description || `使用 ${provider.title} 登录`}
+                      aria-label={`使用 ${provider.title} 登录`}
+                      className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                        {provider.logo ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={provider.logo} alt="" className="h-5 w-5 rounded-full object-cover" />
+                        ) : (
+                          <Server className="h-5 w-5" />
+                        )}
+                      </span>
+                      <span className="max-w-[72px] truncate text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                        {provider.title}
+                      </span>
+                    </button>
+                  )
                 )}
                 {oauth?.github && (
                   <button

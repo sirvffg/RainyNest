@@ -37,6 +37,17 @@ import {
 import { buildSocialIdentityProvider } from './social-providers';
 import { consumeBridgeTicket, type SocialProfile } from './social-oauth-store';
 import { serializeProfileSnapshot } from './identity-profile';
+import { bootPlugins } from './plugin/engine';
+import {
+  buildPluginAuthIdentityProvider,
+  findRegisteredPluginAuthProvider,
+  getEffectivePluginAuthProvider,
+  normalizePluginAuthProfile,
+  parsePluginAuthId,
+  type RegisteredPluginAuthProvider,
+} from './plugin/auth-providers';
+import { invalidateUserAvatarCache } from './avatar';
+import type { PluginAuthProviderProfile } from '@rainynest/plugin-types';
 import type { OAuthProvider, SiteSetting } from '@prisma/client';
 
 // 登录失败时可返回给客户端的错误码（SignInForm 据此显示中文提示）
@@ -357,6 +368,133 @@ async function resolveSocialLocalUser(
       .catch(() => {});
   }
   return local;
+}
+
+/**
+ * 插件登录方式：把插件返回的归一化资料映射到本地用户。
+ * 顺序：已绑定身份 → 同邮箱本地账号自动绑定 → 插件声明 autoCreate 时按注册默认角色创建账号。
+ * 禁止自动创建超级管理员；同一本地账号已绑定该方式其它身份时不覆盖。
+ */
+async function resolvePluginLocalUser(
+  provider: RegisteredPluginAuthProvider,
+  profile: PluginAuthProviderProfile,
+  site: SiteSetting
+): Promise<UserWithRoles | null> {
+  if (!profile.id) return null;
+  const identityProvider = buildPluginAuthIdentityProvider(provider.pluginSlug, provider.key);
+  const profileData = serializeProfileSnapshot({
+    provider: provider.id,
+    profile: {
+      ...profile,
+      pluginSlug: provider.pluginSlug,
+      pluginKey: provider.key,
+      pluginName: provider.pluginName,
+    },
+  });
+  const bound = await db.identity.findUnique({
+    where: { provider_identifier: { provider: identityProvider, identifier: profile.id } },
+    include: { user: { include: userInclude } },
+  });
+  if (bound?.user) {
+    void db.identity
+      .update({
+        where: { id: bound.id },
+        data: { lastUsedAt: new Date(), profileData },
+      })
+      .catch(() => {});
+    invalidateUserAvatarCache(bound.user.id);
+    return bound.user;
+  }
+
+  const email = profile.email?.trim().toLowerCase();
+  if (email) {
+    const local = await findUserWithRoles({ email });
+    if (local) {
+      // 本地账号已绑定该登录方式的其它身份时不自动覆盖 需先在个人中心解绑
+      const existing = await db.identity.findFirst({
+        where: { userId: local.id, provider: identityProvider },
+        select: { id: true },
+      });
+      if (existing) return null;
+      if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
+        await db.identity
+          .create({
+            data: {
+              userId: local.id,
+              provider: identityProvider,
+              identifier: profile.id,
+              authUrl: provider.id,
+              profileData,
+              lastUsedAt: new Date(),
+            },
+          })
+          .catch(() => {});
+        invalidateUserAvatarCache(local.id);
+      }
+      return local;
+    }
+  }
+
+  // 未匹配到本地账号：仅插件显式声明 autoCreate 时自动建号（授予注册默认角色 不允许管理员）
+  if (provider.def.autoCreate !== true || !email) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  const configuredRole = (site.defaultRegisterRole || 'viewer').trim();
+  const roleName = configuredRole && configuredRole !== 'administrator' ? configuredRole : 'viewer';
+  let role = await db.role.findUnique({ where: { name: roleName }, select: { id: true } });
+  if (!role && roleName !== 'viewer') {
+    role = await db.role.findUnique({ where: { name: 'viewer' }, select: { id: true } });
+  }
+  if (!role) return null;
+  const reserved = parseReservedNames(site.reservedUsernames);
+  const baseRaw = (email.split('@')[0] || profile.name || provider.key)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 24);
+  const base = USERNAME_RE.test(baseRaw) ? baseRaw : `user_${provider.key}`;
+  let username = base;
+  let created: UserWithRoles | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (reserved.has(username.toLowerCase())) {
+      username = `${base}${Math.floor(Math.random() * 9000 + 1000)}`;
+      continue;
+    }
+    const taken = await db.user.findUnique({ where: { username }, select: { id: true } });
+    if (taken) {
+      username = `${base}${Math.floor(Math.random() * 9000 + 1000)}`;
+      continue;
+    }
+    try {
+      created = await db.user.create({
+        data: {
+          username,
+          email,
+          displayName: (profile.name || username).trim().slice(0, 50),
+          emailVerified: new Date(),
+          status: 'ENABLED',
+          bio: `由 ${provider.def.title} 自动创建`,
+          roles: { create: [{ roleId: role.id }] },
+        },
+        include: userInclude,
+      });
+      break;
+    } catch {
+      username = `${base}${Math.floor(Math.random() * 9000 + 1000)}`;
+    }
+  }
+  if (!created) return null;
+  await db.identity
+    .create({
+      data: {
+        userId: created.id,
+        provider: identityProvider,
+        identifier: profile.id,
+        authUrl: provider.id,
+        profileData,
+        lastUsedAt: new Date(),
+      },
+    })
+    .catch(() => {});
+  return created;
 }
 
 /** OAuth 登录：把第三方账号映射到本地用户（找不到则由 signIn 回调拒绝） */
@@ -872,7 +1010,61 @@ function buildProviders(
     }),
   ];
 
-  // 内置社交登录桥接：回调路由校验第三方后签发一次性票据 由此换取 NextAuth 会话
+  // 插件提供的表单登录方式：宿主渲染表单 校验由插件 verify 回调完成 会话与策略由宿主统一处理
+  providers.push(
+    Credentials({
+      id: 'plugin-login',
+      name: '插件登录',
+      credentials: { providerKey: {}, fields: {}, twoFactorCode: {}, captchaCode: {}, captchaTurnstileToken: {} },
+      authorize: async (credentials) => {
+        const providerKey = typeof credentials?.providerKey === 'string' ? credentials.providerKey : '';
+        const parsed = parsePluginAuthId(providerKey);
+        if (!parsed) return null;
+        await bootPlugins();
+        const provider = await getEffectivePluginAuthProvider(parsed.slug, parsed.key);
+        if (!provider || provider.group !== 'form' || !provider.enabled || !provider.ready) return null;
+        await assertLoginCaptcha(credentials);
+
+        let fields: Record<string, string> = {};
+        try {
+          const raw = JSON.parse(String(credentials?.fields ?? '{}'));
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            for (const field of provider.loginFields) {
+              const value = (raw as Record<string, unknown>)[field.key];
+              if (typeof value === 'string') fields[field.key] = value;
+            }
+          }
+        } catch {
+          return null;
+        }
+        for (const field of provider.loginFields) {
+          if (field.required !== false && !String(fields[field.key] ?? '').trim()) {
+            throw new LoginError('PLUGIN_FIELDS_REQUIRED');
+          }
+        }
+        let rawProfile: PluginAuthProviderProfile | null = null;
+        try {
+          rawProfile = await provider.def.verify!({
+            fields,
+            config: provider.config,
+            action: 'login',
+          });
+        } catch (err) {
+          console.warn(`[PluginAuth] ${provider.id} 登录校验异常：`, err);
+        }
+        const profile = normalizePluginAuthProfile(rawProfile);
+        if (!profile) throw new LoginError('PLUGIN_AUTH_FAILED');
+        const local = await resolvePluginLocalUser(provider, profile, site);
+        if (!local) throw new LoginError('PLUGIN_NOT_BOUND');
+        assertAccountUsable(local);
+        const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+        void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+        return withLoginMethod(local, second ? `${provider.id}+${second}` : provider.id);
+      },
+    }) as NextAuthConfig['providers'][number],
+  );
+
+  // 第三方登录桥接（内置社交 / 自定义 OAuth2 / 插件 OAuth2）：回调路由校验第三方后签发一次性票据 由此换取 NextAuth 会话
   providers.push(
     Credentials({
       id: 'social-bridge',
@@ -883,7 +1075,16 @@ function buildProviders(
         if (!ticket) return null;
         const entry = consumeBridgeTicket(ticket);
         if (!entry) return null;
-        const local = await resolveSocialLocalUser(entry.provider, entry.profile);
+        let local: UserWithRoles | null;
+        if (entry.plugin) {
+          await bootPlugins();
+          const meta = findRegisteredPluginAuthProvider(entry.plugin.slug, entry.plugin.key);
+          const profile = normalizePluginAuthProfile(entry.profile);
+          if (!meta || !profile) return null;
+          local = await resolvePluginLocalUser(meta, profile, site);
+        } else {
+          local = await resolveSocialLocalUser(entry.provider, entry.profile);
+        }
         if (!local) return null;
         try {
           assertAccountUsable(local);
