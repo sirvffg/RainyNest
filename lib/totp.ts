@@ -24,16 +24,24 @@ export function buildTotpUri(options: { secret: string; label: string; issuer?: 
   return buildTotp(options).toString();
 }
 
-/** 校验 6 位 TOTP 验证码 允许前后各 1 个时间窗口的时钟偏差 */
-export function verifyTotpCode(secret: string, rawCode: string): boolean {
+/** 校验 6 位 TOTP 验证码 允许前后各 1 个时间窗口的时钟偏差；返回命中的时间步（用于防重放） */
+export function verifyTotpCodeStep(secret: string, rawCode: string): number | null {
   const token = (rawCode || '').replace(/\D/g, '');
-  if (token.length !== 6) return false;
+  if (token.length !== 6) return null;
   try {
     const totp = buildTotp({ secret, label: 'verify' });
-    return totp.validate({ token, window: 1 }) !== null;
+    const delta = totp.validate({ token, window: 1 });
+    if (delta === null) return null;
+    const period = totp.period || 30;
+    return Math.floor(Date.now() / 1000 / period) + delta;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** 校验 6 位 TOTP 验证码 允许前后各 1 个时间窗口的时钟偏差 */
+export function verifyTotpCode(secret: string, rawCode: string): boolean {
+  return verifyTotpCodeStep(secret, rawCode) !== null;
 }
 
 /** 生成可直接用于 img src 的二维码 Data URL */

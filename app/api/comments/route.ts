@@ -268,7 +268,8 @@ export async function POST(req: NextRequest) {
         req.cookies.get(CAPTCHA_COOKIE)?.value,
         config.captcha.type,
         parsed.data.captchaCode || '',
-        config.captcha.ignoreCase
+        config.captcha.ignoreCase,
+        'comment'
       );
       if (err) return NextResponse.json({ error: err }, { status: 400 });
     }

@@ -1,6 +1,6 @@
 // lib/comment/captcha.ts — 图形/算术验证码（签名 Cookie 存储，无服务端会话）与 Turnstile 校验
 import 'server-only';
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { CommentCaptchaType } from './types';
 
 const SECRET = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || 'rainynest-comment-captcha';
@@ -98,12 +98,31 @@ export function createCaptcha(
   };
 }
 
-/** 把答案写入签名 token（Cookie 值）；保留原始大小写，校验时按配置决定是否忽略 */
-export function signCaptchaToken(type: CommentCaptchaType, answer: string): string {
+/** 把答案写入签名 token（Cookie 值）；绑定场景并带一次性随机标识 */
+export function signCaptchaToken(
+  type: CommentCaptchaType,
+  answer: string,
+  scene = 'comment'
+): string {
   const payload = Buffer.from(
-    JSON.stringify({ t: type, a: answer, exp: Date.now() + CAPTCHA_TTL_MS })
+    JSON.stringify({
+      t: type,
+      a: answer,
+      s: scene,
+      n: randomBytes(12).toString('base64url'),
+      exp: Date.now() + CAPTCHA_TTL_MS,
+    })
   ).toString('base64url');
   return `${payload}.${sign(payload)}`;
+}
+
+// 进程内记录已成功消费的验证码随机标识（一次性使用，防止同一答案重复提交）
+const usedCaptchaTokens = new Map<string, number>();
+
+function pruneUsedCaptchaTokens(now: number) {
+  for (const [nonce, exp] of usedCaptchaTokens) {
+    if (exp <= now) usedCaptchaTokens.delete(nonce);
+  }
 }
 
 /** 校验用户输入与 Cookie token；返回错误文案或 null */
@@ -111,14 +130,15 @@ export function verifyCaptchaToken(
   token: string | undefined,
   type: CommentCaptchaType,
   input: string,
-  ignoreCase: boolean
+  ignoreCase: boolean,
+  expectedScene = 'comment'
 ): string | null {
   if (!token) return '验证码已过期 请刷新后重试';
   const [payload, signature] = token.split('.');
   if (!payload || !signature || !safeEqual(sign(payload), signature)) {
     return '验证码已过期 请刷新后重试';
   }
-  let data: { t?: string; a?: string; exp?: number };
+  let data: { t?: string; a?: string; exp?: number; s?: string; n?: string };
   try {
     data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
   } catch {
@@ -126,10 +146,18 @@ export function verifyCaptchaToken(
   }
   if (!data.exp || data.exp < Date.now()) return '验证码已过期 请刷新后重试';
   if (data.t !== type) return '验证码已失效 请刷新后重试';
+  // 场景绑定：不同业务场景签发的 token 不能互相通用
+  if ((data.s || '') !== expectedScene) return '验证码已失效 请刷新后重试';
+  if (!data.n) return '验证码已失效 请刷新后重试';
+  const now = Date.now();
+  pruneUsedCaptchaTokens(now);
+  if (usedCaptchaTokens.has(data.n)) return '验证码已失效 请刷新后重试';
+  if (data.exp < now) return '验证码已过期 请刷新后重试';
   const raw = String(data.a ?? '');
   const expected = ignoreCase ? raw.toLowerCase() : raw;
   const actual = ignoreCase ? input.trim().toLowerCase() : input.trim();
   if (!actual || actual !== expected) return '验证码不正确';
+  usedCaptchaTokens.set(data.n, data.exp);
   return null;
 }
 

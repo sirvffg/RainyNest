@@ -108,3 +108,38 @@ export async function revokeAllSessions(userId: string, exceptToken?: string): P
   });
   return result.count;
 }
+
+/** 按 session token 下线当前会话（退出登录时调用） */
+export async function revokeSessionByToken(token: string): Promise<number> {
+  if (!token) return 0;
+  const result = await db.session.deleteMany({ where: { token } });
+  return result.count;
+}
+
+/**
+ * 验证 JWT 中携带的会话是否仍然有效：
+ * Session 记录存在且未过期、归属一致、用户仍为 ENABLED 且未被锁定。
+ */
+export async function validateActiveSession(
+  sessionToken: string | null | undefined,
+  userId: string | null | undefined
+): Promise<boolean> {
+  if (!sessionToken || !userId) return false;
+  try {
+    const session = await db.session.findUnique({
+      where: { token: sessionToken },
+      select: { userId: true, expiresAt: true },
+    });
+    if (!session || session.userId !== userId) return false;
+    if (session.expiresAt.getTime() <= Date.now()) return false;
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: { status: true, lockedUntil: true },
+    });
+    if (!user || user.status !== 'ENABLED') return false;
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}

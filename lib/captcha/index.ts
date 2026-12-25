@@ -100,9 +100,12 @@ export function isCaptchaConfigured(site: SiteSetting): boolean {
   return true;
 }
 
-/** 场景是否启用：总开关 + 已完成配置 + 场景开关；未配置或总开关关闭时直接放行 */
+/**
+ * 场景是否启用：总开关 + 场景开关。
+ * Turnstile 密钥缺失时必须保持启用并让校验报配置错误，不能静默放行（失败关闭）。
+ */
 function sceneEnabled(site: SiteSetting, scene: string): boolean {
-  if (!site.captchaEnabled || !isCaptchaConfigured(site)) return false;
+  if (!site.captchaEnabled) return false;
   const core = CORE_SCENES.find((s) => s.id === scene);
   if (core) return Boolean(site[core.key]);
   return isCaptchaSceneRegistered(scene);
@@ -174,7 +177,7 @@ export async function issueCaptcha(scene: string): Promise<IssuedCaptcha> {
   }
 
   const { svg, answer } = createCaptcha(config.type, config.length, config.arithmeticRange);
-  return { enabled: true, type: config.type, svg, token: signCaptchaToken(config.type, answer) };
+  return { enabled: true, type: config.type, svg, token: signCaptchaToken(config.type, answer, scene) };
 }
 
 /**
@@ -208,6 +211,7 @@ export async function verifyCaptcha(options: {
     options.token || undefined,
     config.type,
     options.input,
-    !config.caseSensitive
+    !config.caseSensitive,
+    options.scene
   );
 }

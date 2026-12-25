@@ -69,6 +69,8 @@ model AuthenticatorCredential {
   createdAt     DateTime  @default(now())
   verifiedAt    DateTime?
   lastUsedAt    DateTime?
+  // 最近一次使用过的 TOTP 时间步（防同一动态码在有效窗口内重放）
+  lastUsedStep  Int?
 
   @@index([userId])
   @@index([userId, verifiedAt])
@@ -207,6 +209,8 @@ model Session {
   // 登录方式：password / ldap / email-code / sms-code / authenticator / passkey / github / google / wechat 及 +authenticator 等双重验证后缀
   loginMethod  String?
   lastActiveAt DateTime @default(now())
+  // 最近一次通过密码 / 动态码重新验证身份的时间（敏感操作二次确认用）
+  reauthAt     DateTime?
   expiresAt    DateTime
   createdAt    DateTime @default(now())
 
@@ -225,6 +229,7 @@ model VerificationCode {
   code      String
   expiresAt DateTime
   usedAt    DateTime?
+  attempts  Int       @default(0)
   createdAt DateTime  @default(now())
 
   @@index([target, purpose])

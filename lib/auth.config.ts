@@ -11,6 +11,7 @@ declare module 'next-auth' {
     permissions?: string[];
     forbidConsole?: boolean;
   }
+  // 会话中暴露的字段（含当前设备 sessionToken）
   interface Session {
     user: {
       id?: string;
@@ -48,8 +49,9 @@ export const authConfig = {
   callbacks: {
     session: ({ session, token }) => {
       if (session.user) {
-        const u = session.user as { id?: string };
+        const u = session.user as { id?: string; sessionToken?: string };
         u.id = token.sub ?? u.id;
+        u.sessionToken = token.sessionToken;
         session.user.username = token.username;
         session.user.roles = token.roles;
         session.user.permissions = token.permissions;

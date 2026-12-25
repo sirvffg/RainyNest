@@ -18,7 +18,7 @@ import { isMailChannelEnabled, isSmsChannelEnabled } from './notify/inbox';
 import { verifyCaptcha, CAPTCHA_COOKIE } from './captcha';
 import { authenticateLdap, getLdapIdentityKey, type LdapProfile } from './ldap';
 import { parseReservedNames, USERNAME_RE } from './username';
-import { verifyTotpCode } from './totp';
+import { verifyTotpCodeStep } from './totp';
 import { verifyAuthenticationResponse } from '@simplewebauthn/server';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/types';
 import {
@@ -29,7 +29,26 @@ import {
   resolveWebAuthnContext as resolveWebAuthnHeaders,
   type PasskeyChallengePayload,
 } from './passkey';
-import { createSession } from './session-store';
+import {
+  createSession,
+  revokeSessionByToken,
+  validateActiveSession,
+} from './session-store';
+import {
+  isEmailTaken,
+  isUsernameHistoryTaken,
+  isUsernameTaken,
+  normalizeEmail,
+  resolveUserIdByEmail,
+  resolveUserIdByIdentifier,
+} from './user-lookup';
+import {
+  clearLoginThrottle,
+  clearUserLoginFailures,
+  isLoginThrottled,
+  recordLoginThrottleFailure,
+  recordUserLoginFailure,
+} from './login-guard';
 import {
   buildOAuthIdentityProvider,
   listActiveOAuthProviders,
@@ -71,6 +90,20 @@ async function findUserWithRoles(where: { id: string } | { username: string } | 
   return db.user.findUnique({ where, include: userInclude });
 }
 
+/** 按邮箱查用户（忽略大小写） */
+async function findUserByEmail(email: string): Promise<UserWithRoles | null> {
+  const id = await resolveUserIdByEmail(email);
+  if (!id) return null;
+  return db.user.findUnique({ where: { id }, include: userInclude });
+}
+
+/** 按登录标识（用户名或邮箱）查用户（忽略大小写） */
+async function findUserByIdentifier(raw: string): Promise<UserWithRoles | null> {
+  const id = await resolveUserIdByIdentifier(raw);
+  if (!id) return null;
+  return db.user.findUnique({ where: { id }, include: userInclude });
+}
+
 /** 把数据库用户转换为 NextAuth 用户对象 */
 function toAuthUser(user: UserWithRoles) {
   const roleNames = user.roles.map((ur) => ur.role.name);
@@ -101,29 +134,34 @@ function assertAccountUsable(user: UserWithRoles) {
 function loadActiveAuthenticators(userId: string) {
   return db.authenticatorCredential.findMany({
     where: { userId, verifiedAt: { not: null }, secret: { not: null } },
-    select: { id: true, secret: true },
+    select: { id: true, secret: true, lastUsedStep: true },
   });
 }
 
-/** 校验动态码是否匹配任一已绑定的 Authenticator 验证器 */
-function matchAuthenticatorCode(
-  credentials: Array<{ id: string; secret: string | null }>,
+/**
+ * 校验动态码是否匹配任一已绑定的 Authenticator 验证器，并原子消费时间步防止重放。
+ * 同一时间步的动态码只能成功使用一次；并发请求只有一个能通过。
+ */
+async function matchAuthenticatorCode(
+  credentials: Array<{ id: string; secret: string | null; lastUsedStep: number | null }>,
   code: string
-): { id: string } | null {
+): Promise<{ id: string } | null> {
   if (!code) return null;
   for (const credential of credentials) {
-    if (credential.secret && verifyTotpCode(credential.secret, code)) {
-      return { id: credential.id };
-    }
+    if (!credential.secret) continue;
+    const step = verifyTotpCodeStep(credential.secret, code);
+    if (step === null) continue;
+    if (credential.lastUsedStep !== null && step <= credential.lastUsedStep) continue;
+    const updated = await db.authenticatorCredential.updateMany({
+      where: {
+        id: credential.id,
+        OR: [{ lastUsedStep: null }, { lastUsedStep: { lt: step } }],
+      },
+      data: { lastUsedStep: step, lastUsedAt: new Date() },
+    });
+    return updated.count === 1 ? { id: credential.id } : null;
   }
   return null;
-}
-
-/** 记录验证器最近使用时间（失败不影响登录） */
-function touchAuthenticator(id: string) {
-  void db.authenticatorCredential
-    .update({ where: { id }, data: { lastUsedAt: new Date() } })
-    .catch(() => {});
 }
 
 /** 给认证用户附加登录方式 供登录设备记录展示 */
@@ -144,9 +182,11 @@ async function assertLoginTwoFactor(
     if (credentials.length > 0) {
       const code = typeof rawCode === 'string' ? rawCode.trim() : '';
       if (!code) throw new LoginError('TWO_FACTOR_AUTHENTICATOR_REQUIRED');
-      const matched = matchAuthenticatorCode(credentials, code);
-      if (!matched) throw new LoginError('TWO_FACTOR_INVALID');
-      touchAuthenticator(matched.id);
+      const matched = await matchAuthenticatorCode(credentials, code);
+      if (!matched) {
+        await recordUserLoginFailure(user.id);
+        throw new LoginError('TWO_FACTOR_INVALID');
+      }
       return 'authenticator';
     }
   }
@@ -176,7 +216,10 @@ async function assertLoginTwoFactor(
   }
 
   const ok = await verifyCode({ target, channel, purpose: 'LOGIN', code });
-  if (!ok) throw new LoginError('TWO_FACTOR_INVALID');
+  if (!ok) {
+    await recordUserLoginFailure(user.id);
+    throw new LoginError('TWO_FACTOR_INVALID');
+  }
   return channel === 'EMAIL' ? 'email' : 'sms';
 }
 
@@ -191,7 +234,7 @@ async function readCaptchaCookie(): Promise<string | undefined> {
   }
 }
 
-/** 登录场景人机验证：开启后所有登录方式都必须先通过验证 */
+/** 登录场景人机验证：开启后凭据类登录方式（密码 / LDAP / 验证码 / 验证器 / 插件表单）必须先通过验证 */
 async function assertLoginCaptcha(credentials?: Partial<Record<string, unknown>>): Promise<void> {
   const meta = await readRequestMeta();
   const captchaError = await verifyCaptcha({

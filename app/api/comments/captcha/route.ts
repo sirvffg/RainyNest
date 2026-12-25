@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
     length: config.captcha.length,
     svg: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
   });
-  res.cookies.set(CAPTCHA_COOKIE, signCaptchaToken(config.captcha.type, answer), {
+  res.cookies.set(CAPTCHA_COOKIE, signCaptchaToken(config.captcha.type, answer, 'comment'), {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
