@@ -2,6 +2,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { auth } from '@/lib/auth';
+import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { buildAuthProviderState } from '../state';
 import { isProviderKey, PROVIDER_MAP } from '../meta';
@@ -36,10 +37,27 @@ export default async function AuthProviderDetailPage({ params }: Params) {
     if (field.secret) {
       hasSecret[field.key] = Boolean(raw);
       values[field.key] = '';
+    } else if (field.type === 'switch') {
+      values[field.key] = raw === true ? 'true' : 'false';
+    } else if (typeof raw === 'string') {
+      values[field.key] = raw;
     } else {
-      values[field.key] = typeof raw === 'string' ? raw : '';
+      values[field.key] = field.defaultValue ?? '';
     }
   }
+
+  // 角色下拉：供 LDAP 自动创建默认角色选择 排除超级管理员
+  const needsRoles = (meta.fields ?? []).some((field) => field.optionsSource === 'roles');
+  const roleOptions = needsRoles
+    ? (
+        await db.role.findMany({
+          select: { name: true, displayName: true },
+          orderBy: { createdAt: 'asc' },
+        })
+      )
+        .filter((role) => role.name !== 'administrator')
+        .map((role) => ({ value: role.name, label: `${role.displayName}（${role.name}）` }))
+    : [];
 
   return (
     <AuthProviderDetailClient
@@ -50,6 +68,7 @@ export default async function AuthProviderDetailPage({ params }: Params) {
       initialToggle={meta.toggleKey ? state.toggles[meta.toggleKey] : true}
       mailReady={state.mailReady}
       smsReady={state.smsReady}
+      roleOptions={roleOptions}
     />
   );
 }

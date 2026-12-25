@@ -1,4 +1,4 @@
-// lib/ldap.ts — LDAP 简单认证（bind + search）
+// lib/ldap.ts — LDAP 简单认证（bind + search）与连接测试
 // ldapjs 为可选依赖：未安装时抛出明确错误，不影响构建
 import { getSiteSetting } from './site';
 
@@ -9,7 +9,7 @@ export interface LdapProfile {
   cn?: string;
 }
 
-/** LDAP 身份在 Identity 表中的唯一标识：优先 uid 其次 mail 最后 DN */
+/** LDAP 身份在 Identity 表中的唯一标识：优先用户名属性 其次邮箱 最后 DN */
 export function getLdapIdentityKey(profile: LdapProfile): string {
   return (profile.uid || profile.mail || profile.dn || '').trim();
 }
@@ -52,6 +52,35 @@ function unbindQuietly(client: any) {
   }
 }
 
+/** 读取属性 config 归一化后的连接配置 */
+function readLdapOptions(site: {
+  ldapSearchScope?: string | null;
+  ldapUsernameAttr?: string | null;
+  ldapEmailAttr?: string | null;
+  ldapDisplayNameAttr?: string | null;
+}) {
+  return {
+    scope: site.ldapSearchScope === 'one' ? 'one' : 'sub',
+    usernameAttr: (site.ldapUsernameAttr || '').trim() || 'uid',
+    emailAttr: (site.ldapEmailAttr || '').trim() || 'mail',
+    displayNameAttr: (site.ldapDisplayNameAttr || '').trim() || 'cn',
+  };
+}
+
+/** 绑定 LDAP 服务账号（未配置 Bind DN 时匿名绑定） */
+async function bindClient(
+  client: any,
+  bindDn?: string | null,
+  bindPassword?: string | null
+) {
+  try {
+    await callLdap<boolean>((cb) => client.bind(bindDn || '', bindPassword || '', cb));
+  } catch (err) {
+    const label = bindDn ? '管理员认证失败' : '匿名认证失败';
+    throw new Error(`LDAP ${label}${bindDn ? ' 请检查 Bind DN 与密码' : ' 该服务可能不允许匿名访问'}`);
+  }
+}
+
 /**
  * 使用 LDAP 校验用户名密码。
  * 流程：服务账号 bind → 按 ldapUserFilter（含 {username}）搜索用户 DN → 用用户 DN + 密码 bind。
@@ -72,24 +101,26 @@ export async function authenticateLdap(username: string, password: string): Prom
   }
 
   const ldap = await loadLdapjs();
-  const filterTemplate = site.ldapUserFilter || '(uid={username})';
+  const { scope, usernameAttr, emailAttr, displayNameAttr } = readLdapOptions(site);
+  const filterTemplate = site.ldapUserFilter || '({usernameAttr}={username})'.replace('{usernameAttr}', usernameAttr);
   const filter = filterTemplate.replace(/\{username\}/g, escapeFilterValue(username));
 
   // ① 用服务账号（或匿名）搜索目标用户
   const searchClient = ldap.createClient({ url: site.ldapUrl, connectTimeout: 8000 });
   try {
-    if (site.ldapBindDn) {
-      await callLdap<boolean>((cb) => searchClient.bind(site.ldapBindDn as string, site.ldapBindPassword || '', cb));
-    } else {
-      await callLdap<boolean>((cb) => searchClient.bind('', '', cb));
-    }
+    await bindClient(searchClient, site.ldapBindDn, site.ldapBindPassword);
 
     const entry = await new Promise<{ dn: string; object: Record<string, any> }>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('LDAP 搜索超时')), 8000);
       let found: { dn: string; object: Record<string, any> } | null = null;
       searchClient.search(
         site.ldapBaseDn as string,
-        { filter, scope: 'sub', attributes: ['dn', 'mail', 'uid', 'cn'] },
+        {
+          filter,
+          scope,
+          attributes: [usernameAttr, emailAttr, displayNameAttr],
+          sizeLimit: 2,
+        },
         (err: Error | null, res: any) => {
           if (err) {
             clearTimeout(timer);
@@ -145,13 +176,69 @@ export async function authenticateLdap(username: string, password: string): Prom
       unbindQuietly(userClient);
     }
 
-    const mail = typeof entry.object.mail === 'string' ? entry.object.mail : undefined;
-    const uid = typeof entry.object.uid === 'string' ? entry.object.uid : undefined;
-    const cn = typeof entry.object.cn === 'string' ? entry.object.cn : undefined;
+    const pick = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = entry.object[key.toLowerCase()];
+        if (typeof value === 'string' && value.trim()) return value.trim();
+      }
+      return undefined;
+    };
+
+    const uid = pick(usernameAttr, 'uid', 'samaccountname', 'cn');
+    const mail = pick(emailAttr, 'mail');
+    const cn = pick(displayNameAttr, 'cn', 'displayname');
 
     return { dn: entry.dn, mail, uid, cn };
   } catch (err) {
     unbindQuietly(searchClient);
     throw err instanceof Error ? err : new Error('LDAP 认证失败');
+  }
+}
+
+/**
+ * 测试 LDAP 连接：服务账号 bind → 读取 Base DN 基础条目
+ * 用于后台保存前校验地址、凭据与搜索路径是否可用
+ */
+export async function testLdapConnection(opts: {
+  url: string;
+  bindDn?: string | null;
+  bindPassword?: string | null;
+  baseDn: string;
+}): Promise<{ latencyMs: number }> {
+  const ldap = await loadLdapjs();
+  const startedAt = Date.now();
+  const client = ldap.createClient({ url: opts.url, connectTimeout: 8000 });
+  try {
+    await bindClient(client, opts.bindDn, opts.bindPassword);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('LDAP 搜索超时')), 8000);
+      let found = false;
+      client.search(
+        opts.baseDn,
+        { filter: '(objectClass=*)', scope: 'base', attributes: ['dn'], sizeLimit: 1 },
+        (err: Error | null, res: any) => {
+          if (err) {
+            clearTimeout(timer);
+            reject(new Error(`LDAP 基础搜索路径不可用：${err.message}`));
+            return;
+          }
+          res.on('searchEntry', () => {
+            found = true;
+          });
+          res.on('error', (searchErr: Error) => {
+            clearTimeout(timer);
+            reject(new Error(`LDAP 基础搜索路径不可用：${searchErr.message}`));
+          });
+          res.on('end', () => {
+            clearTimeout(timer);
+            if (found) resolve();
+            else reject(new Error('LDAP 基础搜索路径不存在或无权限读取'));
+          });
+        },
+      );
+    });
+    return { latencyMs: Date.now() - startedAt };
+  } finally {
+    unbindQuietly(client);
   }
 }

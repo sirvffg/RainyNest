@@ -926,6 +926,13 @@ model SiteSetting {
   ldapBindPassword   String?
   ldapBaseDn         String?
   ldapUserFilter     String?
+  // LDAP 属性映射 / 搜索范围 / 自动创建本地账号
+  ldapSearchScope      String?
+  ldapUsernameAttr     String?
+  ldapEmailAttr        String?
+  ldapDisplayNameAttr  String?
+  ldapAutoCreate       Boolean @default(false)
+  ldapDefaultRole      String?
 
   primaryColor String? @default("#3b82f6")
 

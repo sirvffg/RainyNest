@@ -13,6 +13,7 @@ import {
   Save,
   Settings2,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import Toggle from '@/components/admin/Toggle';
 import { PROVIDER_MAP, type ProviderKey } from '../meta';
@@ -29,6 +30,7 @@ export default function AuthProviderDetailClient({
   initialToggle,
   mailReady,
   smsReady,
+  roleOptions = [],
 }: {
   providerKey: ProviderKey;
   canEdit: boolean;
@@ -37,6 +39,7 @@ export default function AuthProviderDetailClient({
   initialToggle: boolean;
   mailReady: boolean;
   smsReady: boolean;
+  roleOptions?: Array<{ value: string; label: string }>;
 }) {
   const meta = PROVIDER_MAP[providerKey];
   const Icon = PROVIDER_ICONS[providerKey];
@@ -50,6 +53,7 @@ export default function AuthProviderDetailClient({
   const [toggle, setToggle] = useState(initialToggle);
   const [savingToggle, setSavingToggle] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [origin, setOrigin] = useState('');
   const [copied, setCopied] = useState(false);
@@ -150,6 +154,30 @@ export default function AuthProviderDetailClient({
     setSavingToggle(false);
   }
 
+  async function testConnection() {
+    if (testing) return;
+    setTesting(true);
+    setMsg(null);
+    try {
+      const res = await fetch('/api/console/settings/ldap-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ldapUrl: values.ldapUrl ?? '',
+          ldapBindDn: values.ldapBindDn ?? '',
+          ldapBindPassword: values.ldapBindPassword ?? '',
+          ldapBaseDn: values.ldapBaseDn ?? '',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || 'LDAP 连接失败');
+      setMsg({ ok: true, text: `LDAP 连接成功 耗时 ${data.latencyMs ?? 0} ms` });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'LDAP 连接失败' });
+    }
+    setTesting(false);
+  }
+
   async function saveFields() {
     if (fields.length === 0 || !canEdit || savingForm) return;
     const payload: Record<string, unknown> = {};
@@ -157,7 +185,9 @@ export default function AuthProviderDetailClient({
     const nextValues = { ...values };
     for (const field of fields) {
       const raw = values[field.key] ?? '';
-      if (field.secret) {
+      if (field.type === 'switch') {
+        payload[field.key] = raw === 'true';
+      } else if (field.secret) {
         // 密钥留空表示保留数据库原值 不提交
         if (raw.trim()) {
           payload[field.key] = raw.trim();
@@ -384,57 +414,106 @@ export default function AuthProviderDetailClient({
                 )}
               </div>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                {fields.map((field) => (
-                  <div
-                    key={field.key}
-                    className={`space-y-1.5 ${field.half ? '' : 'sm:col-span-2'}`}
-                  >
-                    <label className="text-sm text-fg-muted">{field.label}</label>
-                    {field.secret ? (
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={values[field.key] ?? ''}
-                        onChange={(e) =>
-                          setValues((current) => ({ ...current, [field.key]: e.target.value }))
-                        }
-                        disabled={!canEdit || savingForm}
-                        placeholder={
-                          hasSecret[field.key]
-                            ? '已设置 留空则保持不变'
-                            : field.placeholder || '请输入'
-                        }
-                        className={inputClass}
-                      />
-                    ) : field.textarea ? (
-                      <textarea
-                        rows={3}
-                        value={values[field.key] ?? ''}
-                        onChange={(e) =>
-                          setValues((current) => ({ ...current, [field.key]: e.target.value }))
-                        }
-                        disabled={!canEdit || savingForm}
-                        placeholder={field.placeholder || '请输入'}
-                        className={`${inputClass} resize-y`}
-                      />
-                    ) : (
-                      <input
-                        type="text"
-                        value={values[field.key] ?? ''}
-                        onChange={(e) =>
-                          setValues((current) => ({ ...current, [field.key]: e.target.value }))
-                        }
-                        disabled={!canEdit || savingForm}
-                        placeholder={field.placeholder || '请输入'}
-                        className={inputClass}
-                      />
-                    )}
-                    {field.secret && hasSecret[field.key] && (
-                      <p className="text-xs text-emerald-600">密钥已设置 留空保存将保持不变</p>
-                    )}
-                    {field.hint && <p className="text-xs text-fg-muted">{field.hint}</p>}
-                  </div>
-                ))}
+                {fields.map((field) => {
+                  if (field.type === 'switch') {
+                    return (
+                      <div
+                        key={field.key}
+                        className={`flex items-center justify-between gap-4 rounded-lg border border-line bg-bg-secondary/30 px-3 py-2.5 ${
+                          field.half ? '' : 'sm:col-span-2'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <label className="text-sm">{field.label}</label>
+                          {field.hint && <p className="mt-0.5 text-xs text-fg-muted">{field.hint}</p>}
+                        </div>
+                        <Toggle
+                          checked={values[field.key] === 'true'}
+                          onChange={(value) =>
+                            setValues((current) => ({
+                              ...current,
+                              [field.key]: value ? 'true' : 'false',
+                            }))
+                          }
+                          disabled={!canEdit || savingForm}
+                          label={field.label}
+                        />
+                      </div>
+                    );
+                  }
+                  const selectOptions =
+                    field.type === 'select'
+                      ? field.optionsSource === 'roles'
+                        ? [{ value: '', label: '使用注册默认角色' }, ...roleOptions]
+                        : field.options ?? []
+                      : [];
+                  return (
+                    <div
+                      key={field.key}
+                      className={`space-y-1.5 ${field.half ? '' : 'sm:col-span-2'}`}
+                    >
+                      <label className="text-sm text-fg-muted">{field.label}</label>
+                      {field.type === 'select' ? (
+                        <select
+                          value={values[field.key] ?? ''}
+                          onChange={(e) =>
+                            setValues((current) => ({ ...current, [field.key]: e.target.value }))
+                          }
+                          disabled={!canEdit || savingForm}
+                          className={inputClass}
+                        >
+                          {selectOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : field.secret ? (
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={values[field.key] ?? ''}
+                          onChange={(e) =>
+                            setValues((current) => ({ ...current, [field.key]: e.target.value }))
+                          }
+                          disabled={!canEdit || savingForm}
+                          placeholder={
+                            hasSecret[field.key]
+                              ? '已设置 留空则保持不变'
+                              : field.placeholder || '请输入'
+                          }
+                          className={inputClass}
+                        />
+                      ) : field.textarea ? (
+                        <textarea
+                          rows={3}
+                          value={values[field.key] ?? ''}
+                          onChange={(e) =>
+                            setValues((current) => ({ ...current, [field.key]: e.target.value }))
+                          }
+                          disabled={!canEdit || savingForm}
+                          placeholder={field.placeholder || '请输入'}
+                          className={`${inputClass} resize-y`}
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          value={values[field.key] ?? ''}
+                          onChange={(e) =>
+                            setValues((current) => ({ ...current, [field.key]: e.target.value }))
+                          }
+                          disabled={!canEdit || savingForm}
+                          placeholder={field.placeholder || '请输入'}
+                          className={inputClass}
+                        />
+                      )}
+                      {field.secret && hasSecret[field.key] && (
+                        <p className="text-xs text-emerald-600">密钥已设置 留空保存将保持不变</p>
+                      )}
+                      {field.hint && <p className="text-xs text-fg-muted">{field.hint}</p>}
+                    </div>
+                  );
+                })}
               </div>
               {canEdit && (
                 <div className="mt-5 flex items-center gap-3">
@@ -451,6 +530,21 @@ export default function AuthProviderDetailClient({
                     )}
                     {savingForm ? '保存中' : '保存设置'}
                   </button>
+                  {providerKey === 'ldap' && (
+                    <button
+                      type="button"
+                      onClick={testConnection}
+                      disabled={testing || savingForm}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-2 text-sm font-medium text-fg-muted transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-95 disabled:opacity-60"
+                    >
+                      {testing ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Zap className="h-4 w-4" />
+                      )}
+                      {testing ? '测试中' : '测试连接'}
+                    </button>
+                  )}
                   {meta.callbackPath && (
                     <p className="min-w-0 flex-1 truncate text-xs text-fg-muted">
                       回调地址 {callbackUrl}

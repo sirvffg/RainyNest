@@ -274,6 +274,12 @@ const settingSchema = z
     ldapBindPassword: z.string().max(300).optional().nullable(),
     ldapBaseDn: z.string().max(300).optional().nullable(),
     ldapUserFilter: z.string().max(300).optional().nullable(),
+    ldapSearchScope: z.enum(['sub', 'one']).optional().nullable(),
+    ldapUsernameAttr: z.string().max(100).optional().nullable(),
+    ldapEmailAttr: z.string().max(100).optional().nullable(),
+    ldapDisplayNameAttr: z.string().max(100).optional().nullable(),
+    ldapAutoCreate: z.boolean().optional(),
+    ldapDefaultRole: z.string().max(50).optional().nullable(),
   })
   .strip();
 

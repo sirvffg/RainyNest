@@ -17,6 +17,7 @@ import { normalizePhone } from './sms';
 import { isMailChannelEnabled, isSmsChannelEnabled } from './notify/inbox';
 import { verifyCaptcha, CAPTCHA_COOKIE } from './captcha';
 import { authenticateLdap, getLdapIdentityKey, type LdapProfile } from './ldap';
+import { parseReservedNames, USERNAME_RE } from './username';
 import { verifyTotpCode } from './totp';
 import { verifyAuthenticationResponse } from '@simplewebauthn/server';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/types';
@@ -286,7 +287,59 @@ async function resolveLdapLocalUser(
     local = await db.user.findUnique({ where, include: userInclude });
     if (local) break;
   }
-  if (!local) return null;
+  if (!local) {
+    // 未匹配到本地账号：仅在开启自动创建时按 LDAP 属性创建账号并授予默认角色
+    if (site.ldapAutoCreate !== true) return null;
+    const username = (profile.uid || loginName || '').trim();
+    const email = (profile.mail || '').trim();
+    const displayName = (profile.cn || username).trim().slice(0, 50);
+    const reserved = parseReservedNames(site.reservedUsernames);
+    if (
+      !username ||
+      !USERNAME_RE.test(username) ||
+      !displayName ||
+      !email ||
+      reserved.has(username.toLowerCase())
+    ) {
+      throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    }
+    const configuredRole = (site.ldapDefaultRole || site.defaultRegisterRole || 'viewer').trim();
+    // 禁止通过 LDAP 自动创建超级管理员
+    const roleName = configuredRole && configuredRole !== 'administrator' ? configuredRole : 'viewer';
+    let role = await db.role.findUnique({ where: { name: roleName }, select: { id: true } });
+    if (!role && roleName !== 'viewer') {
+      role = await db.role.findUnique({ where: { name: 'viewer' }, select: { id: true } });
+    }
+    if (!role) throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    try {
+      const created = await db.user.create({
+        data: {
+          username,
+          email,
+          displayName,
+          emailVerified: new Date(),
+          status: 'ENABLED',
+          bio: 'LDAP 账号',
+          roles: { create: [{ roleId: role.id }] },
+        },
+        include: userInclude,
+      });
+      await db.identity
+        .create({
+          data: {
+            userId: created.id,
+            provider: 'LDAP',
+            identifier,
+            authUrl: site.ldapUrl || null,
+            lastUsedAt: new Date(),
+          },
+        })
+        .catch(() => {});
+      return created;
+    } catch {
+      throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    }
+  }
 
   // 本地账号已绑定其他 LDAP 账号时不自动覆盖 需先在个人中心解绑
   const existing = await db.identity.findFirst({

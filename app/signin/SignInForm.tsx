@@ -29,6 +29,8 @@ function resolveError(code?: string) {
   switch (code) {
     case 'LDAP_NOT_REGISTERED':
       return '该 LDAP 账号尚未绑定本地账号，请先登录本地账号后在个人中心绑定';
+    case 'LDAP_AUTO_CREATE_FAILED':
+      return 'LDAP 账号自动创建失败 请检查目录返回的用户名与邮箱或联系管理员';
     case 'ACCOUNT_DISABLED':
       return '账号已被禁用，无法登录';
     case 'ACCOUNT_LOCKED':

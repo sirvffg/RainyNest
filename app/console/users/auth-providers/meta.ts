@@ -47,6 +47,13 @@ export interface ProviderFieldDef {
   /** 与其它字段并排显示（两列网格） */
   half?: boolean;
   textarea?: boolean;
+  /** 字段类型：text 默认 | select 下拉 | switch 开关 */
+  type?: 'text' | 'select' | 'switch';
+  options?: Array<{ value: string; label: string }>;
+  /** 动态选项来源：roles 表示后台角色列表 */
+  optionsSource?: 'roles';
+  /** 数据库为空时的初始值 */
+  defaultValue?: string;
 }
 
 export interface ProviderMeta {
@@ -133,6 +140,18 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     toggleKey: 'enableLdap',
     fields: [
       { key: 'ldapUrl', label: 'LDAP 地址', placeholder: 'ldap://127.0.0.1:389' },
+      {
+        key: 'ldapSearchScope',
+        label: '搜索范围',
+        type: 'select',
+        defaultValue: 'sub',
+        half: true,
+        options: [
+          { value: 'sub', label: '子树（包含所有下级目录）' },
+          { value: 'one', label: '仅一级（不递归下级）' },
+        ],
+        hint: '从 Base DN 向下搜索用户时的范围',
+      },
       { key: 'ldapBindDn', label: 'Bind DN', placeholder: 'cn=admin,dc=example,dc=com', half: true },
       { key: 'ldapBindPassword', label: 'Bind 密码', secret: true, half: true },
       { key: 'ldapBaseDn', label: 'Base DN', placeholder: 'ou=users,dc=example,dc=com' },
@@ -140,11 +159,43 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
         key: 'ldapUserFilter',
         label: '用户过滤器',
         placeholder: '(uid={username})',
-        hint: '{username} 会被替换为登录时输入的用户名',
+        hint: '{username} 会被替换为登录时输入的用户名 留空时按用户名属性自动生成',
+      },
+      {
+        key: 'ldapUsernameAttr',
+        label: '用户名属性',
+        placeholder: 'uid',
+        half: true,
+        hint: '登录名与身份标识对应属性 如 uid / sAMAccountName / cn 默认 uid',
+      },
+      { key: 'ldapEmailAttr', label: '邮箱属性', placeholder: 'mail', half: true, hint: '默认 mail' },
+      {
+        key: 'ldapDisplayNameAttr',
+        label: '显示名属性',
+        placeholder: 'cn',
+        half: true,
+        hint: '默认 cn 如 displayName',
+      },
+      {
+        key: 'ldapAutoCreate',
+        label: '自动创建本地账号',
+        type: 'switch',
+        half: true,
+        hint: 'LDAP 验证通过但站内没有对应账号时 自动创建并绑定',
+      },
+      {
+        key: 'ldapDefaultRole',
+        label: '自动创建默认角色',
+        type: 'select',
+        optionsSource: 'roles',
+        defaultValue: '',
+        half: true,
+        hint: '留空使用注册默认角色 不允许授予超级管理员',
       },
     ],
     notes: [
       '支持在登录页使用 LDAP 账号密码登录 并自动绑定同名的本地账号',
+      '开启自动创建本地账号后 首次登录会按 LDAP 属性建号并授予默认角色',
       '关闭开关后登录页不再显示 LDAP 入口 已绑定的身份保留',
     ],
   },
