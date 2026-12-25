@@ -12,6 +12,7 @@ import {
   isSocialProviderReady,
 } from '@/lib/social-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
+import { requireStepUp } from '@/lib/step-up';
 import { serializeProfileSnapshot, parseProfileSnapshot } from '@/lib/identity-profile';
 import { bootPlugins } from '@/lib/plugin/engine';
 import {
@@ -180,8 +181,11 @@ export async function GET() {
 
 // POST：校验 LDAP 账号密码后绑定到当前本地账号（一个本地账号仅保留一个 LDAP 绑定）
 export async function POST(req: NextRequest) {
-  const userId = await getUserId();
+  const session = await auth();
+  const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
 
   const site = await getSiteSetting();
   if (site.enableLdap !== true) {
@@ -248,8 +252,11 @@ export async function POST(req: NextRequest) {
 
 // DELETE：解除当前账号的 LDAP 绑定
 export async function DELETE() {
-  const userId = await getUserId();
+  const session = await auth();
+  const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
 
   await db.identity.deleteMany({ where: { userId, provider: 'LDAP' } });
   invalidateUserAvatarCache(userId);

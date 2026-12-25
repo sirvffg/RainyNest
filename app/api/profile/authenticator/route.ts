@@ -3,6 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { isRateLimited } from '@/lib/comment/rate-limit';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -31,8 +32,11 @@ export async function GET() {
 
 // DELETE：删除指定验证器；未传 id 时清空当前账号全部验证器
 export async function DELETE(req: NextRequest) {
-  const userId = await getUserId();
+  const session = await auth();
+  const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
   if (isRateLimited(`authenticator-manage:${userId}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: '操作过于频繁，请稍后再试' }, { status: 429 });
   }

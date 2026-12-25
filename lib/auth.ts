@@ -54,7 +54,7 @@ import {
   listActiveOAuthProviders,
 } from './oauth-providers';
 import { buildSocialIdentityProvider } from './social-providers';
-import { consumeBridgeTicket, type SocialProfile } from './social-oauth-store';
+import { deleteBridgeTicket, peekBridgeTicket, type SocialProfile } from './social-oauth-store';
 import { serializeProfileSnapshot } from './identity-profile';
 import { bootPlugins } from './plugin/engine';
 import {
@@ -299,7 +299,17 @@ async function readWebAuthnContext(): Promise<{ rpID: string; origin: string }> 
   }
 }
 
-/** 自定义 OAuth2 / OIDC：优先按已绑定 Identity 查找 未绑定时按邮箱匹配并自动绑定 */
+/** 第三方返回的邮箱是否已验证（GitHub / Google 视为已验证；其余读取 raw 中的 verified 标志） */
+function isThirdPartyEmailVerified(providerId: string, attrs: Record<string, unknown>): boolean {
+  if (providerId === 'github' || providerId === 'google') return true;
+  for (const key of ['email_verified', 'emailVerified', 'verified_email', 'verifiedEmail']) {
+    const value = attrs[key];
+    if (value === true || value === 1 || value === 'true' || value === '1') return true;
+  }
+  return false;
+}
+
+/** 自定义 OAuth2 / OIDC：优先按已绑定 Identity 查找 未绑定时按已双验证的邮箱自动绑定 */
 async function resolveCustomOAuthLocalUser(
   user: User | { email?: string | null },
   account: Account,
@@ -336,10 +346,13 @@ async function resolveCustomOAuthLocalUser(
 
   const emailAttr = provider.emailAttribute || 'email';
   const rawEmail = attrs[emailAttr] ?? attrs.email ?? user?.email;
-  const email = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+  const email = typeof rawEmail === 'string' ? normalizeEmail(rawEmail) : '';
   if (!email) return null;
-  const local = await findUserWithRoles({ email });
+  const local = await findUserByEmail(email);
   if (!local) return null;
+
+  // 自动绑定仅允许双方邮箱均已验证 避免未验证邮箱抢占已有账号
+  if (!local.emailVerified || !isThirdPartyEmailVerified(provider.slug, attrs)) return null;
 
   // 已绑定该提供方的其他第三方身份时不自动覆盖 需先解绑
   const existing = await db.identity.findFirst({
@@ -350,8 +363,8 @@ async function resolveCustomOAuthLocalUser(
 
   // 仅对可用账号落绑定 禁用 / 锁定账号交由 signIn 回调拒绝
   if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
-    await db.identity
-      .create({
+    try {
+      await db.identity.create({
         data: {
           userId: local.id,
           provider: identityProvider,
@@ -360,8 +373,11 @@ async function resolveCustomOAuthLocalUser(
           profileData: customProfileData,
           lastUsedAt: new Date(),
         },
-      })
-      .catch(() => {});
+      });
+    } catch {
+      // 绑定写入失败（标识冲突等）时拒绝登录 避免静默登录到未绑定账号
+      return null;
+    }
   }
   return local;
 }
@@ -387,18 +403,25 @@ async function resolveSocialLocalUser(
       .catch(() => {});
     return bound.user;
   }
-  const email = profile.email?.trim();
+  const email = normalizeEmail(profile.email);
   if (!email) return null;
-  const local = await findUserWithRoles({ email });
+  const local = await findUserByEmail(email);
   if (!local) return null;
+  // 社交渠道自动绑定同样要求双方邮箱已验证
+  if (
+    !local.emailVerified ||
+    !isThirdPartyEmailVerified(providerId, (profile.raw ?? {}) as Record<string, unknown>)
+  ) {
+    return null;
+  }
   const existing = await db.identity.findFirst({
     where: { userId: local.id, provider: identityProvider },
     select: { id: true },
   });
   if (existing) return null;
   if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
-    await db.identity
-      .create({
+    try {
+      await db.identity.create({
         data: {
           userId: local.id,
           provider: identityProvider,
@@ -407,8 +430,10 @@ async function resolveSocialLocalUser(
           profileData: socialProfileData,
           lastUsedAt: new Date(),
         },
-      })
-      .catch(() => {});
+      });
+    } catch {
+      return null;
+    }
   }
   return local;
 }
@@ -449,10 +474,17 @@ async function resolvePluginLocalUser(
     return bound.user;
   }
 
-  const email = profile.email?.trim().toLowerCase();
+  const email = normalizeEmail(profile.email);
   if (email) {
-    const local = await findUserWithRoles({ email });
+    const local = await findUserByEmail(email);
     if (local) {
+      // 自动绑定要求本地与插件返回邮箱均已验证 否则需先在个人中心手动绑定
+      if (
+        !local.emailVerified ||
+        !isThirdPartyEmailVerified('plugin', (profile.raw ?? {}) as Record<string, unknown>)
+      ) {
+        return null;
+      }
       // 本地账号已绑定该登录方式的其它身份时不自动覆盖 需先在个人中心解绑
       const existing = await db.identity.findFirst({
         where: { userId: local.id, provider: identityProvider },
@@ -460,8 +492,8 @@ async function resolvePluginLocalUser(
       });
       if (existing) return null;
       if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
-        await db.identity
-          .create({
+        try {
+          await db.identity.create({
             data: {
               userId: local.id,
               provider: identityProvider,
@@ -470,16 +502,18 @@ async function resolvePluginLocalUser(
               profileData,
               lastUsedAt: new Date(),
             },
-          })
-          .catch(() => {});
-        invalidateUserAvatarCache(local.id);
+          });
+          invalidateUserAvatarCache(local.id);
+        } catch {
+          return null;
+        }
       }
       return local;
     }
   }
 
-  // 未匹配到本地账号：仅插件显式声明 autoCreate 时自动建号（授予注册默认角色 不允许管理员）
-  if (provider.def.autoCreate !== true || !email) return null;
+  // 未匹配到本地账号：仅插件显式声明 autoCreate 且站点允许注册时自动建号（授予注册默认角色 不允许管理员）
+  if (provider.def.autoCreate !== true || !email || site.allowRegister !== true) return null;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
   const configuredRole = (site.defaultRegisterRole || 'viewer').trim();
   const roleName = configuredRole && configuredRole !== 'administrator' ? configuredRole : 'viewer';
@@ -501,8 +535,12 @@ async function resolvePluginLocalUser(
       username = `${base}${Math.floor(Math.random() * 9000 + 1000)}`;
       continue;
     }
-    const taken = await db.user.findUnique({ where: { username }, select: { id: true } });
-    if (taken) {
+    // 用户名查重忽略大小写 同时检查历史用户名
+    if (
+      (await isUsernameTaken(username)) ||
+      (await isUsernameHistoryTaken(username)) ||
+      (await isEmailTaken(email))
+    ) {
       username = `${base}${Math.floor(Math.random() * 9000 + 1000)}`;
       continue;
     }
@@ -525,8 +563,8 @@ async function resolvePluginLocalUser(
     }
   }
   if (!created) return null;
-  await db.identity
-    .create({
+  try {
+    await db.identity.create({
       data: {
         userId: created.id,
         provider: identityProvider,
@@ -535,8 +573,12 @@ async function resolvePluginLocalUser(
         profileData,
         lastUsedAt: new Date(),
       },
-    })
-    .catch(() => {});
+    });
+  } catch {
+    // 身份绑定失败时回滚新建账号 避免产生无法登录的孤儿账号
+    await db.user.delete({ where: { id: created.id } }).catch(() => {});
+    return null;
+  }
   return created;
 }
 
@@ -576,38 +618,66 @@ async function resolveOAuthLocalUser(
     }
     return identity?.user ?? null;
   }
-  if (!user?.email) return null;
-  const local = await findUserWithRoles({ email: user.email });
-  // GitHub / Google 等标准 OAuth：登录时保留完整资料快照到 Identity
-  if (local && (account.provider === 'github' || account.provider === 'google')) {
-    const providerKey = account.provider === 'github' ? 'OAUTH2_GITHUB' : 'OAUTH2_GOOGLE';
-    const identifier = String(account.providerAccountId || (profile as { sub?: string } | undefined)?.sub || '').trim();
+  const providerKey =
+    account.provider === 'github'
+      ? 'OAUTH2_GITHUB'
+      : account.provider === 'google'
+        ? 'OAUTH2_GOOGLE'
+        : '';
+  const identifier = String(
+    account.providerAccountId || (profile as { sub?: string } | undefined)?.sub || ''
+  ).trim();
+
+  // 标准 OAuth（GitHub / Google）：先按已绑定的第三方身份查找 未绑定时才按已验证邮箱自动绑定
+  if (providerKey) {
     if (identifier) {
-      try {
-        const taken = await db.identity.findUnique({
-          where: { provider_identifier: { provider: providerKey, identifier } },
-          select: { userId: true },
-        });
-        if (!taken || taken.userId === local.id) {
-          await db.identity.upsert({
-            where: { provider_identifier: { provider: providerKey, identifier } },
-            create: {
-              userId: local.id,
-              provider: providerKey,
-              identifier,
-              authUrl: account.provider,
-              profileData: rawProfileSnapshot,
-              lastUsedAt: new Date(),
-            },
-            update: { profileData: rawProfileSnapshot, lastUsedAt: new Date() },
-          });
-        }
-      } catch {
-        /* 资料快照写入失败不影响登录 */
+      const bound = await db.identity.findUnique({
+        where: { provider_identifier: { provider: providerKey, identifier } },
+        include: { user: { include: userInclude } },
+      });
+      if (bound?.user) {
+        void db.identity
+          .update({
+            where: { id: bound.id },
+            data: { lastUsedAt: new Date(), profileData: rawProfileSnapshot },
+          })
+          .catch(() => {});
+        return bound.user;
       }
     }
+    const email = normalizeEmail(user?.email);
+    if (!email || !identifier) return null;
+    const local = await findUserByEmail(email);
+    if (!local) return null;
+    if (!local.emailVerified) return null;
+    // 本地账号已绑定该提供方的其它第三方身份时不自动覆盖
+    const existing = await db.identity.findFirst({
+      where: { userId: local.id, provider: providerKey },
+      select: { id: true },
+    });
+    if (existing) return null;
+    if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
+      try {
+        await db.identity.create({
+          data: {
+            userId: local.id,
+            provider: providerKey,
+            identifier,
+            authUrl: account.provider,
+            profileData: rawProfileSnapshot,
+            lastUsedAt: new Date(),
+          },
+        });
+      } catch {
+        return null;
+      }
+    }
+    return local;
   }
-  return local;
+
+  const email = normalizeEmail(user?.email);
+  if (!email) return null;
+  return findUserByEmail(email);
 }
 
 /** LDAP 登录成功后解析并自动绑定本地账号：优先已绑定身份 再按用户名/邮箱匹配 */
@@ -634,20 +704,23 @@ async function resolveLdapLocalUser(
     return bound.user;
   }
 
-  const candidates: Array<{ username: string } | { email: string }> = [{ username: loginName }];
-  if (profile.uid && profile.uid !== loginName) candidates.push({ username: profile.uid });
-  if (profile.mail) candidates.push({ email: profile.mail });
-
+  // 未绑定时只允许按已验证邮箱匹配普通账号 不按登录名 / uid 自动匹配 避免接管 admin 等高权限账号
   let local: UserWithRoles | null = null;
-  for (const where of candidates) {
-    local = await db.user.findUnique({ where, include: userInclude });
-    if (local) break;
+  if (profile.mail) {
+    local = await findUserByEmail(profile.mail);
+    if (local) {
+      const isAdmin = local.roles.some((ur) => ur.role.name === 'administrator');
+      if (!local.emailVerified || isAdmin || local.siteOwner) {
+        return null;
+      }
+    }
   }
+
   if (!local) {
-    // 未匹配到本地账号：仅在开启自动创建时按 LDAP 属性创建账号并授予默认角色
-    if (site.ldapAutoCreate !== true) return null;
+    // 未匹配到本地账号：仅在开启自动创建且站点允许注册时按 LDAP 属性创建账号并授予默认角色
+    if (site.ldapAutoCreate !== true || site.allowRegister !== true) return null;
     const username = (profile.uid || loginName || '').trim();
-    const email = (profile.mail || '').trim();
+    const email = normalizeEmail(profile.mail);
     const displayName = (profile.cn || username).trim().slice(0, 50);
     const reserved = parseReservedNames(site.reservedUsernames);
     if (
@@ -655,7 +728,15 @@ async function resolveLdapLocalUser(
       !USERNAME_RE.test(username) ||
       !displayName ||
       !email ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
       reserved.has(username.toLowerCase())
+    ) {
+      throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    }
+    if (
+      (await isUsernameTaken(username)) ||
+      (await isUsernameHistoryTaken(username)) ||
+      (await isEmailTaken(email))
     ) {
       throw new LoginError('LDAP_AUTO_CREATE_FAILED');
     }
@@ -667,8 +748,9 @@ async function resolveLdapLocalUser(
       role = await db.role.findUnique({ where: { name: 'viewer' }, select: { id: true } });
     }
     if (!role) throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    let created: UserWithRoles;
     try {
-      const created = await db.user.create({
+      created = await db.user.create({
         data: {
           username,
           email,
@@ -680,22 +762,25 @@ async function resolveLdapLocalUser(
         },
         include: userInclude,
       });
-      await db.identity
-        .create({
-          data: {
-            userId: created.id,
-            provider: 'LDAP',
-            identifier,
-            authUrl: site.ldapUrl || null,
-            profileData: ldapProfileData,
-            lastUsedAt: new Date(),
-          },
-        })
-        .catch(() => {});
-      return created;
     } catch {
       throw new LoginError('LDAP_AUTO_CREATE_FAILED');
     }
+    try {
+      await db.identity.create({
+        data: {
+          userId: created.id,
+          provider: 'LDAP',
+          identifier,
+          authUrl: site.ldapUrl || null,
+          profileData: ldapProfileData,
+          lastUsedAt: new Date(),
+        },
+      });
+    } catch {
+      await db.user.delete({ where: { id: created.id } }).catch(() => {});
+      throw new LoginError('LDAP_AUTO_CREATE_FAILED');
+    }
+    return created;
   }
 
   // 本地账号已绑定其他 LDAP 账号时不自动覆盖 需先在个人中心解绑
@@ -705,8 +790,8 @@ async function resolveLdapLocalUser(
   });
   if (existing) return null;
 
-  await db.identity
-    .create({
+  try {
+    await db.identity.create({
       data: {
         userId: local.id,
         provider: 'LDAP',
@@ -715,8 +800,10 @@ async function resolveLdapLocalUser(
         profileData: ldapProfileData,
         lastUsedAt: new Date(),
       },
-    })
-    .catch(() => {});
+    });
+  } catch {
+    return null;
+  }
   return local;
 }
 
@@ -797,71 +884,83 @@ function buildProviders(
 
         // 登录场景人机验证：开启后密码校验前必须先通过验证
         await assertLoginCaptcha(credentials);
+        // 登录失败限速：同一标识短时间多次失败后直接拒绝 防止撞库
+        if (isLoginThrottled(username)) throw new LoginError('TOO_MANY_ATTEMPTS');
 
         const ldapEnabled = site.enableLdap === true;
+
+        // LDAP 认证成功后的统一收尾（账号可用性 + 登录双重验证 + 清理失败计数）
+        const finishLdapLogin = async (ldapProfile: LdapProfile) => {
+          const local = await resolveLdapLocalUser(ldapProfile, site, username);
+          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
+          assertAccountUsable(local);
+          let second: 'authenticator' | 'email' | 'sms' | null = null;
+          try {
+            second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+          } catch (err) {
+            recordLoginThrottleFailure(username);
+            throw err;
+          }
+          await clearUserLoginFailures(local.id);
+          clearLoginThrottle(username);
+          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+        };
+
+        // 尝试 LDAP 目录认证（失败返回 null 由调用方返回通用失败）
+        const tryLdapLogin = async () => {
+          if (!ldapEnabled) return null;
+          let ldapProfile: LdapProfile;
+          try {
+            ldapProfile = await authenticateLdap(username, password);
+          } catch {
+            return null;
+          }
+          return finishLdapLogin(ldapProfile);
+        };
 
         // 登录页 LDAP 图标入口：强制走 LDAP 目录认证，不回退本地密码
         if (credentials?.loginMethod === 'ldap') {
           if (!ldapEnabled) return null;
-          let ldapProfile: LdapProfile;
-          try {
-            ldapProfile = await authenticateLdap(username, password);
-          } catch {
+          const result = await tryLdapLogin();
+          if (!result) {
+            recordLoginThrottleFailure(username);
             return null;
           }
-          const local = await resolveLdapLocalUser(ldapProfile, site, username);
-          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
-          assertAccountUsable(local);
-          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
-
-          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+          return result;
         }
 
-        const user = await db.user.findFirst({
-          where: { OR: [{ username }, { email: username }] },
-          include: userInclude,
-        });
+        const user = await findUserByIdentifier(username);
 
-        // 本地无账号或本地密码不正确时尝试 LDAP（支持已绑定身份与自动绑定）
+        // 本地无账号时尝试 LDAP（支持已绑定身份与自动绑定）
         if (!user) {
-          if (!ldapEnabled) return null;
-          let ldapProfile: LdapProfile;
-          try {
-            ldapProfile = await authenticateLdap(username, password);
-          } catch {
-            return null;
-          }
-          const local = await resolveLdapLocalUser(ldapProfile, site, username);
-          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
-          assertAccountUsable(local);
-          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+          const result = await tryLdapLogin();
+          if (result) return result;
+          recordLoginThrottleFailure(username);
+          return null;
+        }
 
-          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+        // 先校验密码再判断账号状态 避免未通过密码验证就泄露禁用 / 锁定状态
+        const hasPassword = Boolean(user.passwordHash);
+        const valid = hasPassword ? await bcrypt.compare(password, user.passwordHash as string) : false;
+        if (!valid) {
+          if (hasPassword) await recordUserLoginFailure(user.id);
+          recordLoginThrottleFailure(username);
+          const result = await tryLdapLogin();
+          if (result) return result;
+          return null;
         }
 
         assertAccountUsable(user);
-
-        const valid = await bcrypt.compare(password, user.passwordHash || '');
-        if (!valid) {
-          if (!ldapEnabled) return null;
-          let ldapProfile: LdapProfile;
-          try {
-            ldapProfile = await authenticateLdap(username, password);
-          } catch {
-            return null;
-          }
-          const local = await resolveLdapLocalUser(ldapProfile, site, username);
-          if (!local) throw new LoginError('LDAP_NOT_REGISTERED');
-          assertAccountUsable(local);
-          const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
-
-          void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-          return withLoginMethod(local, second ? `ldap+${second}` : 'ldap');
+        let second: 'authenticator' | 'email' | 'sms' | null = null;
+        try {
+          second = await assertLoginTwoFactor(site, user, credentials?.twoFactorCode);
+        } catch (err) {
+          recordLoginThrottleFailure(username);
+          throw err;
         }
-
-        const second = await assertLoginTwoFactor(site, user, credentials?.twoFactorCode);
+        await clearUserLoginFailures(user.id);
+        clearLoginThrottle(username);
 
         // 记录最后登录时间（fire-and-forget，失败不影响登录）
         void db.user
@@ -876,12 +975,13 @@ function buildProviders(
     Credentials({
       id: 'passkey',
       name: '通行密钥',
-      credentials: { response: {} },
+      credentials: { response: {}, captchaCode: {}, captchaTurnstileToken: {} },
       authorize: async (credentials) => {
         const raw = typeof credentials?.response === 'string' ? credentials.response : '';
         if (!raw) return null;
         const site = await getSiteSetting();
         if (site.enablePasskey !== true) throw new LoginError('PASSKEY_DISABLED');
+        await assertLoginCaptcha(credentials);
         let assertion: AuthenticationResponseJSON;
         try {
           const parsed = JSON.parse(raw) as AuthenticationResponseJSON;
@@ -928,7 +1028,7 @@ function buildProviders(
               counter: record.counter,
               transports: parseTransports(record.transports),
             },
-            requireUserVerification: false,
+            requireUserVerification: true,
           });
           verified = result.verified;
           if (result.verified && result.authenticationInfo) {
@@ -964,21 +1064,24 @@ function buildProviders(
         const site = await getSiteSetting();
         if (site.enableAuthenticator !== true) throw new LoginError('AUTHENTICATOR_DISABLED');
         await assertLoginCaptcha(credentials);
+        const throttleKey = `authenticator:${identifier}`;
+        if (isLoginThrottled(throttleKey)) throw new LoginError('TOO_MANY_ATTEMPTS');
 
-        const user = await db.user.findFirst({
-          where: { OR: [{ username: identifier }, { email: identifier }] },
-          include: userInclude,
-        });
+        const user = await findUserByIdentifier(identifier);
         if (!user) {
+          recordLoginThrottleFailure(throttleKey);
           throw new LoginError('AUTHENTICATOR_INVALID');
         }
         const list = await loadActiveAuthenticators(user.id);
-        const matched = matchAuthenticatorCode(list, code);
+        const matched = await matchAuthenticatorCode(list, code);
         if (!matched) {
+          await recordUserLoginFailure(user.id);
+          recordLoginThrottleFailure(throttleKey);
           throw new LoginError('AUTHENTICATOR_INVALID');
         }
         assertAccountUsable(user);
-        touchAuthenticator(matched.id);
+        await clearUserLoginFailures(user.id);
+        clearLoginThrottle(throttleKey);
 
         void db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
         return withLoginMethod(user, 'authenticator');
@@ -991,20 +1094,31 @@ function buildProviders(
       name: '邮箱验证码',
       credentials: { email: {}, code: {}, captchaCode: {}, captchaTurnstileToken: {} },
       authorize: async (credentials) => {
-        const email = typeof credentials?.email === 'string' ? credentials.email.trim() : '';
+        const email = normalizeEmail(typeof credentials?.email === 'string' ? credentials.email : '');
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
         if (!email || !code) return null;
         // 身份认证页开关关闭或邮件通道不可用时禁用该登录方式
         const currentSite = await getSiteSetting();
         if (!isMailChannelEnabled(currentSite) || currentSite.enableEmailCode === false) return null;
+        const throttleKey = `email-code:${email}`;
+        if (isLoginThrottled(throttleKey)) throw new LoginError('TOO_MANY_ATTEMPTS');
         await assertLoginCaptcha(credentials);
 
-        const user = await findUserWithRoles({ email });
-        if (!user) return null;
-        assertAccountUsable(user);
-
+        const user = await findUserByEmail(email);
+        // 先核验验证码再判断账号状态 避免未持有邮箱就泄露账号是否存在 / 被禁用
         const ok = await verifyCode({ target: email, channel: 'EMAIL', purpose: 'LOGIN', code });
-        if (!ok) throw new LoginError('CODE_INVALID');
+        if (!ok) {
+          if (user) await recordUserLoginFailure(user.id);
+          recordLoginThrottleFailure(throttleKey);
+          throw new LoginError('CODE_INVALID');
+        }
+        if (!user) {
+          recordLoginThrottleFailure(throttleKey);
+          return null;
+        }
+        assertAccountUsable(user);
+        await clearUserLoginFailures(user.id);
+        clearLoginThrottle(throttleKey);
 
         void db.user
           .update({
@@ -1029,17 +1143,28 @@ function buildProviders(
         const phone = normalizePhone(rawPhone);
         const code = typeof credentials?.code === 'string' ? credentials.code.trim() : '';
         if (!phone || !code) return null;
+        const throttleKey = `sms-code:${phone}`;
+        if (isLoginThrottled(throttleKey)) throw new LoginError('TOO_MANY_ATTEMPTS');
         await assertLoginCaptcha(credentials);
 
         const user = await db.user.findFirst({
           where: { phone },
           include: userInclude,
         });
-        if (!user) return null;
-        assertAccountUsable(user);
-
+        // 先核验验证码再判断账号状态 避免泄露手机号是否已注册 / 账号状态
         const ok = await verifyCode({ target: phone, channel: 'PHONE', purpose: 'LOGIN', code });
-        if (!ok) throw new LoginError('CODE_INVALID');
+        if (!ok) {
+          if (user) await recordUserLoginFailure(user.id);
+          recordLoginThrottleFailure(throttleKey);
+          throw new LoginError('CODE_INVALID');
+        }
+        if (!user) {
+          recordLoginThrottleFailure(throttleKey);
+          return null;
+        }
+        assertAccountUsable(user);
+        await clearUserLoginFailures(user.id);
+        clearLoginThrottle(throttleKey);
 
         void db.user
           .update({
@@ -1066,6 +1191,8 @@ function buildProviders(
         await bootPlugins();
         const provider = await getEffectivePluginAuthProvider(parsed.slug, parsed.key);
         if (!provider || provider.group !== 'form' || !provider.enabled || !provider.ready) return null;
+        const throttleKey = `plugin-login:${provider.id}`;
+        if (isLoginThrottled(throttleKey)) throw new LoginError('TOO_MANY_ATTEMPTS');
         await assertLoginCaptcha(credentials);
 
         let fields: Record<string, string> = {};
@@ -1096,11 +1223,25 @@ function buildProviders(
           console.warn(`[PluginAuth] ${provider.id} 登录校验异常：`, err);
         }
         const profile = normalizePluginAuthProfile(rawProfile);
-        if (!profile) throw new LoginError('PLUGIN_AUTH_FAILED');
+        if (!profile) {
+          recordLoginThrottleFailure(throttleKey);
+          throw new LoginError('PLUGIN_AUTH_FAILED');
+        }
         const local = await resolvePluginLocalUser(provider, profile, site);
-        if (!local) throw new LoginError('PLUGIN_NOT_BOUND');
+        if (!local) {
+          recordLoginThrottleFailure(throttleKey);
+          throw new LoginError('PLUGIN_NOT_BOUND');
+        }
         assertAccountUsable(local);
-        const second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+        let second: 'authenticator' | 'email' | 'sms' | null = null;
+        try {
+          second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+        } catch (err) {
+          recordLoginThrottleFailure(throttleKey);
+          throw err;
+        }
+        await clearUserLoginFailures(local.id);
+        clearLoginThrottle(throttleKey);
         void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
         return withLoginMethod(local, second ? `${provider.id}+${second}` : provider.id);
       },
@@ -1112,30 +1253,48 @@ function buildProviders(
     Credentials({
       id: 'social-bridge',
       name: '第三方登录',
-      credentials: { ticket: {} },
+      credentials: { ticket: {}, twoFactorCode: {} },
       authorize: async (credentials) => {
         const ticket = typeof credentials?.ticket === 'string' ? credentials.ticket : '';
         if (!ticket) return null;
-        const entry = consumeBridgeTicket(ticket);
+        // 先读取票据但不消费 以便二次验证失败后可用同一票据重新提交
+        const entry = peekBridgeTicket(ticket);
         if (!entry) return null;
         let local: UserWithRoles | null;
         if (entry.plugin) {
           await bootPlugins();
           const meta = findRegisteredPluginAuthProvider(entry.plugin.slug, entry.plugin.key);
           const profile = normalizePluginAuthProfile(entry.profile);
-          if (!meta || !profile) return null;
+          if (!meta || !profile) {
+            deleteBridgeTicket(ticket);
+            return null;
+          }
           local = await resolvePluginLocalUser(meta, profile, site);
         } else {
           local = await resolveSocialLocalUser(entry.provider, entry.profile);
         }
-        if (!local) return null;
+        if (!local) {
+          deleteBridgeTicket(ticket);
+          return null;
+        }
         try {
           assertAccountUsable(local);
         } catch {
+          deleteBridgeTicket(ticket);
           return null;
         }
+        let second: 'authenticator' | 'email' | 'sms' | null = null;
+        try {
+          second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+        } catch (err) {
+          if (err instanceof LoginError) throw err;
+          deleteBridgeTicket(ticket);
+          return null;
+        }
+        await clearUserLoginFailures(local.id);
+        deleteBridgeTicket(ticket);
         void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
-        return withLoginMethod(local, entry.provider);
+        return withLoginMethod(local, second ? `${entry.provider}+${second}` : entry.provider);
       },
     }) as NextAuthConfig['providers'][number],
   );
@@ -1145,7 +1304,6 @@ function buildProviders(
       GitHub({
         clientId: site.oauthGithubId,
         clientSecret: site.oauthGithubSecret,
-        allowDangerousEmailAccountLinking: true,
       }),
     );
   }
@@ -1154,7 +1312,6 @@ function buildProviders(
       Google({
         clientId: site.oauthGoogleId,
         clientSecret: site.oauthGoogleSecret,
-        allowDangerousEmailAccountLinking: true,
       }),
     );
   }
@@ -1259,7 +1416,7 @@ function buildProviders(
   return providers;
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
+const nextAuth = NextAuth(async () => {
   const site = await getSiteSetting();
   const customProviders = await listActiveOAuthProviders();
 
@@ -1361,6 +1518,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
           } catch {
             /* 会话记录失败不影响登录 */
           }
+          // 登录成功清空失败计数与限速
+          await clearUserLoginFailures(authUser.id);
         } else if (token.sub) {
           // 权限快照自愈：非登录请求每 60s 从 DB 刷新一次角色/权限（角色变更无需重新登录）
           // Edge middleware（/console 页面网关）仍用快照判定；API 路由的 requirePermission 走这里刷新
@@ -1369,12 +1528,21 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
           if (Date.now() - last > PERM_REFRESH_TTL) {
             try {
               const fresh = await findUserWithRoles({ id: token.sub });
-              if (fresh && fresh.status === 'ENABLED') {
+              if (
+                fresh &&
+                fresh.status === 'ENABLED' &&
+                !(fresh.lockedUntil && fresh.lockedUntil > new Date())
+              ) {
                 const au = toAuthUser(fresh);
                 token.username = au.username;
                 token.roles = au.roles;
                 token.permissions = au.permissions;
                 token.forbidConsole = au.forbidConsole;
+              } else {
+                // 账号被删除 / 禁用 / 锁定：清空权限快照（auth 包装层会直接判定会话失效）
+                token.roles = [];
+                token.permissions = [];
+                token.forbidConsole = true;
               }
               token.permSyncedAt = Date.now();
             } catch {
@@ -1398,5 +1566,34 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
         return session;
       },
     },
+    events: {
+      // 退出登录时立即吊销 Session 表记录 避免旧 JWT 被重放
+      async signOut(message) {
+        const token = (message as { token?: { sessionToken?: unknown } }).token;
+        const sessionToken = typeof token?.sessionToken === 'string' ? token.sessionToken : '';
+        if (sessionToken) {
+          await revokeSessionByToken(sessionToken).catch(() => {});
+        }
+      },
+    },
   };
 });
+
+export const handlers = nextAuth.handlers;
+export const signIn = nextAuth.signIn;
+export const signOut = nextAuth.signOut;
+
+/**
+ * 读取会话并校验 Session 表：
+ * Session 被退出 / 管理员下线 / 用户被禁用或锁定后，旧 JWT 立即视为未登录。
+ * 传参时保留 NextAuth 包装用法（如中间件），直接委托给底层实现。
+ */
+export const auth = (async (...args: unknown[]) => {
+  if (args.length === 0) {
+    const session = await nextAuth.auth();
+    if (!session?.user?.id) return session;
+    const valid = await validateActiveSession(session.user.sessionToken, session.user.id);
+    return valid ? session : null;
+  }
+  return (nextAuth.auth as unknown as (...a: unknown[]) => unknown)(...args);
+}) as unknown as typeof nextAuth.auth;

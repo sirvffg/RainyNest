@@ -1,6 +1,20 @@
 // lib/social-oauth-store.ts — 内置社交登录的临时状态存储（单进程内存 带过期清理）
 import crypto from 'node:crypto';
 
+/** OAuth state 防登录 CSRF：发起时写入 HttpOnly Cookie 回调时与 query.state 比对 */
+export const OAUTH_STATE_COOKIE = 'rn_oauth_state';
+export const OAUTH_STATE_COOKIE_MAX_AGE = 600;
+
+export function oauthStateCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    path: '/',
+    maxAge: OAUTH_STATE_COOKIE_MAX_AGE,
+    secure: process.env.NODE_ENV === 'production',
+  };
+}
+
 export interface SocialProfile {
   id: string;
   name?: string;
@@ -109,7 +123,8 @@ export function createBridgeTicket(
     profile,
     returnTo: sanitizeReturnTo(returnTo),
     plugin,
-    expiresAt: Date.now() + 60_000,
+    // 预留二次验证输入时间（票据成功换取会话后立即销毁）
+    expiresAt: Date.now() + 10 * 60_000,
   });
   return ticket;
 }
@@ -120,6 +135,17 @@ export function consumeBridgeTicket(ticket: string): BridgeTicketEntry | null {
   if (!entry) return null;
   store.tickets.delete(ticket);
   return entry;
+}
+
+/** 查看桥接票据但不消费（用于二次验证需要多次提交同一票据） */
+export function peekBridgeTicket(ticket: string): BridgeTicketEntry | null {
+  prune(store.tickets);
+  return store.tickets.get(ticket) ?? null;
+}
+
+/** 登录成功后销毁桥接票据 */
+export function deleteBridgeTicket(ticket: string): void {
+  store.tickets.delete(ticket);
 }
 
 /** 企业微信第三方应用回调推送的 suite_ticket */

@@ -19,7 +19,16 @@ export default function UserMenu() {
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [loginHref, setLoginHref] = useState('/signin');
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // 登录入口带上当前页面路径 登录 / 注册后回到原页面
+    const path = `${window.location.pathname}${window.location.search}`;
+    if (path && !/^\/(signin|register)(\/|\?|#|$)/.test(path)) {
+      setLoginHref(`/signin?redirect=${encodeURIComponent(path)}`);
+    }
+  }, []);
 
   useEffect(() => {
     fetch('/api/auth/session')
@@ -50,7 +59,7 @@ export default function UserMenu() {
   if (!user) {
     return (
       <Link
-        href="/signin"
+        href={loginHref}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium bg-primary text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
       >
         <UserRound className="w-4 h-4" />

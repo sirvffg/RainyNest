@@ -8,6 +8,7 @@ import { getSiteSetting } from '@/lib/site';
 import { getUserUnverifiedFlags } from '@/lib/account-restriction';
 import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
+import { validateActiveSession } from '@/lib/session-store';
 
 export const config = {
   runtime: 'nodejs',
@@ -33,15 +34,21 @@ function isUnverifiedExemptApi(pathname: string): boolean {
 
 const authMiddleware = auth(async (req) => {
   const { pathname } = req.nextUrl;
-  const session = req.auth;
+  let session = req.auth;
   const isConsole = pathname.startsWith('/console');
   const isUc = pathname.startsWith('/uc');
   const isApi = pathname.startsWith('/api');
 
-  // ① 未登录访问后台 / 个人中心 → 登录页
+  // 校验会话有效：退出登录 / 被下线 / 账号被禁用或锁定的旧 JWT 立即失效
+  if (session?.user?.id) {
+    const valid = await validateActiveSession(session.user.sessionToken, session.user.id);
+    if (!valid) session = null;
+  }
+
+  // ① 未登录访问后台 / 个人中心 → 登录页（保留完整路径与查询参数以便登录后返回）
   if ((isConsole || isUc) && !session?.user) {
     const signInUrl = new URL('/signin', req.url);
-    signInUrl.searchParams.set('redirect', pathname);
+    signInUrl.searchParams.set('redirect', `${pathname}${req.nextUrl.search}`);
     return NextResponse.redirect(signInUrl);
   }
 

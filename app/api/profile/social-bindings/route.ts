@@ -9,6 +9,7 @@ import {
 } from '@/lib/plugin/auth-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { invalidateUserAvatarCache } from '@/lib/avatar';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,6 +18,8 @@ export async function DELETE(req: NextRequest) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
 
   const provider = req.nextUrl.searchParams.get('provider') || '';
   const parsedPlugin = parsePluginAuthId(provider);

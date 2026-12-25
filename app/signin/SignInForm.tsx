@@ -20,6 +20,7 @@ import {
 import { startAuthentication } from '@simplewebauthn/browser';
 import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
 import { BRAND_AUTH_ICONS } from '@/lib/brand-icons';
+import { safeRedirectPath } from '@/lib/safe-redirect';
 
 type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator' | 'plugin';
 
@@ -100,6 +101,14 @@ function resolveError(code?: string) {
       return '通行密钥验证已过期 请重试';
     case 'PASSKEY_DISABLED':
       return '站点未开启通行密钥登录';
+    case 'TOO_MANY_ATTEMPTS':
+      return '尝试过于频繁 请稍后再试';
+    case 'OAuthAccountNotLinked':
+      return '该第三方账号尚未绑定本地账号 请先用账号密码登录后在个人中心绑定';
+    case 'AccessDenied':
+      return '该第三方账号无法登录 请确认已绑定且账号状态正常';
+    case 'Configuration':
+      return '登录配置不完整 请联系管理员';
     default:
       return '用户名或密码错误';
   }
@@ -107,13 +116,6 @@ function resolveError(code?: string) {
 
 const inputBase =
   'w-full pl-10 pr-3 py-2.5 rounded border border-line bg-bg text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
-
-/** 仅允许站内相对路径，避免 ?redirect= 跳转到站外或协议相对地址 */
-function safeRedirect(value: string | null): string {
-  const path = (value || '').trim();
-  if (!path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return '/console';
-  return path;
-}
 
 export default function SignInForm({
   mailEnabled = true,
@@ -142,7 +144,7 @@ export default function SignInForm({
   pluginProviders?: PluginProviderItem[];
 }) {
   const searchParams = useSearchParams();
-  const redirect = safeRedirect(searchParams.get('redirect'));
+  const redirect = safeRedirectPath(searchParams.get('redirect') || searchParams.get('callbackUrl'));
 
   const [mode, setMode] = useState<LoginMode>('password');
   const [pluginModeId, setPluginModeId] = useState<string | null>(null);
@@ -514,31 +516,35 @@ export default function SignInForm({
   async function handlePasskeyLogin() {
     if (loading) return;
     setError('');
-    setLoading(true);
-    try {
-      const optRes = await fetch('/api/auth/passkey/options', { method: 'POST', cache: 'no-store' });
-      const options = await optRes.json().catch(() => null);
-      if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥验证');
-      const assertion = await startAuthentication(options);
-      const result = await signIn('passkey', {
-        response: JSON.stringify(assertion),
-        redirect: false,
-      });
-      if (result?.error) {
-        setError(resolveError(result.code));
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const optRes = await fetch('/api/auth/passkey/options', { method: 'POST', cache: 'no-store' });
+        const options = await optRes.json().catch(() => null);
+        if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥验证');
+        const assertion = await startAuthentication(options);
+        const result = await signIn('passkey', {
+          response: JSON.stringify(assertion),
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          redirect: false,
+        });
+        if (result?.error) {
+          setError(resolveError(result.code));
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'AbortError') {
+          setError('已取消通行密钥验证');
+        } else {
+          setError(err instanceof Error && err.message ? err.message : '通行密钥验证失败 请重试');
+        }
         setLoading(false);
-      } else {
-        window.location.href = redirect;
       }
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'AbortError') {
-        setError('已取消通行密钥验证');
-      } else {
-        setError(err instanceof Error && err.message ? err.message : '通行密钥验证失败 请重试');
-      }
-      setLoading(false);
-    }
+    }, '确认登录');
   }
 
   // 开启登录双重验证后停用单因子验证码快捷登录
@@ -1224,7 +1230,7 @@ export default function SignInForm({
                   return (
                     <a
                       key={provider.id}
-                      href={`/api/auth/social/start/${provider.id}`}
+                      href={`/api/auth/social/start/${provider.id}?callbackUrl=${encodeURIComponent(redirect)}`}
                       title={`使用 ${provider.title} 登录`}
                       aria-label={`使用 ${provider.title} 登录`}
                       className="group flex shrink-0 flex-col items-center gap-1.5"
@@ -1250,7 +1256,14 @@ export default function SignInForm({
         {allowRegister && (
           <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
             还没有账号？
-            <Link href="/register" className="text-primary hover:underline ml-1">
+            <Link
+              href={
+                redirect !== '/'
+                  ? `/register?redirect=${encodeURIComponent(redirect)}`
+                  : '/register'
+              }
+              className="text-primary hover:underline ml-1"
+            >
               去注册
             </Link>
           </p>

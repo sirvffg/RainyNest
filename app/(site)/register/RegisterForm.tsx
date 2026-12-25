@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 import { CloudRain, Lock, User, Mail, AtSign, Smartphone, ShieldCheck } from 'lucide-react';
 import Modal from '@/components/admin/Modal';
@@ -13,18 +12,21 @@ const inputCls =
 
 export default function RegisterForm({
   allowRegister = false,
+  redirect = '/',
   phoneRequired = false,
   smsEnabled = false,
   emailRequired = false,
   agreement = null,
 }: {
   allowRegister?: boolean;
+  redirect?: string;
   phoneRequired?: boolean;
   smsEnabled?: boolean;
   emailRequired?: boolean;
   agreement?: { title: string; content: string } | null;
 }) {
-  const router = useRouter();
+  const signInHref =
+    redirect && redirect !== '/' ? `/signin?redirect=${encodeURIComponent(redirect)}` : '/signin';
   const [form, setForm] = useState({
     username: '',
     email: '',
@@ -183,14 +185,13 @@ export default function RegisterForm({
           return;
         }
 
-        // 注册成功自动登录
+        // 注册成功自动登录并回到来路页面（没有来路时回首页）
         await signIn('credentials', {
           username: form.username,
           password: form.password,
           redirect: false,
         });
-        router.push('/');
-        router.refresh();
+        window.location.href = redirect || '/';
       } catch {
         setError('注册失败 请稍后重试');
         setLoading(false);
@@ -208,7 +209,7 @@ export default function RegisterForm({
             <h1 className="mt-3 text-xl font-bold anim-fade-in">注册已关闭</h1>
             <p className="mt-2 text-sm text-fg-muted anim-fade-in">当前站点暂未开放注册 请稍后再试</p>
             <Link
-              href="/signin"
+              href={signInHref}
               className="mt-6 inline-flex w-full items-center justify-center rounded bg-primary py-2.5 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-[0.98]"
             >
               去登录
@@ -397,7 +398,7 @@ export default function RegisterForm({
         </div>
         <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
           已有账号？
-          <Link href="/signin" className="text-primary hover:underline ml-1">
+          <Link href={signInHref} className="text-primary hover:underline ml-1">
             去登录
           </Link>
         </p>

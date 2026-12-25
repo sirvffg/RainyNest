@@ -11,9 +11,12 @@ import { isRateLimited } from '@/lib/comment/rate-limit';
 import { sendVerificationCode } from '@/lib/verification';
 import { canonicalizeEmail, validateEmailPolicy } from '@/lib/email-policy';
 import { verifyCaptcha, CAPTCHA_COOKIE } from '@/lib/captcha';
+import { normalizeEmail, resolveUserIdByEmail } from '@/lib/user-lookup';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+const DEFAULT_EXPIRES_IN = 300;
 
 const schema = z.object({
   email: z.string().email('邮箱格式不正确').max(100),
@@ -29,7 +32,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
   }
-  const email = parsed.data.email.trim();
+  const email = normalizeEmail(parsed.data.email);
   const purpose = parsed.data.purpose ?? 'login';
 
   const site = await getSiteSetting();
@@ -49,6 +52,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: captchaError }, { status: 400 });
   }
 
+  if (isRateLimited(`auth-email-code:${ip}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: '发送过于频繁，请稍后再试' }, { status: 429 });
+  }
+
   // 注册邮箱验证码：仅开放注册且开启邮箱验证时可用
   if (purpose === 'register') {
     if (!site.allowRegister) {
@@ -64,9 +71,6 @@ export async function POST(req: NextRequest) {
     if (policyError) {
       return NextResponse.json({ error: policyError }, { status: 400 });
     }
-    if (isRateLimited(`auth-email-code:${ip}`, 10, 10 * 60_000)) {
-      return NextResponse.json({ error: '发送过于频繁，请稍后再试' }, { status: 429 });
-    }
     const canonicalEmail = canonicalizeEmail(email);
     const existingEmails = await db.user.findMany({ select: { email: true } });
     if (existingEmails.some((item) => canonicalizeEmail(item.email) === canonicalEmail)) {
@@ -81,18 +85,25 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const user = await db.user.findUnique({
-    where: { email },
-    select: { id: true, status: true, lockedUntil: true },
-  });
-  if (!user) {
-    return NextResponse.json({ error: '该邮箱尚未注册，请先注册账号' }, { status: 404 });
+  if (site.enableEmailCode === false) {
+    return NextResponse.json({ error: '站点未开启邮箱验证码登录' }, { status: 400 });
   }
-  if (user.status !== 'ENABLED') {
-    return NextResponse.json({ error: '账号已被禁用，无法登录' }, { status: 403 });
-  }
-  if (user.lockedUntil && user.lockedUntil > new Date()) {
-    return NextResponse.json({ error: '账号已被锁定，请稍后再试' }, { status: 403 });
+
+  // 登录验证码：不区分账号是否存在 / 被禁用 / 被锁定 统一返回成功
+  // 不存在或不可用的账号不会真正发送验证码 避免账号枚举
+  const userId = await resolveUserIdByEmail(email);
+  const user = userId
+    ? await db.user.findUnique({
+        where: { id: userId },
+        select: { id: true, status: true, lockedUntil: true },
+      })
+    : null;
+  const usable =
+    Boolean(user) &&
+    user!.status === 'ENABLED' &&
+    !(user!.lockedUntil && user!.lockedUntil > new Date());
+  if (!usable) {
+    return NextResponse.json({ ok: true, expiresIn: DEFAULT_EXPIRES_IN });
   }
 
   try {
@@ -100,8 +111,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, expiresIn: result.expiresIn });
   } catch (err) {
     const message = err instanceof Error ? err.message : '验证码发送失败';
-    // 60 秒限频返回 429，便于前端区分
-    const status = message.includes('频繁') ? 429 : 500;
-    return NextResponse.json({ error: message }, { status });
+    // 60 秒内重复触发仍视为成功（上一条验证码依然有效）
+    if (message.includes('频繁')) {
+      return NextResponse.json({ ok: true, expiresIn: DEFAULT_EXPIRES_IN });
+    }
+    return NextResponse.json({ error: '验证码发送失败 请稍后重试' }, { status: 500 });
   }
 }

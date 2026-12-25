@@ -14,6 +14,8 @@ import { verifyCaptcha, CAPTCHA_COOKIE } from '@/lib/captcha';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const DEFAULT_EXPIRES_IN = 300;
+
 const schema = z.object({
   phone: z.string().min(6, '请填写手机号').max(20),
   // register 注册验证码（默认，兼容旧调用） | login 登录验证码
@@ -61,6 +63,9 @@ export async function POST(req: NextRequest) {
   }
 
   if (purpose === 'register') {
+    if (!site.allowRegister) {
+      return NextResponse.json({ error: '站点已关闭注册' }, { status: 403 });
+    }
     const taken = await db.user.findFirst({ where: { phone }, select: { id: true } });
     if (taken) {
       return NextResponse.json({ error: '该手机号已被注册' }, { status: 409 });
@@ -74,19 +79,21 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 登录验证码：仅允许已存在且可用的账号
+  if (site.enableSmsCode === false) {
+    return NextResponse.json({ error: '站点未开启短信验证码登录' }, { status: 400 });
+  }
+
+  // 登录验证码：不区分手机号是否已注册 / 账号被禁用 / 被锁定 统一返回成功 避免枚举
   const user = await db.user.findFirst({
     where: { phone },
     select: { id: true, status: true, lockedUntil: true },
   });
-  if (!user) {
-    return NextResponse.json({ error: '该手机号尚未注册，请先注册账号' }, { status: 404 });
-  }
-  if (user.status !== 'ENABLED') {
-    return NextResponse.json({ error: '账号已被禁用，无法登录' }, { status: 403 });
-  }
-  if (user.lockedUntil && user.lockedUntil > new Date()) {
-    return NextResponse.json({ error: '账号已被锁定，请稍后再试' }, { status: 403 });
+  const usable =
+    Boolean(user) &&
+    user!.status === 'ENABLED' &&
+    !(user!.lockedUntil && user!.lockedUntil > new Date());
+  if (!usable) {
+    return NextResponse.json({ ok: true, expiresIn: DEFAULT_EXPIRES_IN });
   }
 
   try {
@@ -94,6 +101,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, expiresIn: result.expiresIn });
   } catch (err) {
     const message = err instanceof Error ? err.message : '验证码发送失败';
-    return NextResponse.json({ error: message }, { status: message.includes('频繁') ? 429 : 500 });
+    if (message.includes('频繁')) {
+      return NextResponse.json({ ok: true, expiresIn: DEFAULT_EXPIRES_IN });
+    }
+    return NextResponse.json({ error: '验证码发送失败 请稍后重试' }, { status: 500 });
   }
 }

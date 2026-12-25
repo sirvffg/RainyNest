@@ -5,6 +5,7 @@ import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { buildTotpUri, generateTotpSecret, renderTotpQrDataUrl } from '@/lib/totp';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,6 +14,8 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
   if (isRateLimited(`authenticator-setup:${userId}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: '操作过于频繁，请稍后再试' }, { status: 429 });
   }

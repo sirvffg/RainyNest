@@ -13,6 +13,7 @@ import {
   passkeyCookieOptions,
   resolveWebAuthnContext,
 } from '@/lib/passkey';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,6 +22,8 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
   if (isRateLimited(`passkey-register:${userId}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: '操作过于频繁，请稍后再试' }, { status: 429 });
   }
@@ -59,7 +62,7 @@ export async function POST(req: NextRequest) {
       })),
       authenticatorSelection: {
         residentKey: 'required',
-        userVerification: 'preferred',
+        userVerification: 'required',
       },
     });
 

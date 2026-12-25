@@ -52,21 +52,37 @@ export async function renameUser(id: string, rawUsername: string): Promise<Renam
       return { changed: false, error: '该用户名已被保留 不允许使用' };
     }
 
-    const taken = await tx.user.findUnique({ where: { username }, select: { id: true } });
-    if (taken) return { changed: false, error: '用户名已被占用' };
+    // 用户名查重忽略大小写 排除自己
+    const takenRows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "User"
+      WHERE LOWER(TRIM("username")) = ${username.toLowerCase()} AND "id" <> ${id}
+      LIMIT 1
+    `;
+    if (takenRows.length > 0) return { changed: false, error: '用户名已被占用' };
 
-    const history = await tx.usernameHistory.findUnique({ where: { username }, select: { userId: true } });
+    // 历史用户名同样忽略大小写查重；自己用过的可以回收
+    const historyRows = await tx.$queryRaw<Array<{ id: string; userId: string }>>`
+      SELECT "id", "userId" FROM "UsernameHistory"
+      WHERE LOWER(TRIM("username")) = ${username.toLowerCase()}
+      LIMIT 1
+    `;
+    const history = historyRows[0];
     if (history) {
       if (history.userId !== id) return { changed: false, error: '该用户名曾被使用 已被保留' };
-      // 回收自己用过的旧名
-      await tx.usernameHistory.delete({ where: { username } });
+      await tx.usernameHistory.delete({ where: { id: history.id } });
     }
 
-    // 旧名入历史，防止被他人抢注
-    await tx.usernameHistory.upsert({
-      where: { username: current.username },
-      update: { userId: id, changedAt: new Date() },
-      create: { username: current.username, userId: id },
+    // 旧名入历史，防止被他人抢注（先清理自己同名的历史记录）
+    const oldNameRows = await tx.$queryRaw<Array<{ id: string; userId: string }>>`
+      SELECT "id", "userId" FROM "UsernameHistory"
+      WHERE LOWER(TRIM("username")) = LOWER(${current.username})
+    `;
+    for (const row of oldNameRows) {
+      if (row.userId !== id) return { changed: false, error: '原用户名存在冲突 请联系管理员' };
+      await tx.usernameHistory.delete({ where: { id: row.id } });
+    }
+    await tx.usernameHistory.create({
+      data: { username: current.username, userId: id },
     });
     await tx.user.update({ where: { id }, data: { username } });
 

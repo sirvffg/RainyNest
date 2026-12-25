@@ -7,6 +7,10 @@ import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
 import { checkReservedName } from '@/lib/username';
 import { invalidateUserAvatarCache, resolveUserAvatar } from '@/lib/avatar';
+import { revokeAllSessions } from '@/lib/session-store';
+import { clearUserLoginFailures } from '@/lib/login-guard';
+import { invalidateVerificationCodes } from '@/lib/verification';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -116,30 +120,42 @@ export async function PATCH(req: Request) {
   if (bio !== undefined) data.bio = bio;
   if (avatarInput !== undefined) data.avatar = avatarInput;
 
-  // 改邮箱：普通用户必须走邮箱验证码接口 /api/profile/email，超级管理员可直接保存
-  if (emailInput !== undefined && emailInput !== user.email) {
-    if (!hasPermission(session, '*')) {
-      return NextResponse.json(
-        { error: '修改邮箱需要通过邮箱验证码验证' },
-        { status: 403 }
-      );
-    }
-    const taken = await db.user.findUnique({ where: { email: emailInput }, select: { id: true } });
-    if (taken) return NextResponse.json({ error: '邮箱已被其他账号使用' }, { status: 409 });
-    data.email = emailInput;
-    data.emailVerified = new Date();
+  // 改邮箱统一走 /api/profile/email（邮箱验证码 + 二次验证）不允许在资料接口直接修改
+  if (
+    emailInput !== undefined &&
+    emailInput.trim().toLowerCase() !== (user.email || '').trim().toLowerCase()
+  ) {
+    return NextResponse.json({ error: '修改邮箱需要通过邮箱验证码验证' }, { status: 403 });
   }
 
-  // 改密码：必须验证旧密码
+  // 改密码：有本地密码时必须验证当前密码；无本地密码账号首次设置密码要求最近验证过身份
   if (newPassword) {
-    const valid = await bcrypt.compare(currentPassword || '', user.passwordHash || '');
-    if (!valid) {
-      return NextResponse.json({ error: '当前密码不正确' }, { status: 400 });
+    if (user.passwordHash) {
+      const valid = await bcrypt.compare(currentPassword || '', user.passwordHash);
+      if (!valid) {
+        return NextResponse.json({ error: '当前密码不正确' }, { status: 400 });
+      }
+    } else {
+      const stepUp = await requireStepUp(session);
+      if (stepUp) return stepUp;
     }
     data.passwordHash = await bcrypt.hash(newPassword, 10);
+    data.loginFailCount = 0;
+    data.lockedUntil = null;
   }
 
   await db.user.update({ where: { id: user.id }, data });
+  if (newPassword) {
+    // 密码变更后吊销其它设备会话（保留当前设备）并作废未使用的重置验证码
+    await revokeAllSessions(user.id, session.user.sessionToken);
+    await clearUserLoginFailures(user.id);
+    if (user.email) {
+      await invalidateVerificationCodes({ target: user.email, channel: 'EMAIL', purpose: 'RESET' });
+    }
+    if (user.phone) {
+      await invalidateVerificationCodes({ target: user.phone, channel: 'PHONE', purpose: 'RESET' });
+    }
+  }
   invalidateUserAvatarCache(user.id);
   const savedAvatar = avatarInput !== undefined ? avatarInput : user.avatar;
   const displayAvatar = await resolveUserAvatar(user.id, savedAvatar);

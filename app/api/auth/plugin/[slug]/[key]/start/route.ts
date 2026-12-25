@@ -4,7 +4,12 @@ import { NextResponse, NextRequest } from 'next/server';
 import { auth } from '@/lib/auth';
 import { bootPlugins } from '@/lib/plugin/engine';
 import { getEffectivePluginAuthProvider, parsePluginAuthId } from '@/lib/plugin/auth-providers';
-import { createSocialState } from '@/lib/social-oauth-store';
+import {
+  OAUTH_STATE_COOKIE,
+  createSocialState,
+  oauthStateCookieOptions,
+} from '@/lib/social-oauth-store';
+import { hasRecentVerification } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -46,6 +51,10 @@ export async function GET(req: NextRequest, { params }: Params) {
         new URL('/signin?redirect=%2Fuc%2Fprofile%3Ftab%3Didentity', req.url)
       );
     }
+    // 绑定第三方账号属于敏感操作 需要最近一次登录/重新验证在有效窗口内
+    if (!(await hasRecentVerification(session?.user?.sessionToken))) {
+      return fail('reauth');
+    }
   }
 
   const returnTo = req.nextUrl.searchParams.get('callbackUrl') || '/';
@@ -62,7 +71,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     if (typeof target !== 'string' || !/^https?:\/\//i.test(target.trim())) {
       return fail('plugin_error');
     }
-    return NextResponse.redirect(target.trim());
+    const res = NextResponse.redirect(target.trim());
+    res.cookies.set(OAUTH_STATE_COOKIE, state, oauthStateCookieOptions());
+    return res;
   } catch (err) {
     console.warn(`[plugin-auth] ${provider.id} authorize 失败：`, err);
     return fail('plugin_error');

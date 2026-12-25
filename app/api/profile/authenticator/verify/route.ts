@@ -5,7 +5,8 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { isRateLimited } from '@/lib/comment/rate-limit';
-import { verifyTotpCode } from '@/lib/totp';
+import { verifyTotpCodeStep } from '@/lib/totp';
+import { requireStepUp } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,6 +20,8 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+  const stepUp = await requireStepUp(session);
+  if (stepUp) return stepUp;
   if (isRateLimited(`authenticator-verify:${userId}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: '操作过于频繁，请稍后再试' }, { status: 429 });
   }
@@ -44,7 +47,8 @@ export async function POST(req: NextRequest) {
   if (!credential.pendingSecret) {
     return NextResponse.json({ error: '请先发起绑定或换绑' }, { status: 400 });
   }
-  if (!verifyTotpCode(credential.pendingSecret, parsed.data.code)) {
+  const step = verifyTotpCodeStep(credential.pendingSecret, parsed.data.code);
+  if (step === null) {
     return NextResponse.json({ error: '验证码错误或已过期' }, { status: 400 });
   }
 
@@ -55,6 +59,7 @@ export async function POST(req: NextRequest) {
       secret: credential.pendingSecret,
       pendingSecret: null,
       verifiedAt: credential.verifiedAt ?? new Date(),
+      lastUsedStep: step,
     },
   });
   return NextResponse.json({ ok: true, rebound: isRebind, id: credential.id });

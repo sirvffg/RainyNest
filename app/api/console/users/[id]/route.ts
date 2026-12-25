@@ -8,6 +8,8 @@ import { checkReservedName, renameUser } from '@/lib/username';
 import { getSiteSetting } from '@/lib/site';
 import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
+import { revokeAllSessions } from '@/lib/session-store';
+import { clearUserLoginFailures } from '@/lib/login-guard';
 import bcrypt from 'bcryptjs';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -229,6 +231,13 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
       }
       return updated;
     });
+    // 管理员重置密码 / 禁用账号后立即吊销其全部登录会话
+    if (input.password) {
+      await clearUserLoginFailures(id);
+    }
+    if (input.password || (input.status && input.status !== 'ENABLED')) {
+      await revokeAllSessions(id);
+    }
     return NextResponse.json(user);
   } catch (err) {
     const e = err as { code?: string; meta?: { target?: string[] | string } };

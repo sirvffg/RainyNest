@@ -7,7 +7,12 @@ import {
   isKnownSocialProvider,
   isSocialProviderReady,
 } from '@/lib/social-providers';
-import { createSocialState } from '@/lib/social-oauth-store';
+import {
+  OAUTH_STATE_COOKIE,
+  createSocialState,
+  oauthStateCookieOptions,
+} from '@/lib/social-oauth-store';
+import { hasRecentVerification } from '@/lib/step-up';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -41,6 +46,12 @@ export async function GET(req: NextRequest, { params }: Params) {
         new URL('/signin?redirect=%2Fuc%2Fprofile%3Ftab%3Didentity', req.url)
       );
     }
+    // 绑定第三方账号属于敏感操作 需要最近一次登录/重新验证在有效窗口内
+    if (!(await hasRecentVerification(session?.user?.sessionToken))) {
+      return NextResponse.redirect(
+        new URL('/uc/profile?tab=identity&socialError=reauth', req.url)
+      );
+    }
   }
   const returnTo = req.nextUrl.searchParams.get('callbackUrl') || '/';
   const state = createSocialState(provider, bindMode ? '/uc/profile?tab=identity' : returnTo, bindUserId);
@@ -52,7 +63,9 @@ export async function GET(req: NextRequest, { params }: Params) {
       redirectUri,
       userAgent: req.headers.get('user-agent') || '',
     });
-    return NextResponse.redirect(url);
+    const res = NextResponse.redirect(url);
+    res.cookies.set(OAUTH_STATE_COOKIE, state, oauthStateCookieOptions());
+    return res;
   } catch {
     return fail('social_error');
   }

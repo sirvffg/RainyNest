@@ -9,9 +9,17 @@ import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
 import { verifyCode } from '@/lib/verification';
 import { USERNAME_RE, USERNAME_RULE_HINT, parseReservedNames } from '@/lib/username';
-import { canonicalizeEmail, validateEmailPolicy } from '@/lib/email-policy';
+import { validateEmailPolicy } from '@/lib/email-policy';
 import { verifyCaptcha, CAPTCHA_COOKIE } from '@/lib/captcha';
 import { resolveClientIp } from '@/lib/comment/ip';
+import { isRateLimited } from '@/lib/comment/rate-limit';
+import {
+  hasCanonicalEmailConflict,
+  isEmailTaken,
+  isUsernameHistoryTaken,
+  isUsernameTaken,
+  normalizeEmail,
+} from '@/lib/user-lookup';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,13 +47,22 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
   }
-  const { username, email, password } = parsed.data;
+  const username = parsed.data.username.trim();
+  // 邮箱统一小写归一 避免大小写变体绕过唯一校验
+  const email = normalizeEmail(parsed.data.email);
+  const { password } = parsed.data;
   const displayName = parsed.data.displayName?.trim() || username;
   const site = await getSiteSetting();
+  const ip = resolveClientIp(req.headers, site) || 'unknown';
 
   // 开放注册开关：关闭时前台注册页与接口同时拒绝
   if (!site.allowRegister) {
     return NextResponse.json({ error: '站点已关闭注册' }, { status: 403 });
+  }
+
+  // 注册接口按 IP 限流 防止批量注册 / 撞库
+  if (isRateLimited(`auth-register:${ip}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: '注册过于频繁 请稍后再试' }, { status: 429 });
   }
 
   // 注册场景人机验证
@@ -54,7 +71,7 @@ export async function POST(req: NextRequest) {
     token: req.cookies.get(CAPTCHA_COOKIE)?.value,
     input: parsed.data.captchaCode,
     turnstileToken: parsed.data.captchaTurnstileToken,
-    ip: resolveClientIp(req.headers, site) || undefined,
+    ip: ip === 'unknown' ? undefined : ip,
   });
   if (captchaError) {
     return NextResponse.json({ error: captchaError }, { status: 400 });
@@ -86,39 +103,42 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '该昵称已被保留 请更换显示名称' }, { status: 400 });
   }
 
-  // 改名后保留的旧用户名：在保留期内或永久保留时禁止再次注册
+  // 改名后保留的旧用户名（忽略大小写）：在保留期内或永久保留时禁止再次注册
   const keepDays = Number(site.usernameHistoryKeepDays ?? 10);
-  const historyHit = await db.usernameHistory.findFirst({
-    where: {
-      username,
-      ...(keepDays > 0 ? { changedAt: { gte: new Date(Date.now() - keepDays * 86400000) } } : {}),
-    },
-    select: { id: true },
-  });
-  if (historyHit) {
+  const historyHit =
+    keepDays > 0
+      ? await db.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "UsernameHistory"
+          WHERE LOWER(TRIM("username")) = ${username.toLowerCase()}
+            AND "changedAt" >= ${new Date(Date.now() - keepDays * 86400000)}
+          LIMIT 1
+        `
+      : await db.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "UsernameHistory"
+          WHERE LOWER(TRIM("username")) = ${username.toLowerCase()}
+          LIMIT 1
+        `;
+  if (historyHit.length > 0 || (await isUsernameHistoryTaken(username))) {
     return NextResponse.json({ error: '该用户名已被保留 不允许注册' }, { status: 400 });
   }
 
-  const exists = await db.user.findFirst({
-    where: { OR: [{ username }, { email }] },
-    select: { username: true, email: true },
-  });
-  if (exists) {
-    const msg = exists.username === username ? '用户名已被占用' : '邮箱已被注册';
-    return NextResponse.json({ error: msg }, { status: 409 });
+  // 用户名 / 邮箱查重忽略大小写
+  if (await isUsernameTaken(username)) {
+    return NextResponse.json({ error: '用户名已被占用' }, { status: 409 });
+  }
+  if (await isEmailTaken(email)) {
+    return NextResponse.json({ error: '邮箱已被注册' }, { status: 409 });
   }
 
   // 归一化邮箱查重：Gmail / Googlemail 去点去 + 统一域名；Outlook 系列去 + 保留点
-  const canonicalEmail = canonicalizeEmail(email);
-  const existingEmails = await db.user.findMany({ select: { email: true } });
-  if (existingEmails.some((item) => canonicalizeEmail(item.email) === canonicalEmail)) {
+  if (await hasCanonicalEmailConflict(email)) {
     return NextResponse.json({ error: '该邮箱已被注册' }, { status: 409 });
   }
 
-  // 手机号：短信通道可用且站点开启「注册需手机验证」或用户主动填写时，必须完成短信验证码校验
-  // 短信通道关闭时「注册需手机验证」自动失效，避免注册流程被卡死
+  // 手机号：站点开启「注册需手机验证」或用户主动填写时，必须完成短信验证码校验
+  // 通道不可用时失败关闭 不静默跳过验证
   const smsEnabled = isSmsChannelEnabled(site);
-  const phoneRequired = Boolean(site.registerRequirePhone) && smsEnabled;
+  const phoneRequired = Boolean(site.registerRequirePhone);
   const rawPhone = (parsed.data.phone || '').trim();
   let phone: string | null = null;
   if (rawPhone || phoneRequired) {
@@ -148,11 +168,14 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 邮箱：邮件通道可用且站点开启「注册需验证邮箱」时，必须完成邮箱验证码校验
+  // 邮箱：站点开启「注册需验证邮箱」时必须完成邮箱验证码校验 通道不可用时失败关闭
   const mailEnabled = isMailChannelEnabled(site);
-  const emailRequired = Boolean(site.registerRequireEmail) && mailEnabled;
+  const emailRequired = Boolean(site.registerRequireEmail);
   let emailVerifiedAt: Date | null = null;
   if (emailRequired) {
+    if (!mailEnabled) {
+      return NextResponse.json({ error: '站点暂未开启邮件通知 无法完成邮箱验证' }, { status: 503 });
+    }
     const code = (parsed.data.emailCode || '').trim();
     if (!code) {
       return NextResponse.json({ error: '请填写邮箱验证码' }, { status: 400 });
@@ -180,20 +203,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '系统未初始化 请联系管理员' }, { status: 500 });
   }
 
-  const user = await db.user.create({
-    data: {
-      username,
-      email,
-      displayName,
-      phone,
-      phoneVerified: phone ? new Date() : null,
-      emailVerified: emailVerifiedAt,
-      passwordHash: await bcrypt.hash(password, 10),
-      status: 'ENABLED',
-      roles: { create: [{ roleId: registerRole.id }] },
-    },
-    select: { id: true, username: true },
-  });
+  let user: { id: string; username: string };
+  try {
+    user = await db.user.create({
+      data: {
+        username,
+        email,
+        displayName,
+        phone,
+        phoneVerified: phone ? new Date() : null,
+        emailVerified: emailVerifiedAt,
+        passwordHash: await bcrypt.hash(password, 10),
+        status: 'ENABLED',
+        roles: { create: [{ roleId: registerRole.id }] },
+      },
+      select: { id: true, username: true },
+    });
+  } catch (err) {
+    // 并发注册触发唯一约束时返回明确冲突
+    if ((err as { code?: string } | null)?.code === 'P2002') {
+      return NextResponse.json({ error: '用户名或邮箱已被注册' }, { status: 409 });
+    }
+    throw err;
+  }
 
   const res = NextResponse.json({ ok: true, id: user.id, username: user.username }, { status: 201 });
   res.cookies.delete(CAPTCHA_COOKIE);

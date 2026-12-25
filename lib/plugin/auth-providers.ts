@@ -81,9 +81,13 @@ export function buildPluginAuthId(slug: string, key: string): string {
   return `plugin:${slug}:${key}`;
 }
 
-/** Identity.provider 值：PLUGIN_<SLUG>_<KEY>（全大写 仅字母数字下划线） */
+/**
+ * Identity.provider 值：PLUGIN_<SLUG>__<KEY>（双下划线分隔 全大写）。
+ * slug 与 key 只允许小写字母 / 数字 / 短横线（不允许下划线），因此该拼接不会碰撞。
+ */
 export function buildPluginAuthIdentityProvider(slug: string, key: string): string {
-  return `PLUGIN_${slug}_${key}`.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  const normalize = (value: string) => value.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  return `PLUGIN_${normalize(slug)}__${normalize(key)}`;
 }
 
 export function buildPluginAuthLoginMethod(slug: string, key: string): string {
