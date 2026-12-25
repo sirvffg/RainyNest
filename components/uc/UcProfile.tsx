@@ -2020,6 +2020,7 @@ export default function UcProfile({
               scene="logo"
               uploadOnly
               uploadText="上传头像"
+              simpleUpload={!profile?.isSuperAdmin}
             />
             <p className="mt-1 text-[11px] leading-relaxed text-fg-muted">
               上传的头像保存在本地 logo 目录并自动压缩到合适尺寸 留空时使用已绑定第三方账号的头像 都没有则显示默认头像

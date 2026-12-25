@@ -6,7 +6,7 @@ import 'server-only';
 import { NextResponse, type NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
-import { requirePermission } from '@/lib/api-auth';
+import { hasPermission } from '@/lib/api-auth';
 import { getSiteSetting } from '@/lib/site';
 import { checkUnverifiedRestriction } from '@/lib/account-restriction';
 import { resolveClientIp } from '@/lib/comment/ip';
@@ -82,9 +82,22 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
     return NextResponse.json({ url: result.url }, { status: 201 });
   }
 
-  // ── 通用附件 ──
-  const check = await requirePermission('photo:upload');
-  if (check) return check;
+  // ── 通用附件 / 用户头像 ──
+  const session = await auth();
+  // 用户头像：登录用户可上传自己的头像（不要求 photo:upload 权限） 其余场景仍需上传权限
+  const isAvatarScene = scene === 'logo';
+  if (isAvatarScene) {
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: '登录后才能上传头像' }, { status: 401 });
+    }
+    if (isRateLimited(`avatar-upload:${session.user.id}`, 20, 10 * 60_000)) {
+      return NextResponse.json({ error: '上传过于频繁 请稍后重试' }, { status: 429 });
+    }
+  } else if (!session?.user) {
+    return NextResponse.json({ error: '未登录' }, { status: 401 });
+  } else if (!hasPermission(session, 'photo:upload')) {
+    return NextResponse.json({ error: '没有执行此操作的权限' }, { status: 403 });
+  }
 
   const form = await readForm(req);
   if (form instanceof Response) return form;
@@ -93,17 +106,24 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
     return NextResponse.json({ error: '缺少 file 字段' }, { status: 400 });
   }
 
-  const session = await auth();
   // 未完成验证账号限制（此接口不走中间件，单独校验）
   if (session?.user?.id) {
     const site = await getSiteSetting();
     const restriction = await checkUnverifiedRestriction(session.user.id, site, false);
     if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
   }
-  // 表单里的场景可能是插件页面场景（plugin:admin:<slug>:<path>）或内置场景，优先使用表单声明
-  const resolvedScene = normalizeUploadScene(String(form.get('scene') ?? ''), scene);
+  // 头像入口固定按 logo 场景处理 防止借头像入口上传其它场景文件
+  // 其余场景的表单声明可能是插件页面场景或内置场景，优先使用表单声明
+  const resolvedScene: UploadScene = isAvatarScene
+    ? 'logo'
+    : normalizeUploadScene(String(form.get('scene') ?? ''), scene);
+  // 没有上传权限的账号走头像入口时忽略显式存储库 统一按「设置 → 头像存储库」或优先级自动选
+  const requestedPolicyId =
+    isAvatarScene && !hasPermission(session, 'photo:upload')
+      ? null
+      : String(form.get('policyId') ?? '') || null;
   // 目标存储库：上传弹窗显式选择优先，其次是该场景配置的存储库，都没有按优先级自动选
-  const policy = await resolveRequestedPolicy(String(form.get('policyId') ?? '') || null, resolvedScene);
+  const policy = await resolveRequestedPolicy(requestedPolicyId, resolvedScene);
   if (policy.error) return NextResponse.json({ error: policy.error }, { status: 400 });
 
   const result = await acceptUpload({
