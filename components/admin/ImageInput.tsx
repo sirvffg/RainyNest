@@ -18,7 +18,7 @@ export default function ImageInput({
   placeholder?: string;
   preview?: boolean;
   /** 上传场景：相册 / 友链 / 说说 / 文章，决定本地根目录库的归档子目录 */
-  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post';
+  scene?: 'attachment' | 'gallery' | 'friend_link' | 'moment' | 'post' | 'login';
   /** 相册名称（scene=gallery 时用于生成 gallery/<相册名称>） */
   folder?: string;
 }) {

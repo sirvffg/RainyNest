@@ -2,7 +2,7 @@
 // providers 使用 async 配置函数动态读取 SiteSetting：OAuth 配置留空则不启用
 // 即使数据库在构建阶段不可用，getSiteSetting 也会回退默认值，不会让 build 崩溃
 
-import NextAuth, { CredentialsSignin } from 'next-auth';
+import NextAuth, { CredentialsSignin, customFetch } from 'next-auth';
 import type { NextAuthConfig, User, Account, Profile } from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import GitHub from 'next-auth/providers/github';
@@ -30,7 +30,13 @@ import {
   type PasskeyChallengePayload,
 } from './passkey';
 import { createSession } from './session-store';
-import type { SiteSetting } from '@prisma/client';
+import {
+  buildOAuthIdentityProvider,
+  listActiveOAuthProviders,
+} from './oauth-providers';
+import { buildSocialIdentityProvider } from './social-providers';
+import { consumeBridgeTicket, type SocialProfile } from './social-oauth-store';
+import type { OAuthProvider, SiteSetting } from '@prisma/client';
 
 // 登录失败时可返回给客户端的错误码（SignInForm 据此显示中文提示）
 class LoginError extends CredentialsSignin {
@@ -238,6 +244,107 @@ async function readWebAuthnContext(): Promise<{ rpID: string; origin: string }> 
   }
 }
 
+/** 自定义 OAuth2 / OIDC：优先按已绑定 Identity 查找 未绑定时按邮箱匹配并自动绑定 */
+async function resolveCustomOAuthLocalUser(
+  user: User | { email?: string | null },
+  account: Account,
+  profile: Profile | undefined,
+  provider: OAuthProvider,
+): Promise<UserWithRoles | null> {
+  const attrs = (profile ?? {}) as Record<string, unknown>;
+  const rawProfileId = provider.userIdAttribute ? attrs[provider.userIdAttribute] : undefined;
+  const identifier = (
+    account.providerAccountId ||
+    (typeof rawProfileId === 'string' ? rawProfileId : '') ||
+    ''
+  ).trim();
+  if (!identifier) return null;
+
+  const identityProvider = buildOAuthIdentityProvider(provider.slug);
+  const bound = await db.identity.findUnique({
+    where: { provider_identifier: { provider: identityProvider, identifier } },
+    include: { user: { include: userInclude } },
+  });
+  if (bound?.user) {
+    void db.identity
+      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .catch(() => {});
+    return bound.user;
+  }
+
+  const emailAttr = provider.emailAttribute || 'email';
+  const rawEmail = attrs[emailAttr] ?? attrs.email ?? user?.email;
+  const email = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+  if (!email) return null;
+  const local = await findUserWithRoles({ email });
+  if (!local) return null;
+
+  // 已绑定该提供方的其他第三方身份时不自动覆盖 需先解绑
+  const existing = await db.identity.findFirst({
+    where: { userId: local.id, provider: identityProvider },
+    select: { id: true },
+  });
+  if (existing) return null;
+
+  // 仅对可用账号落绑定 禁用 / 锁定账号交由 signIn 回调拒绝
+  if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
+    await db.identity
+      .create({
+        data: {
+          userId: local.id,
+          provider: identityProvider,
+          identifier,
+          authUrl: provider.userInfoUrl,
+          lastUsedAt: new Date(),
+        },
+      })
+      .catch(() => {});
+  }
+  return local;
+}
+
+/** 内置社交登录（微信公众号 / 企业微信 / QQ / 钉钉 / 飞书 / 百度 / 微博 / 阿里云）账号绑定 */
+async function resolveSocialLocalUser(
+  providerId: string,
+  profile: SocialProfile
+): Promise<UserWithRoles | null> {
+  if (!profile.id) return null;
+  const identityProvider = buildSocialIdentityProvider(providerId);
+  const bound = await db.identity.findUnique({
+    where: { provider_identifier: { provider: identityProvider, identifier: profile.id } },
+    include: { user: { include: userInclude } },
+  });
+  if (bound?.user) {
+    void db.identity
+      .update({ where: { id: bound.id }, data: { lastUsedAt: new Date() } })
+      .catch(() => {});
+    return bound.user;
+  }
+  const email = profile.email?.trim();
+  if (!email) return null;
+  const local = await findUserWithRoles({ email });
+  if (!local) return null;
+  const existing = await db.identity.findFirst({
+    where: { userId: local.id, provider: identityProvider },
+    select: { id: true },
+  });
+  if (existing) return null;
+  if (local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date())) {
+    await db.identity
+      .create({
+        data: {
+          userId: local.id,
+          provider: identityProvider,
+          identifier: profile.id,
+          authUrl: providerId,
+          lastUsedAt: new Date(),
+        },
+      })
+      .catch(() => {});
+  }
+  return local;
+}
+
 /** OAuth 登录：把第三方账号映射到本地用户（找不到则由 signIn 回调拒绝） */
 async function resolveOAuthLocalUser(
   user: User | { email?: string | null },
@@ -245,6 +352,13 @@ async function resolveOAuthLocalUser(
   profile?: Profile,
 ): Promise<UserWithRoles | null> {
   if (!account || account.type !== 'oauth') return null;
+
+  // 自定义 OAuth2 / OIDC 提供方：slug 即 provider id
+  const customProvider = await db.oAuthProvider.findUnique({ where: { slug: account.provider } });
+  if (customProvider) {
+    return resolveCustomOAuthLocalUser(user, account, profile, customProvider);
+  }
+
   if (account.provider === 'wechat') {
     const openid = (profile as { openid?: string } | undefined)?.openid;
     if (!openid) return null;
@@ -362,8 +476,65 @@ async function resolveLdapLocalUser(
   return local;
 }
 
+/** 构造自定义出站 fetch：可按渠道独立走 HTTP 代理 并可忽略 SSL 证书校验 */
+function createOutboundFetch(
+  proxyUrl?: string | null,
+  ignoreSsl = false
+): ((input: unknown, init?: unknown) => Promise<Response>) | null {
+  if (!proxyUrl && !ignoreSsl) return null;
+  let agentPromise: Promise<unknown> | null = null;
+  return async (input, init) => {
+    const undici = await import('undici');
+    if (!agentPromise) {
+      if (proxyUrl) {
+        agentPromise = Promise.resolve(
+          new undici.ProxyAgent({
+            uri: proxyUrl,
+            connect: ignoreSsl ? { rejectUnauthorized: false } : undefined,
+          })
+        );
+      } else {
+        agentPromise = Promise.resolve(
+          new undici.Agent({ connect: { rejectUnauthorized: false } })
+        );
+      }
+    }
+    const dispatcher = await agentPromise;
+    return undici.fetch(input as Parameters<typeof undici.fetch>[0], {
+      ...(init as Record<string, unknown>),
+      dispatcher,
+    } as Parameters<typeof undici.fetch>[1]) as unknown as Promise<Response>;
+  };
+}
+
+/** 解析授权附加参数：支持 key=value&key2=value2 或 JSON 对象 */
+function parseAuthExtraParams(raw?: string | null): Record<string, string> {
+  const result: Record<string, string> = {};
+  const text = (raw ?? '').trim().replace(/^\?/, '');
+  if (!text) return result;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(parsed)) {
+        if (!key || key === 'state' || value == null) continue;
+        result[key] = String(value);
+      }
+      return result;
+    } catch {
+      return result;
+    }
+  }
+  new URLSearchParams(text).forEach((value, key) => {
+    if (key && key !== 'state') result[key] = value;
+  });
+  return result;
+}
+
 /** 构造动态 providers（OAuth 凭据留空即不启用） */
-function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
+function buildProviders(
+  site: SiteSetting,
+  customProviders: OAuthProvider[] = []
+): NextAuthConfig['providers'] {
   const providers: NextAuthConfig['providers'] = [
     // 用户名 / 邮箱 + 密码登录
     Credentials({
@@ -638,6 +809,30 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
     }),
   ];
 
+  // 内置社交登录桥接：回调路由校验第三方后签发一次性票据 由此换取 NextAuth 会话
+  providers.push(
+    Credentials({
+      id: 'social-bridge',
+      name: '第三方登录',
+      credentials: { ticket: {} },
+      authorize: async (credentials) => {
+        const ticket = typeof credentials?.ticket === 'string' ? credentials.ticket : '';
+        if (!ticket) return null;
+        const entry = consumeBridgeTicket(ticket);
+        if (!entry) return null;
+        const local = await resolveSocialLocalUser(entry.provider, entry.profile);
+        if (!local) return null;
+        try {
+          assertAccountUsable(local);
+        } catch {
+          return null;
+        }
+        void db.user.update({ where: { id: local.id }, data: { lastLoginAt: new Date() } }).catch(() => {});
+        return withLoginMethod(local, entry.provider);
+      },
+    }) as NextAuthConfig['providers'][number],
+  );
+
   if (site.oauthGithubId && site.oauthGithubSecret && site.enableOAuthGithub !== false) {
     providers.push(
       GitHub({
@@ -665,63 +860,93 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
       }),
     );
   }
-  if (
-    site.enableOAuth2 !== false &&
-    site.oauth2ClientId &&
-    site.oauth2ClientSecret &&
-    site.oauth2AuthorizeUrl &&
-    site.oauth2TokenUrl &&
-    site.oauth2UserInfoUrl
-  ) {
-    const userInfoUrl = site.oauth2UserInfoUrl;
-    const genericOAuth2 = {
-      id: 'oauth2',
-      name: site.oauth2Name?.trim() || 'OAuth2',
+  // 自定义 OAuth2 / OIDC 提供方（支持多套 每套可单独配置属性映射 用户信息认证方式与代理）
+  for (const cp of customProviders) {
+    const scopeRaw = (cp.scopes || 'openid profile email').trim();
+    const separator = cp.scopeSeparator?.trim() ? cp.scopeSeparator : ' ';
+    const scopeParam = separator !== ' ' ? scopeRaw.split(/\s+/).join(separator) : scopeRaw;
+    const method =
+      cp.userInfoMethod === 'query' || cp.userInfoMethod === 'form' ? cp.userInfoMethod : 'header';
+    const proxyFetch = createOutboundFetch(cp.proxyUrl?.trim() || null, cp.ignoreSsl === true);
+    const doFetch = proxyFetch
+      ? proxyFetch
+      : (input: unknown, init?: unknown) => fetch(input as RequestInfo, init as RequestInit);
+    const extraParams = parseAuthExtraParams(cp.extraAuthParams);
+
+    const customProviderConfig: Record<string | symbol, unknown> = {
+      id: cp.slug,
+      name: cp.displayName,
       type: 'oauth',
-      clientId: site.oauth2ClientId,
-      clientSecret: site.oauth2ClientSecret,
+      clientId: cp.clientId,
+      clientSecret: cp.clientSecret,
       authorization: {
-        url: site.oauth2AuthorizeUrl,
-        params: { scope: site.oauth2Scope?.trim() || 'openid profile email' },
+        url: cp.authorizationUrl,
+        params: { ...extraParams, scope: scopeParam },
       },
-      token: site.oauth2TokenUrl,
+      token: cp.tokenUrl,
       userinfo: {
-        url: userInfoUrl,
+        url: cp.userInfoUrl,
         async request({ tokens }: { tokens: { access_token?: string | null } }) {
-          const res = await fetch(userInfoUrl, {
-            headers: {
-              Authorization: `Bearer ${tokens.access_token || ''}`,
-              Accept: 'application/json',
-            },
-          });
+          const accessToken = tokens.access_token || '';
+          let res: Response;
+          if (method === 'query') {
+            const target = new URL(cp.userInfoUrl);
+            target.searchParams.set('access_token', accessToken);
+            res = await doFetch(target.toString(), { headers: { Accept: 'application/json' } });
+          } else if (method === 'form') {
+            res = await doFetch(cp.userInfoUrl, {
+              method: 'POST',
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              body: `access_token=${encodeURIComponent(accessToken)}`,
+            });
+          } else {
+            res = await doFetch(cp.userInfoUrl, {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+            });
+          }
           if (!res.ok) throw new Error('OAuth2 用户信息获取失败');
           return res.json();
         },
       },
       checks: ['state'] as ('state' | 'pkce' | 'none')[],
       profile(profile: Record<string, unknown>) {
-        const rawId = profile.sub ?? profile.id ?? profile.user_id ?? profile.email;
+        const read = (key?: string | null) => {
+          if (!key) return undefined;
+          const value = profile[key];
+          return typeof value === 'string' && value.trim() ? value : undefined;
+        };
+        const rawId =
+          read(cp.userIdAttribute) ??
+          profile.sub ??
+          profile.id ??
+          profile.user_id ??
+          read(cp.emailAttribute || 'email');
         const id = rawId != null ? String(rawId) : '';
         if (!id) throw new Error('OAuth2 用户信息缺少唯一标识');
-        const email = typeof profile.email === 'string' ? profile.email : undefined;
+        const email =
+          read(cp.emailAttribute || 'email') ??
+          (typeof profile.email === 'string' ? profile.email : undefined);
         const name =
-          typeof profile.name === 'string' && profile.name
-            ? profile.name
-            : typeof profile.preferred_username === 'string' && profile.preferred_username
-              ? profile.preferred_username
-              : typeof profile.login === 'string' && profile.login
-                ? profile.login
-                : email || id;
+          read(cp.nameAttribute || 'name') ??
+          (typeof profile.preferred_username === 'string' && profile.preferred_username
+            ? profile.preferred_username
+            : typeof profile.login === 'string' && profile.login
+              ? profile.login
+              : email || id);
         const image =
-          typeof profile.picture === 'string'
-            ? profile.picture
-            : typeof profile.avatar_url === 'string'
-              ? profile.avatar_url
-              : undefined;
+          read(cp.avatarAttribute || 'picture') ??
+          (typeof profile.avatar_url === 'string' ? profile.avatar_url : undefined);
         return { id, name, email, image };
       },
     };
-    providers.push(genericOAuth2 as unknown as NextAuthConfig['providers'][number]);
+    if (proxyFetch) customProviderConfig[customFetch] = proxyFetch;
+    providers.push(customProviderConfig as unknown as NextAuthConfig['providers'][number]);
   }
 
   return providers;
@@ -729,10 +954,11 @@ function buildProviders(site: SiteSetting): NextAuthConfig['providers'] {
 
 export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
   const site = await getSiteSetting();
+  const customProviders = await listActiveOAuthProviders();
 
   return {
     ...authConfig,
-    providers: buildProviders(site),
+    providers: buildProviders(site, customProviders),
     // 登录失败属于正常的凭证校验结果 降级为简短提示并输出原因码 避免刷红色异常堆栈
     logger: {
       error(error) {

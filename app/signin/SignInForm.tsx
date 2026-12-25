@@ -1,11 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 import {
-  Chrome,
   CloudRain,
   Fingerprint,
   Github,
@@ -14,13 +13,13 @@ import {
   Loader2,
   Lock,
   Mail,
-  MessageCircle,
   Server,
   Smartphone,
   User,
 } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
+import { BRAND_AUTH_ICONS } from '@/lib/brand-icons';
 
 type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator';
 
@@ -97,8 +96,8 @@ export default function SignInForm({
     github?: boolean;
     google?: boolean;
     wechat?: boolean;
-    oauth2?: boolean;
-    oauth2Name?: string;
+    custom?: Array<{ slug: string; displayName: string; description?: string | null; logoUrl?: string | null }>;
+    more?: Array<{ id: string; title: string; icon: string }>;
   };
 }) {
   const searchParams = useSearchParams();
@@ -125,6 +124,36 @@ export default function SignInForm({
   const [passkeySupported, setPasskeySupported] = useState(false);
   // 人机验证改为点击按钮时弹窗完成
   const captchaGate = useCaptchaGate('login');
+  // 其他登录方式：单行横向滑动 支持鼠标按住拖动
+  const oauthScrollRef = useRef<HTMLDivElement>(null);
+  const oauthDragRef = useRef({ down: false, moved: false, startX: 0, startLeft: 0 });
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const drag = oauthDragRef.current;
+      if (!drag.down) return;
+      const el = oauthScrollRef.current;
+      if (!el) return;
+      const dx = e.clientX - drag.startX;
+      if (Math.abs(dx) > 4) {
+        drag.moved = true;
+        el.scrollLeft = drag.startLeft - dx;
+      }
+    };
+    const onUp = () => {
+      if (!oauthDragRef.current.down) return;
+      oauthDragRef.current.down = false;
+      window.setTimeout(() => {
+        oauthDragRef.current.moved = false;
+      }, 0);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   useEffect(() => {
     setPasskeySupported(
@@ -419,7 +448,27 @@ export default function SignInForm({
 
   // 开启登录双重验证后停用单因子验证码快捷登录
   // 邮箱 / 短信验证码登录始终按通道配置提供 不再因登录双重验证隐藏
-  const hasOAuth = Boolean(oauth?.github || oauth?.google || oauth?.wechat || oauth?.oauth2);
+  const hasOAuth = Boolean(
+    oauth?.github ||
+      oauth?.google ||
+      oauth?.wechat ||
+      (oauth?.custom && oauth.custom.length > 0) ||
+      (oauth?.more && oauth.more.length > 0)
+  );
+
+  // 鼠标滚轮纵向滚动转为横向滑动
+  useEffect(() => {
+    const el = oauthScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [mode, twoFactorStep, ldapEnabled, passkeyEnabled, passkeySupported, authenticatorEnabled, hasOAuth]);
 
   function handleOAuthLogin(provider: string) {
     if (loading) return;
@@ -792,7 +841,28 @@ export default function SignInForm({
                 <span className="text-xs text-fg-muted">其他登录方式</span>
                 <span className="h-px flex-1 bg-line" />
               </div>
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+              <div
+                ref={oauthScrollRef}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  const el = oauthScrollRef.current;
+                  if (!el) return;
+                  oauthDragRef.current = {
+                    down: true,
+                    moved: false,
+                    startX: e.clientX,
+                    startLeft: el.scrollLeft,
+                  };
+                }}
+                onClickCapture={(e) => {
+                  if (oauthDragRef.current.moved) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                onDragStart={(e) => e.preventDefault()}
+                className="scrollbar-none mt-3 flex cursor-grab touch-pan-x select-none items-center gap-4 overflow-x-auto px-1 py-1 active:cursor-grabbing sm:gap-6"
+              >
                 {passkeyEnabled && passkeySupported && (
                   <button
                     type="button"
@@ -800,7 +870,7 @@ export default function SignInForm({
                     disabled={loading}
                     title="使用通行密钥登录"
                     aria-label="使用通行密钥登录"
-                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                    className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
                       <Fingerprint className="h-5 w-5" />
@@ -816,7 +886,7 @@ export default function SignInForm({
                     onClick={() => switchMode('authenticator')}
                     title="使用 Authenticator 验证器登录"
                     aria-label="使用 Authenticator 验证器登录"
-                    className="group flex flex-col items-center gap-1.5"
+                    className="group flex shrink-0 flex-col items-center gap-1.5"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
                       <KeyRound className="h-5 w-5" />
@@ -832,7 +902,7 @@ export default function SignInForm({
                     onClick={() => switchMode('ldap')}
                     title="使用 LDAP 登录"
                     aria-label="使用 LDAP 登录"
-                    className="group flex flex-col items-center gap-1.5"
+                    className="group flex shrink-0 flex-col items-center gap-1.5"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
                       <Server className="h-5 w-5" />
@@ -849,7 +919,7 @@ export default function SignInForm({
                     disabled={loading}
                     title="使用 GitHub 登录"
                     aria-label="使用 GitHub 登录"
-                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                    className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
                       <Github className="h-5 w-5" />
@@ -866,10 +936,11 @@ export default function SignInForm({
                     disabled={loading}
                     title="使用 Google 登录"
                     aria-label="使用 Google 登录"
-                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                    className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
-                      <Chrome className="h-5 w-5" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={BRAND_AUTH_ICONS.google} alt="" className="h-5 w-5" />
                     </span>
                     <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
                       Google
@@ -883,33 +954,68 @@ export default function SignInForm({
                     disabled={loading}
                     title="使用微信登录"
                     aria-label="使用微信登录"
-                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                    className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
                   >
                     <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
-                      <MessageCircle className="h-5 w-5" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={BRAND_AUTH_ICONS.wechat} alt="" className="h-5 w-5" />
                     </span>
                     <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
                       微信
                     </span>
                   </button>
                 )}
-                {oauth?.oauth2 && (
+                {oauth?.custom?.map((provider) => (
                   <button
+                    key={provider.slug}
                     type="button"
-                    onClick={() => handleOAuthLogin('oauth2')}
+                    onClick={() => handleOAuthLogin(provider.slug)}
                     disabled={loading}
-                    title={`使用 ${oauth?.oauth2Name || 'OAuth2'} 登录`}
-                    aria-label={`使用 ${oauth?.oauth2Name || 'OAuth2'} 登录`}
-                    className="group flex flex-col items-center gap-1.5 disabled:opacity-60"
+                    title={`使用 ${provider.displayName} 登录`}
+                    aria-label={`使用 ${provider.displayName} 登录`}
+                    className="group flex shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
                   >
-                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
-                      <Globe className="h-5 w-5" />
+                    <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                      {provider.logoUrl ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={provider.logoUrl}
+                          alt=""
+                          className="h-5 w-5 rounded-full object-cover"
+                        />
+                      ) : (
+                        <Globe className="h-5 w-5" />
+                      )}
                     </span>
-                    <span className="text-[11px] text-fg-muted transition-colors group-hover:text-primary">
-                      {oauth?.oauth2Name || 'OAuth2'}
+                    <span className="max-w-[72px] truncate text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                      {provider.displayName}
                     </span>
                   </button>
-                )}
+                ))}
+                {oauth?.more?.map((provider) => {
+                  const brandIcon = BRAND_AUTH_ICONS[provider.id];
+                  return (
+                    <a
+                      key={provider.id}
+                      href={`/api/auth/social/start/${provider.id}`}
+                      title={`使用 ${provider.title} 登录`}
+                      aria-label={`使用 ${provider.title} 登录`}
+                      className="group flex shrink-0 flex-col items-center gap-1.5"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-bg text-fg-muted transition-all duration-200 group-hover:scale-105 group-hover:border-primary/50 group-hover:text-primary group-active:scale-95">
+                        {brandIcon ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={brandIcon} alt="" className="h-5 w-5" />
+                        ) : (
+                          <Globe className="h-5 w-5" />
+                        )}
+                      </span>
+                      <span className="max-w-[72px] truncate text-[11px] text-fg-muted transition-colors group-hover:text-primary">
+                        {provider.title}
+                      </span>
+                    </a>
+                  );
+                })}
               </div>
             </div>
           )}

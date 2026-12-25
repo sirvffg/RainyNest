@@ -1,0 +1,28 @@
+// app/api/profile/social-bindings/route.ts — 解除当前账号的第三方账号绑定
+import { NextResponse, NextRequest } from 'next/server';
+import { auth } from '@/lib/auth';
+import { db } from '@/lib/prisma';
+import { buildSocialIdentityProvider, isKnownSocialProvider } from '@/lib/social-providers';
+import { isRateLimited } from '@/lib/comment/rate-limit';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+export async function DELETE(req: NextRequest) {
+  const session = await auth();
+  const userId = session?.user?.id;
+  if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
+
+  const provider = req.nextUrl.searchParams.get('provider') || '';
+  if (!isKnownSocialProvider(provider)) {
+    return NextResponse.json({ error: '不支持的第三方登录方式' }, { status: 400 });
+  }
+  if (isRateLimited(`social-unbind:${userId}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: '操作过于频繁，请稍后再试' }, { status: 429 });
+  }
+
+  await db.identity.deleteMany({
+    where: { userId, provider: buildSocialIdentityProvider(provider) },
+  });
+  return NextResponse.json({ ok: true });
+}

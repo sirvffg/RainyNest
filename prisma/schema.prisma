@@ -906,6 +906,36 @@ model SiteSetting {
   oauth2TokenUrl     String?
   oauth2UserInfoUrl  String?
   oauth2Scope        String?
+  // 微信公众号（网页授权）
+  oauthWechatMpId     String?
+  oauthWechatMpSecret String?
+  // 企业微信（自建应用）
+  oauthWecomCorpId    String?
+  oauthWecomAgentId   String?
+  oauthWecomSecret    String?
+  // 企业微信（第三方应用 / 服务商代开发）
+  oauthWecomThirdSuiteId         String?
+  oauthWecomThirdSuiteSecret     String?
+  oauthWecomThirdToken           String?
+  oauthWecomThirdEncodingAesKey  String?
+  // QQ 互联
+  oauthQqId           String?
+  oauthQqKey          String?
+  // 钉钉
+  oauthDingtalkClientId     String?
+  oauthDingtalkClientSecret String?
+  // 飞书（自建应用）
+  oauthFeishuAppId     String?
+  oauthFeishuAppSecret String?
+  // 百度开放平台
+  oauthBaiduApiKey    String?
+  oauthBaiduSecretKey String?
+  // 微博开放平台
+  oauthWeiboClientId     String?
+  oauthWeiboClientSecret String?
+  // 阿里云
+  oauthAliyunClientId     String?
+  oauthAliyunClientSecret String?
   enableLdap         Boolean @default(false)
   // 通行密钥（WebAuthn / Passkey）登录开关
   enablePasskey      Boolean @default(true)
@@ -918,6 +948,16 @@ model SiteSetting {
   enableOAuthGoogle   Boolean @default(true)
   enableOAuthWechat   Boolean @default(true)
   enableOAuth2        Boolean @default(true)
+  // 内置社交登录开关（微信公众号 / 企业微信 2 种 / QQ / 钉钉 / 飞书 / 百度 / 微博 / 阿里云）
+  enableOAuthWechatMp      Boolean @default(true)
+  enableOAuthWecom         Boolean @default(true)
+  enableOAuthWecomThird    Boolean @default(true)
+  enableOAuthQq            Boolean @default(true)
+  enableOAuthDingtalk      Boolean @default(true)
+  enableOAuthFeishu        Boolean @default(true)
+  enableOAuthBaidu         Boolean @default(true)
+  enableOAuthWeibo         Boolean @default(true)
+  enableOAuthAliyun        Boolean @default(true)
   // 邮箱 / 短信验证码登录开关（仍受通知通道是否可用约束）
   enableEmailCode     Boolean @default(true)
   enableSmsCode       Boolean @default(true)
@@ -1020,3 +1060,42 @@ model MailTemplate {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+// ═══════════════ 自定义 OAuth2 / OIDC 登录提供方 ═══════════════
+
+// 可创建多套自定义 OAuth2 / OIDC 提供方，slug 即 NextAuth provider id 与回调路径末段
+model OAuthProvider {
+  id               String   @id @default(cuid())
+  slug             String   @unique
+  displayName      String
+  description      String?
+  logoUrl          String?
+  enabled          Boolean  @default(true)
+  clientId         String
+  clientSecret     String
+  authorizationUrl String
+  tokenUrl         String
+  userInfoUrl      String
+  scopes           String   @default("openid profile email")
+  scopeSeparator   String   @default(" ")
+  userInfoMethod   String   @default("header") // header | query | form
+  userIdAttribute  String   @default("sub")
+  emailAttribute   String?  @default("email")
+  nameAttribute    String?  @default("name")
+  avatarAttribute  String?  @default("picture")
+  proxyUrl         String?
+  // 忽略 SSL 证书校验（自签名证书的内网 OIDC / OAuth2 平台）
+  ignoreSsl        Boolean  @default(false)
+  // 授权请求附加参数 如 prompt=consent&access_type=offline
+  extraAuthParams  String?
+  // 帮助页地址 说明如何申请与配置
+  helpUrl          String?
+  // 展示顺序 数字越小越靠前
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+// ═══════════════ 内置社交登录配置（除 GitHub / Google / 微信开放平台外） ═══════════════
+
+// 以下字段挂在 SiteSetting 上 沿用身份认证页统一配置与脱敏机制

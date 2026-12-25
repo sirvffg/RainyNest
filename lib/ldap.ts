@@ -102,7 +102,7 @@ export async function authenticateLdap(username: string, password: string): Prom
 
   const ldap = await loadLdapjs();
   const { scope, usernameAttr, emailAttr, displayNameAttr } = readLdapOptions(site);
-  const filterTemplate = site.ldapUserFilter || '({usernameAttr}={username})'.replace('{usernameAttr}', usernameAttr);
+  const filterTemplate = site.ldapUserFilter || `(${usernameAttr}={username})`;
   const filter = filterTemplate.replace(/\{username\}/g, escapeFilterValue(username));
 
   // ① 用服务账号（或匿名）搜索目标用户

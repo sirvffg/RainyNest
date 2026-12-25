@@ -52,10 +52,12 @@ export type UploadScene =
   | 'moment'
   /** 文章：本地根目录库按 posts/<年月> 归档 */
   | 'post'
+  /** 登录图标：本地根目录库固定放 login */
+  | 'login'
   /** 声明了上传的插件页面场景：用于「设置 → 附件 → 存储」按页面指定存储库，本地目录按普通附件归档 */
   | `plugin:${'admin' | 'uc' | 'frontend'}:${string}`;
 
-const CONSOLE_UPLOAD_SCENES = ['attachment', 'gallery', 'friend_link', 'moment', 'post'] as const;
+const CONSOLE_UPLOAD_SCENES = ['attachment', 'gallery', 'friend_link', 'moment', 'post', 'login'] as const;
 
 /** 归一化上传场景：只接受内置场景与插件页面场景，非法值回退到 fallback */
 export function normalizeUploadScene(

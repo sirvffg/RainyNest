@@ -39,7 +39,8 @@ export type LocalUploadScene =
   | 'gallery'
   | 'friend_link'
   | 'moment'
-  | 'post';
+  | 'post'
+  | 'login';
 
 /** 相册目录名清洗：保留中文，空格转连字符，去掉路径与非法字符，限制 40 字符 */
 export function normalizeAlbumFolder(raw?: string): string {
@@ -53,7 +54,7 @@ export function normalizeAlbumFolder(raw?: string): string {
 }
 
 /** 初始化时预建的固定归档目录（相册子目录与年月目录仍在上传时按需创建） */
-const SCENE_UPLOAD_DIRS = ['other', 'gallery', 'friend_link', 'shuoshuo', 'posts', 'comments'] as const;
+const SCENE_UPLOAD_DIRS = ['other', 'gallery', 'friend_link', 'shuoshuo', 'posts', 'comments', 'login'] as const;
 
 /** 启动时预建上传目录结构：空站点也能直接看到分类目录 */
 export async function ensureUploadSceneDirs(): Promise<void> {
@@ -99,6 +100,8 @@ export function localSegments(options: {
       return ['posts', month];
     case 'comment':
       return options.monthFolder !== false ? ['comments', month] : ['comments'];
+    case 'login':
+      return ['login'];
     default:
       // 普通附件统一放 other；开启年月分目录时再按年月细分
       return options.monthFolder !== false ? ['other', month] : ['other'];

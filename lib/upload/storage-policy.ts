@@ -401,6 +401,8 @@ export function scenePolicyId(site: SiteSetting, scene?: string | null): string 
       return site.storagePolicyPost ?? null;
     case 'comment':
       return site.storagePolicyComment ?? null;
+    case 'login':
+      return site.storagePolicyOther ?? null;
     default: {
       if (!scene || !scene.startsWith('plugin:')) return null;
       const map = parseScenePolicyMap(

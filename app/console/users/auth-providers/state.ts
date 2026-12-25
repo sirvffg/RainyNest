@@ -15,7 +15,15 @@ export function buildAuthProviderState(site: SiteSetting): AuthProviderState {
       enableOAuthGithub: site.enableOAuthGithub !== false,
       enableOAuthGoogle: site.enableOAuthGoogle !== false,
       enableOAuthWechat: site.enableOAuthWechat !== false,
-      enableOAuth2: site.enableOAuth2 !== false,
+      enableOAuthWechatMp: site.enableOAuthWechatMp !== false,
+      enableOAuthWecom: site.enableOAuthWecom !== false,
+      enableOAuthWecomThird: site.enableOAuthWecomThird !== false,
+      enableOAuthQq: site.enableOAuthQq !== false,
+      enableOAuthDingtalk: site.enableOAuthDingtalk !== false,
+      enableOAuthFeishu: site.enableOAuthFeishu !== false,
+      enableOAuthBaidu: site.enableOAuthBaidu !== false,
+      enableOAuthWeibo: site.enableOAuthWeibo !== false,
+      enableOAuthAliyun: site.enableOAuthAliyun !== false,
     },
     mailReady: isMailChannelEnabled(site),
     smsReady: isSmsChannelEnabled(site),
@@ -23,14 +31,20 @@ export function buildAuthProviderState(site: SiteSetting): AuthProviderState {
       github: Boolean(site.oauthGithubId && site.oauthGithubSecret),
       google: Boolean(site.oauthGoogleId && site.oauthGoogleSecret),
       wechat: Boolean(site.oauthWechatId && site.oauthWechatSecret),
-      oauth2: Boolean(
-        site.oauth2ClientId &&
-          site.oauth2ClientSecret &&
-          site.oauth2AuthorizeUrl &&
-          site.oauth2TokenUrl &&
-          site.oauth2UserInfoUrl
+      'wechat-mp': Boolean(site.oauthWechatMpId && site.oauthWechatMpSecret),
+      wecom: Boolean(site.oauthWecomCorpId && site.oauthWecomAgentId && site.oauthWecomSecret),
+      'wecom-third': Boolean(
+        site.oauthWecomThirdSuiteId &&
+          site.oauthWecomThirdSuiteSecret &&
+          site.oauthWecomThirdToken &&
+          site.oauthWecomThirdEncodingAesKey
       ),
+      qq: Boolean(site.oauthQqId && site.oauthQqKey),
+      dingtalk: Boolean(site.oauthDingtalkClientId && site.oauthDingtalkClientSecret),
+      feishu: Boolean(site.oauthFeishuAppId && site.oauthFeishuAppSecret),
+      baidu: Boolean(site.oauthBaiduApiKey && site.oauthBaiduSecretKey),
+      weibo: Boolean(site.oauthWeiboClientId && site.oauthWeiboClientSecret),
+      aliyun: Boolean(site.oauthAliyunClientId && site.oauthAliyunClientSecret),
     },
-    oauth2Name: site.oauth2Name?.trim() || 'OAuth2',
   };
 }

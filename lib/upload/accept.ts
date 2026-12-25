@@ -51,12 +51,22 @@ export type AcceptUploadResult =
 export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUploadResult> {
   const { scene } = input;
   const report = input.onStage ?? (() => {});
-  const maxMb = scene === 'comment' ? (input.commentMaxMb ?? 10) : await getMaxUploadSizeMb();
+  const maxMb =
+    scene === 'comment'
+      ? (input.commentMaxMb ?? 10)
+      : scene === 'login'
+        ? 10
+        : await getMaxUploadSizeMb();
   if (input.buffer.length > maxMb * 1024 * 1024) {
     return {
       ok: false,
       status: 400,
-      error: scene === 'comment' ? `图片不能超过 ${maxMb}MB` : `文件超过 ${maxMb}MB 上限`,
+      error:
+        scene === 'comment'
+          ? `图片不能超过 ${maxMb}MB`
+          : scene === 'login'
+            ? '登录图标文件过大 请压缩到 10MB 以内'
+            : `文件超过 ${maxMb}MB 上限`,
     };
   }
   report('size', 10);
@@ -100,6 +110,13 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
   if (scene === 'comment' && !isImageUpload) {
     return { ok: false, status: 400, error: '评论图片仅支持 JPEG / PNG / GIF / WebP / AVIF' };
   }
+  if (scene === 'login' && !isImageUpload) {
+    return {
+      ok: false,
+      status: 400,
+      error: '登录图标仅支持图片格式（JPEG / PNG / GIF / WebP / AVIF / SVG）',
+    };
+  }
 
   if (isImageUpload) {
     const sniffed = sniffImage(buffer);
@@ -140,7 +157,11 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
   let width: number | null = null;
   let height: number | null = null;
   if (isImageUpload && ext !== 'svg') {
-    const normalized = await normalizeImage(buffer);
+    // 登录图标：不限制原始像素 自动缩小到最大 512×512 并压缩到 1MB 以内
+    const normalized = await normalizeImage(
+      buffer,
+      scene === 'login' ? { maxDimension: 512, maxBytes: 1024 * 1024 } : undefined
+    );
     buffer = normalized.buffer;
     width = normalized.width ?? null;
     height = normalized.height ?? null;
@@ -149,6 +170,13 @@ export async function acceptUpload(input: AcceptUploadInput): Promise<AcceptUplo
       const size = readImageSize(buffer);
       width = size?.width ?? width;
       height = size?.height ?? height;
+    }
+    if (scene === 'login' && buffer.length > 1024 * 1024) {
+      return {
+        ok: false,
+        status: 400,
+        error: '登录图标压缩后仍超过 1MB 请更换图片（动图等无法自动缩小的格式请先手动压缩）',
+      };
     }
   }
 

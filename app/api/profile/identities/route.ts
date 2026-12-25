@@ -5,6 +5,11 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { authenticateLdap, getLdapIdentityKey } from '@/lib/ldap';
+import {
+  SOCIAL_SIGNIN_PROVIDERS,
+  buildSocialIdentityProvider,
+  isSocialProviderReady,
+} from '@/lib/social-providers';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 
 export const runtime = 'nodejs';
@@ -26,15 +31,45 @@ export async function GET() {
   if (!userId) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const site = await getSiteSetting();
-  const identities = await db.identity.findMany({
-    where: { userId, provider: 'LDAP' },
-    select: { identifier: true, createdAt: true, lastUsedAt: true },
-    orderBy: { createdAt: 'desc' },
+  const socialKeys = SOCIAL_SIGNIN_PROVIDERS.map((item) => buildSocialIdentityProvider(item.id));
+  const [identities, oauthProviders, socialIdentities] = await Promise.all([
+    db.identity.findMany({
+      where: { userId, provider: 'LDAP' },
+      select: { identifier: true, createdAt: true, lastUsedAt: true },
+      orderBy: { createdAt: 'desc' },
+    }),
+    db.oAuthProvider.findMany({
+      select: { slug: true, displayName: true },
+      orderBy: { createdAt: 'asc' },
+    }).catch(() => []),
+    db.identity.findMany({
+      where: { userId, provider: { in: socialKeys } },
+      select: { provider: true, identifier: true, createdAt: true },
+    }),
+  ]);
+
+  const socialBoundMap = new Map(
+    socialIdentities.map((item) => [item.provider, item] as const)
+  );
+  const socialProviders = SOCIAL_SIGNIN_PROVIDERS.map((item) => {
+    const bound = socialBoundMap.get(buildSocialIdentityProvider(item.id));
+    return {
+      id: item.id,
+      title: item.title,
+      ready: isSocialProviderReady(site, item.id),
+      bound: Boolean(bound),
+      identifier: bound?.identifier ?? null,
+      boundAt: bound?.createdAt ?? null,
+    };
   });
 
   return NextResponse.json({
     ldapEnabled: site.enableLdap === true,
     ldap: identities,
+    // 自定义 OAuth2 提供方名称：供登录设备展示登录方式
+    oauthProviders,
+    // 内置第三方账号绑定状态
+    socialProviders,
   });
 }
 

@@ -196,6 +196,10 @@ export default function UploadDialog({
     const oversize: File[] = [];
     const badType: File[] = [];
     const picked = selected.filter((file) => {
+      if (scene === 'login' && file.type && !file.type.startsWith('image/')) {
+        badType.push(file);
+        return false;
+      }
       if (limitBytes > 0 && file.size > limitBytes) {
         oversize.push(file);
         return false;
@@ -209,12 +213,19 @@ export default function UploadDialog({
     const messages: string[] = [];
     if (oversize.length > 0) {
       messages.push(
-        `超过单文件上限 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
+        scene === 'login'
+          ? `登录图标文件不能超过 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
+          : `超过单文件上限 ${formatSize(limitBytes)} 已跳过：${oversize.map((file) => file.name).join('、')}`
       );
     }
     if (badType.length > 0) {
-      messages.push(`不支持的文件类型 已跳过：${badType.map((file) => file.name).join('、')}`);
+      messages.push(
+        scene === 'login'
+          ? `登录图标仅支持图片格式 已跳过：${badType.map((file) => file.name).join('、')}`
+          : `不支持的文件类型 已跳过：${badType.map((file) => file.name).join('、')}`
+      );
     }
+
     setFileError(messages.join('；'));
     if (picked.length === 0) return;
 

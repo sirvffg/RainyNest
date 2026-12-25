@@ -1,0 +1,132 @@
+// lib/social-oauth-store.ts — 内置社交登录的临时状态存储（单进程内存 带过期清理）
+import crypto from 'node:crypto';
+
+export interface SocialProfile {
+  id: string;
+  name?: string;
+  email?: string;
+  image?: string;
+}
+
+interface StateEntry {
+  provider: string;
+  returnTo: string;
+  /** 绑定模式：已登录用户把第三方身份绑定到该用户 */
+  bindUserId?: string;
+  expiresAt: number;
+}
+
+export interface BridgeTicketEntry {
+  provider: string;
+  profile: SocialProfile;
+  returnTo: string;
+  expiresAt: number;
+}
+
+interface SuiteTicketEntry {
+  ticket: string;
+  expiresAt: number;
+}
+
+interface SuiteTokenEntry {
+  token: string;
+  expiresAt: number;
+}
+
+interface Store {
+  states: Map<string, StateEntry>;
+  tickets: Map<string, BridgeTicketEntry>;
+  suiteTickets: Map<string, SuiteTicketEntry>;
+  suiteTokens: Map<string, SuiteTokenEntry>;
+}
+
+const globalStore = globalThis as unknown as { __rnSocialOAuthStore?: Store };
+const store: Store = (globalStore.__rnSocialOAuthStore ??= {
+  states: new Map(),
+  tickets: new Map(),
+  suiteTickets: new Map(),
+  suiteTokens: new Map(),
+});
+
+function prune<K, V extends { expiresAt: number }>(map: Map<K, V>) {
+  const now = Date.now();
+  for (const [key, value] of map) {
+    if (value.expiresAt <= now) map.delete(key);
+  }
+}
+
+export function sanitizeReturnTo(raw?: string | null): string {
+  if (raw && raw.startsWith('/') && !raw.startsWith('//')) return raw;
+  return '/';
+}
+
+export function createSocialState(
+  provider: string,
+  returnTo: string,
+  bindUserId?: string
+): string {
+  prune(store.states);
+  const state = crypto.randomUUID().replace(/-/g, '');
+  store.states.set(state, {
+    provider,
+    returnTo: sanitizeReturnTo(returnTo),
+    bindUserId,
+    expiresAt: Date.now() + 10 * 60_000,
+  });
+  return state;
+}
+
+export function consumeSocialState(state: string): StateEntry | null {
+  prune(store.states);
+  const entry = store.states.get(state);
+  if (!entry) return null;
+  store.states.delete(state);
+  return entry;
+}
+
+/** 回调成功后签发一次性桥接票据 由 social-bridge 凭据提供方换取 NextAuth 会话 */
+export function createBridgeTicket(
+  provider: string,
+  profile: SocialProfile,
+  returnTo: string
+): string {
+  prune(store.tickets);
+  const ticket = crypto.randomUUID().replace(/-/g, '');
+  store.tickets.set(ticket, {
+    provider,
+    profile,
+    returnTo: sanitizeReturnTo(returnTo),
+    expiresAt: Date.now() + 60_000,
+  });
+  return ticket;
+}
+
+export function consumeBridgeTicket(ticket: string): BridgeTicketEntry | null {
+  prune(store.tickets);
+  const entry = store.tickets.get(ticket);
+  if (!entry) return null;
+  store.tickets.delete(ticket);
+  return entry;
+}
+
+/** 企业微信第三方应用回调推送的 suite_ticket */
+export function setWecomSuiteTicket(suiteId: string, ticket: string) {
+  store.suiteTickets.set(suiteId, { ticket, expiresAt: Date.now() + 12 * 3600_000 });
+}
+
+export function getWecomSuiteTicket(suiteId: string): string | null {
+  prune(store.suiteTickets);
+  return store.suiteTickets.get(suiteId)?.ticket ?? null;
+}
+
+export function setWecomSuiteToken(suiteId: string, token: string, expiresIn: number) {
+  store.suiteTokens.set(suiteId, {
+    token,
+    expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
+  });
+}
+
+export function getWecomSuiteToken(suiteId: string): string | null {
+  prune(store.suiteTokens);
+  return store.suiteTokens.get(suiteId)?.token ?? null;
+}

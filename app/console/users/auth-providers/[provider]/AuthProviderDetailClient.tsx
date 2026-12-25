@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Info,
   Loader2,
   Save,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import Toggle from '@/components/admin/Toggle';
 import { PROVIDER_MAP, type ProviderKey } from '../meta';
-import { PROVIDER_ICONS } from '../icons';
+import { ProviderIcon } from '../icons';
 
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60';
@@ -42,7 +43,6 @@ export default function AuthProviderDetailClient({
   roleOptions?: Array<{ value: string; label: string }>;
 }) {
   const meta = PROVIDER_MAP[providerKey];
-  const Icon = PROVIDER_ICONS[providerKey];
   const fields = meta.fields ?? [];
   const router = useRouter();
   const showSetting = Boolean(meta.toggleKey) || fields.length > 0;
@@ -77,15 +77,6 @@ export default function AuthProviderDetailClient({
     }
     if (meta.key === 'wechat') {
       return Boolean(values.oauthWechatId?.trim() && hasSecret.oauthWechatSecret);
-    }
-    if (meta.key === 'oauth2') {
-      return Boolean(
-        values.oauth2ClientId?.trim() &&
-          hasSecret.oauth2ClientSecret &&
-          values.oauth2AuthorizeUrl?.trim() &&
-          values.oauth2TokenUrl?.trim() &&
-          values.oauth2UserInfoUrl?.trim()
-      );
     }
     return true;
   }
@@ -236,7 +227,7 @@ export default function AuthProviderDetailClient({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Icon className="h-5 w-5" />
+              <ProviderIcon providerKey={providerKey} className="h-5 w-5" />
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -339,6 +330,24 @@ export default function AuthProviderDetailClient({
             </div>
           )}
 
+          {meta.applyUrl && (
+            <div className="rounded-xl border border-primary/20 bg-primary/5 p-5 shadow-sm">
+              <h2 className="text-sm font-semibold">申请地址</h2>
+              <p className="mt-1.5 text-xs text-fg-muted">
+                前往第三方平台创建应用并获取 Client ID 与 Client Secret
+              </p>
+              <a
+                href={meta.applyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 inline-flex max-w-full items-center gap-1.5 break-all text-sm text-primary transition-opacity duration-200 hover:underline active:scale-[0.99]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0" />
+                <span className="break-all">{meta.applyUrl}</span>
+              </a>
+            </div>
+          )}
+
           {meta.callbackPath && (
             <div className="rounded-xl border border-line bg-bg p-5 shadow-sm">
               <h2 className="text-sm font-semibold">回调地址</h2>
@@ -391,6 +400,24 @@ export default function AuthProviderDetailClient({
                   label={meta.title}
                 />
               </div>
+            </div>
+          )}
+
+          {meta.applyUrl && (
+            <div className="anim-fade-in-up rounded-xl border border-primary/20 bg-primary/5 px-4 py-3.5 shadow-sm">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="text-xs font-semibold">申请地址</span>
+                <span className="text-xs text-fg-muted">前往第三方平台创建应用并获取凭据</span>
+              </div>
+              <a
+                href={meta.applyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1.5 inline-flex max-w-full items-center gap-1.5 break-all text-sm text-primary transition-opacity duration-200 hover:underline active:scale-[0.99]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0" />
+                <span className="break-all">{meta.applyUrl}</span>
+              </a>
             </div>
           )}
 

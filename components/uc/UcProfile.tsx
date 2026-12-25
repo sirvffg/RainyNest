@@ -9,6 +9,7 @@ import {
   CircleUserRound,
   Fingerprint,
   KeyRound,
+  Link2,
   Loader2,
   LogOut,
   Mail,
@@ -65,6 +66,15 @@ const LOGIN_METHOD_BASE: Record<string, string> = {
   google: 'Google',
   wechat: '微信',
   oauth2: 'OAuth2 登录',
+  'wechat-mp': '微信公众号',
+  wecom: '企业微信',
+  'wecom-third': '企业微信第三方',
+  qq: 'QQ',
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  baidu: '百度',
+  weibo: '微博',
+  aliyun: '阿里云',
 };
 
 const LOGIN_METHOD_2FA: Record<string, string> = {
@@ -73,11 +83,14 @@ const LOGIN_METHOD_2FA: Record<string, string> = {
   sms: '短信验证码',
 };
 
-/** 把登录方式编码转为展示文案 */
-function formatLoginMethod(method: string | null | undefined): string {
+/** 把登录方式编码转为展示文案（自定义 OAuth2 提供方按名称展示） */
+function formatLoginMethod(
+  method: string | null | undefined,
+  oauthNames?: Record<string, string>
+): string {
   if (!method) return '';
   const [base, second] = method.split('+');
-  const label = LOGIN_METHOD_BASE[base] || base;
+  const label = LOGIN_METHOD_BASE[base] || oauthNames?.[base] || base;
   if (second && LOGIN_METHOD_2FA[second]) return `${label} + ${LOGIN_METHOD_2FA[second]}`;
   return label;
 }
@@ -259,6 +272,21 @@ export default function UcProfile({
   const [ldapSaving, setLdapSaving] = useState(false);
   const [ldapMsg, setLdapMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [ldapRebind, setLdapRebind] = useState(false);
+  // 自定义 OAuth2 提供方 slug → 显示名称（登录设备展示用）
+  const [oauthNames, setOauthNames] = useState<Record<string, string>>({});
+  // 内置第三方账号绑定状态
+  const [socialProviders, setSocialProviders] = useState<
+    Array<{
+      id: string;
+      title: string;
+      ready: boolean;
+      bound: boolean;
+      identifier: string | null;
+      boundAt: string | null;
+    }>
+  >([]);
+  const [socialMsg, setSocialMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [socialRemoving, setSocialRemoving] = useState<string | null>(null);
 
   // 登录设备
   const [sessions, setSessions] = useState<SessionItem[] | null>(null);
@@ -283,7 +311,33 @@ export default function UcProfile({
   useAutoClearMessage(passkeyMsg, setPasskeyMsg);
   useAutoClearMessage(authMsg, setAuthMsg);
   useAutoClearMessage(ldapMsg, setLdapMsg);
+  useAutoClearMessage(socialMsg, setSocialMsg);
   useAutoClearMessage(sessionMsg, setSessionMsg);
+
+  // 支持 ?tab=identity 定位页签 并展示第三方绑定回调结果
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get('tab');
+    if (requestedTab && TABS.some((item) => item.key === requestedTab)) {
+      setTab(requestedTab as TabKey);
+    }
+    const bound = params.get('socialBound');
+    const failed = params.get('socialError');
+    if (bound || failed) {
+      if (failed) {
+        setSocialMsg({
+          ok: false,
+          text:
+            failed === 'conflict'
+              ? '该第三方账号已绑定其他本地账号 请先在原账号解除绑定'
+              : '第三方账号绑定失败 请稍后重试',
+        });
+      } else {
+        setSocialMsg({ ok: true, text: '第三方账号绑定成功 之后可直接用该账号登录当前账号' });
+      }
+      window.history.replaceState(null, '', '/uc/profile');
+    }
+  }, []);
   useAutoClearText(prefsMsg, setPrefsMsg);
 
   useEffect(() => {
@@ -315,6 +369,17 @@ export default function UcProfile({
       .then((data) => {
         setLdapEnabled(Boolean(data?.ldapEnabled));
         setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
+        setSocialProviders(Array.isArray(data?.socialProviders) ? data.socialProviders : []);
+        setOauthNames(
+          Array.isArray(data?.oauthProviders)
+            ? Object.fromEntries(
+                (data.oauthProviders as Array<{ slug: string; displayName: string }>).map((p) => [
+                  p.slug,
+                  p.displayName,
+                ])
+              )
+            : {}
+        );
       })
       .catch(() => {})
       .finally(() => setLdapLoading(false));
@@ -578,6 +643,17 @@ export default function UcProfile({
     if (res.ok) {
       setLdapEnabled(Boolean(data?.ldapEnabled));
       setLdapBindings(Array.isArray(data?.ldap) ? data.ldap : []);
+      setSocialProviders(Array.isArray(data?.socialProviders) ? data.socialProviders : []);
+      setOauthNames(
+        Array.isArray(data?.oauthProviders)
+          ? Object.fromEntries(
+              (data.oauthProviders as Array<{ slug: string; displayName: string }>).map((p) => [
+                p.slug,
+                p.displayName,
+              ])
+            )
+          : {}
+      );
     }
   }
 
@@ -619,6 +695,25 @@ export default function UcProfile({
       setLdapMsg({ ok: false, text: err instanceof Error ? err.message : '解绑失败 请稍后重试' });
     }
     setLdapSaving(false);
+  }
+
+  async function unbindSocial(providerId: string) {
+    if (socialRemoving) return;
+    setSocialMsg(null);
+    setSocialRemoving(providerId);
+    try {
+      const res = await fetch(
+        `/api/profile/social-bindings?provider=${encodeURIComponent(providerId)}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '解绑失败');
+      await refreshLdapBindings();
+      setSocialMsg({ ok: true, text: '第三方账号已解除绑定' });
+    } catch (err) {
+      setSocialMsg({ ok: false, text: err instanceof Error ? err.message : '解绑失败 请稍后重试' });
+    }
+    setSocialRemoving(null);
   }
 
   async function refreshPasskeys() {
@@ -1449,6 +1544,7 @@ export default function UcProfile({
       )}
 
       {tab === 'identity' && (
+        <>
         <section className="anim-fade-in-up rounded-xl border border-line bg-bg p-5 shadow-sm">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -1586,6 +1682,106 @@ export default function UcProfile({
               </p>
             )}
         </section>
+
+        <section className="anim-fade-in-up mt-5 rounded-xl border border-line bg-bg p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Link2 className="h-4 w-4 text-primary" />
+              第三方账号
+            </h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] ${
+                socialProviders.some((item) => item.bound)
+                  ? 'bg-primary/10 text-primary'
+                  : 'bg-bg-secondary text-fg-muted'
+              }`}
+            >
+              {socialProviders.some((item) => item.bound)
+                ? `已绑定 ${socialProviders.filter((item) => item.bound).length}`
+                : '未绑定'}
+            </span>
+          </div>
+          <p className="mb-4 text-xs leading-relaxed text-fg-muted">
+            绑定后可免邮箱直接使用对应第三方账号登录当前本地账号 一个本地账号同一平台仅保留一个绑定
+          </p>
+
+          {socialMsg && (
+            <p
+              className={`mb-3 flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs anim-fade-in ${
+                socialMsg.ok
+                  ? 'border-primary/20 bg-primary/5 text-primary'
+                  : 'border-red-200 bg-red-50 text-red-500'
+              }`}
+            >
+              {socialMsg.text}
+            </p>
+          )}
+
+          {socialProviders.length === 0 ? (
+            <p className="rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+              站点暂未配置可用的第三方登录方式 如需绑定请联系站长在后台身份认证中配置
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {socialProviders.map((provider) => (
+                <div
+                  key={provider.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-secondary/40 px-3 py-2.5 transition-colors duration-200 hover:bg-bg-secondary/70"
+                >
+                  <div className="min-w-0">
+                    <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                      {provider.title}
+                      {provider.bound ? (
+                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                          已绑定
+                        </span>
+                      ) : provider.ready ? (
+                        <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                          未绑定
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
+                          站点未开启
+                        </span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-fg-muted">
+                      {provider.bound
+                        ? `第三方标识 ${provider.identifier || '—'}`
+                        : provider.ready
+                          ? '授权后即可绑定到当前账号'
+                          : '需要先在后台身份认证中配置并启用该登录方式'}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    {provider.bound ? (
+                      <button
+                        type="button"
+                        onClick={() => unbindSocial(provider.id)}
+                        disabled={socialRemoving !== null}
+                        className={BTN_OUTLINE}
+                      >
+                        <LogOut className="h-4 w-4" />
+                        {socialRemoving === provider.id ? '处理中...' : '解除绑定'}
+                      </button>
+                    ) : provider.ready ? (
+                      <a
+                        href={`/api/auth/social/start/${provider.id}?bind=1`}
+                        className={BTN_OUTLINE}
+                      >
+                        <Link2 className="h-4 w-4" />
+                        绑定
+                      </a>
+                    ) : (
+                      <span className="text-xs text-fg-muted">不可用</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+        </>
       )}
 
       {tab === 'notify' && (
@@ -1705,7 +1901,7 @@ export default function UcProfile({
                       <span className="text-sm font-medium">{item.device || '未知设备'}</span>
                       {item.loginMethod && (
                         <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
-                          {formatLoginMethod(item.loginMethod)}
+                          {formatLoginMethod(item.loginMethod, oauthNames)}
                         </span>
                       )}
                       {item.current && (
