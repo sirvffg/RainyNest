@@ -1,6 +1,7 @@
 # dependencies
 node_modules/
 .trae
+.codex
 
 # next.js
 .next/
