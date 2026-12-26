@@ -45,7 +45,7 @@ function isRemoteUrl(url: string): boolean {
 }
 
 /** 该附件能否生成尺寸变体：远程库没有原生处理能力时由站内代理生成，GIF 保持动画不缩放 */
-export function canVariant(url: string, storage?: string | null): boolean {
+export function canVariant(url: string): boolean {
   if (!url || !isBitmapUrl(url)) return false;
   if (/\.gif$/i.test(url.split('?')[0])) return false;
   if (url.startsWith('/uploads/')) return true;
@@ -54,7 +54,7 @@ export function canVariant(url: string, storage?: string | null): boolean {
 
 /** 生成指定宽度的变体地址；不支持时返回 null（调用方回退原图） */
 export function variantUrl(url: string, width: number, storage?: string | null): string | null {
-  if (!canVariant(url, storage)) return null;
+  if (!canVariant(url)) return null;
   if (url.startsWith('/uploads/')) {
     return `${url}${url.includes('?') ? '&' : '?'}w=${width}`;
   }

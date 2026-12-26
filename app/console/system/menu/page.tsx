@@ -89,7 +89,6 @@ function MenuContent() {
   const [saving, setSaving] = useState(false);
   const [moving, setMoving] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MenuNode | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [form, setForm] = useState({ name: '', url: '', icon: '', order: '0', parentId: '' });
 
   const load = useCallback(async () => {
@@ -250,7 +249,7 @@ function MenuContent() {
   }
 
   async function handleDelete() {
-    if (!deleteTarget || deleting) return;
+    if (!deleteTarget) return;
     const idToRemove = deleteTarget.id;
     setDeleteTarget(null);
     // 乐观更新：先从列表移除（包括子级）
@@ -511,7 +510,6 @@ function MenuContent() {
       <ConfirmDialog
         open={!!deleteTarget}
         message={`确定删除菜单「${deleteTarget?.name ?? ''}」吗？其子菜单将保留为顶级菜单`}
-        loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleDelete}
       />

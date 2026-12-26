@@ -137,6 +137,14 @@ async function renderMail(
   return renderMailByScene(message.scene, buildMailVars(message, site));
 }
 
+/** 按场景 + 自定义变量渲染邮件：供不走 dispatch 的一次性邮件（如自动建号通知）复用后台模板 */
+export async function renderSceneMail(
+  scene: string,
+  vars: Record<string, string>
+): Promise<{ subject: string; html?: string; text?: string }> {
+  return renderMailByScene(scene, vars);
+}
+
 /** 短信渲染：注册的验证码模板只有一个变量 code，通知模板固定两个变量 name、url */
 function renderSms(
   message: NotifyMessage,

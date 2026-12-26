@@ -85,7 +85,6 @@ interface FieldHint {
 function Field({
   label,
   hint,
-  placeholder,
   half,
   children,
 }: FieldHint & { label: string; children: React.ReactNode }) {

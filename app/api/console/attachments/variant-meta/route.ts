@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
     if (!file) return NextResponse.json({ error: '附件路径不合法' }, { status: 400 });
   }
 
-  if (!canVariant(url, storage)) {
+  if (!canVariant(url)) {
     return NextResponse.json({ error: '该存储不支持生成尺寸变体' }, { status: 400 });
   }
 

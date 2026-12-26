@@ -2,7 +2,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
-import { hasPermission, requirePermission } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { checkReservedName, renameUser } from '@/lib/username';
 import { getSiteSetting } from '@/lib/site';
@@ -10,6 +10,7 @@ import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
 import { revokeAllSessions } from '@/lib/session-store';
 import { clearUserLoginFailures } from '@/lib/login-guard';
+import { isPlaceholderEmail } from '@/lib/user-lookup';
 import bcrypt from 'bcryptjs';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -107,6 +108,28 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   });
   if (!existing) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
 
+  // 站长账号不可禁用 / 锁定：禁用后全站无人持有站长身份 通知与站长权限都会中断
+  if (existing.siteOwner && input.status !== undefined && input.status !== 'ENABLED') {
+    return NextResponse.json(
+      { error: '站长账号不能被禁用 请先将站长身份转移给其他超级管理员' },
+      { status: 400 }
+    );
+  }
+
+  // 通知通道联动：通道开启时对应联系方式必填 关闭时选填（占位邮箱视为未绑定）
+  const site = await getSiteSetting();
+  const mailEnabled = isMailChannelEnabled(site);
+  const smsEnabled = isSmsChannelEnabled(site);
+  const existingEmail = isPlaceholderEmail(existing.email) ? '' : existing.email;
+  if (mailEnabled && !(input.email ?? existingEmail ?? '').trim()) {
+    return NextResponse.json({ error: '已开启邮件通知 邮箱为必填' }, { status: 400 });
+  }
+  const nextPhone =
+    input.phone !== undefined ? (input.phone ?? '').trim() : (existing.phone ?? '').trim();
+  if (smsEnabled && !nextPhone) {
+    return NextResponse.json({ error: '已开启短信通知 手机号为必填' }, { status: 400 });
+  }
+
   // 角色校验：角色必须存在；超级管理员为独占角色；非超管不能分配/收回超级管理员角色
   if (input.roleIds !== undefined) {
     const uniqueIds = [...new Set(input.roleIds)];
@@ -136,9 +159,8 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   // 站长设置校验：必须是超级管理员账号；联系方式只需配置后台已开启通知渠道对应的项
   if (input.siteOwner === true || (existing.siteOwner && input.siteOwner !== false)) {
-    const finalEmail = (input.email ?? existing.email ?? '').trim();
-    const finalPhone =
-      input.phone !== undefined ? (input.phone ?? '').trim() : (existing.phone ?? '').trim();
+    const finalEmail = (input.email ?? existingEmail ?? '').trim();
+    const finalPhone = nextPhone;
     let finalRoleNames = existing.roles.map((ur) => ur.role.name);
     if (input.roleIds !== undefined) {
       const roles = await db.role.findMany({
@@ -150,9 +172,6 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     if (!finalRoleNames.includes('administrator')) {
       return NextResponse.json({ error: '只有超级管理员账号可以被设为站长' }, { status: 400 });
     }
-    const site = await getSiteSetting();
-    const mailEnabled = isMailChannelEnabled(site);
-    const smsEnabled = isSmsChannelEnabled(site);
     if (mailEnabled && !finalEmail) {
       return NextResponse.json({ error: '已开启邮件通知 站长账号必须配置邮箱' }, { status: 400 });
     }

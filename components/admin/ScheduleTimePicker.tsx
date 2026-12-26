@@ -96,13 +96,6 @@ export function ScheduleTimePicker({ value, min, onChange, onClear }: Props) {
     return list.slice(0, 42);
   })();
 
-  const fmt = (v: string) => {
-    const d = v ? new Date(v) : null;
-    return d
-      ? `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-      : '选择时间';
-  };
-
   return (
     <div ref={wrapRef} className="relative">
       {/* 触发框 苹果分段样式 年份高亮 */}

@@ -74,3 +74,16 @@ export async function hasCanonicalEmailConflict(
       user.id !== excludeUserId && canonicalizeEmail(normalizeEmail(user.email)) === target
   );
 }
+
+/** 占位邮箱域名：邮件通道关闭时后台可不填邮箱，email 列非空且唯一，用不可投递地址占位 */
+export const NO_EMAIL_DOMAIN = 'no-email.invalid';
+
+/** 生成占位邮箱（由用户名派生，用户名唯一即邮箱唯一） */
+export function placeholderEmail(username: string): string {
+  return `${normalizeEmail(username)}@${NO_EMAIL_DOMAIN}`;
+}
+
+/** 是否占位邮箱：对外展示与校验时一律视为未绑定邮箱 */
+export function isPlaceholderEmail(raw: string | null | undefined): boolean {
+  return normalizeEmail(raw).endsWith(`@${NO_EMAIL_DOMAIN}`);
+}

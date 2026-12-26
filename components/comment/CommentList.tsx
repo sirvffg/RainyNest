@@ -210,7 +210,6 @@ function ManageMenu({
 function CommentItem({
   comment,
   isReply,
-  rootId,
   config,
   viewer,
   replyingTo,

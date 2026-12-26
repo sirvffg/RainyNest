@@ -74,6 +74,17 @@ export async function POST(req: NextRequest) {
   const check = await requirePermission('user:update');
   if (check) return check;
 
+  // 站长不可被禁用：与他人账号不同 站长禁用后全站无站长
+  if (action === 'disable') {
+    const ownerCount = await db.user.count({ where: { id: { in: ids }, siteOwner: true } });
+    if (ownerCount > 0) {
+      return NextResponse.json(
+        { error: '所选用户包含站长 不能禁用 请先将站长身份转移给其他超级管理员' },
+        { status: 400 }
+      );
+    }
+  }
+
   // 只更新状态确实需要变的人，避免「本来就是启用」也被算进变更数
   const target = action === 'enable' ? 'ENABLED' : 'DISABLED';
   const total = await db.user.count({ where: { id: { in: ids } } });

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { FileStack, Eye, Inbox, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { FileStack, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import StatusBadge from '@/components/admin/StatusBadge';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import AuthorAvatars from '@/components/admin/AuthorAvatars';

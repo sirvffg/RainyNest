@@ -57,6 +57,7 @@ const SCENE_LABELS: Record<string, string> = {
   'new-comment': '新评论待审核',
   'link-application': '友链申请',
   'link-application-approved': '友链通过',
+  'link-account-created': '友链通过建号',
   'link-application-rejected': '友链拒绝',
   test: '通道测试',
 };
@@ -85,6 +86,9 @@ const PREVIEW_VARS: Record<string, string> = {
   url: 'https://rainynest.example/blog/hello',
   reviewUrl: 'https://rainynest.example/console/links/applications',
   linksUrl: 'https://rainynest.example/links',
+  username: 'link_user_8f2c1a',
+  password: 'Ab3xK9tR2z',
+  loginUrl: 'https://rainynest.example/signin',
 };
 
 // 统一邮件外壳可用变量（与后端 MAIL_LAYOUT_VARS 一致）

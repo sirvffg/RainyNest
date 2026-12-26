@@ -196,7 +196,7 @@ export async function completeSocialLogin(
   id: SocialSigninId,
   opts: { code: string; redirectUri: string; params: URLSearchParams }
 ): Promise<SocialProfile> {
-  const { code, redirectUri, params } = opts;
+  const { code, redirectUri } = opts;
   if (!code) throw new Error('缺少授权码');
 
   switch (id) {

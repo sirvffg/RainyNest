@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
+import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInAppNotification, findUserByEmail, renderSceneMail } from '@/lib/notify';
 import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { sendMail } from '@/lib/mailer';
 import { normalizeEmail, resolveUserIdByEmail, isUsernameTaken } from '@/lib/user-lookup';
@@ -323,16 +323,19 @@ async function resolveApplicationOwner(
     }
     await grantLinkOwnerRole(user.id);
 
-    // 邮件告知账号与初始密码（未开启邮件通道时静默跳过）
+    // 邮件告知账号与初始密码（未开启邮件通道时静默跳过，正文走后台「友链通过自动建号」模板）
     if (isMailChannelEnabled(site)) {
-      const siteName = site.title || 'RainyNest';
       const loginUrl = `${site.url || ''}/signin`;
-      void sendMail(email, {
-        scene: 'link-application-approved',
-        subject: `${siteName}：友链已通过 站点账号已创建`,
-        html: `<p>你的友链「${application.name}」已通过审核。</p><p>已为你创建站点账号：<b>${username}</b>，初始密码：<b>${password}</b></p><p>登录地址：<a href="${loginUrl}">${loginUrl}</a></p><p>登录后可在「个人中心 → 友链管理」维护你的友链信息，建议尽快修改密码。</p>`,
-        text: `你的友链「${application.name}」已通过审核。账号：${username}，初始密码：${password}。登录地址：${loginUrl}。登录后可在个人中心-友链管理维护友链信息。`,
-      }).catch(() => undefined);
+      void (async () => {
+        const rendered = await renderSceneMail('link-account-created', {
+          siteName: site.title || 'RainyNest',
+          siteUrl: site.url || '',
+          username,
+          password,
+          loginUrl,
+        });
+        await sendMail(email, { ...rendered, scene: 'link-account-created' });
+      })().catch(() => undefined);
     }
     return user.id;
   } catch {

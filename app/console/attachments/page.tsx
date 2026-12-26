@@ -142,7 +142,6 @@ function AttachmentsPageInner() {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
-  const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [keyword, setKeyword] = useState('');
   const [view, setView] = useState<AttachmentView>('active');
@@ -268,7 +267,6 @@ function AttachmentsPageInner() {
         }>(`/api/console/attachments?${params.toString()}`);
         if (seq !== loadSeq.current) return;
         setList(data.list ?? []);
-        setTotal(data.total ?? 0);
         setPages(data.pages || 1);
         setCounts({
           active: data.counts?.active ?? 0,
@@ -729,7 +727,6 @@ function AttachmentsPageInner() {
     if (removed === 0) return;
     setList((prev) => prev.filter((item) => !idSet.has(item.id)));
     setSelected((prev) => prev.filter((id) => !idSet.has(id)));
-    setTotal((n) => Math.max(0, n - removed));
     setCounts((prev) => ({
       active: view === 'active' ? Math.max(0, prev.active - removed) : prev.active,
       trashed: view === 'trashed' ? Math.max(0, prev.trashed - removed) : prev.trashed,
@@ -752,7 +749,7 @@ function AttachmentsPageInner() {
   // 可在详情里直接复制的尺寸档位：只保留小于原图宽度的档位
   // 本地库由服务端 sharp 生成，OSS / COS / OBS 由对象存储原生图片处理生成
   const detailVariantWidths =
-    detail && detailPreviewable && canVariant(detail.url, detail.storage)
+    detail && detailPreviewable && canVariant(detail.url)
       ? VARIANT_WIDTHS.filter((width) => !detail.width || width < detail.width)
       : [];
 

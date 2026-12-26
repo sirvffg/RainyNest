@@ -27,6 +27,9 @@ export const MAIL_VAR_LABELS: Record<string, string> = {
   url: '链接地址',
   reviewUrl: '后台审核链接',
   linksUrl: '友链页链接',
+  username: '账号用户名',
+  password: '初始密码',
+  loginUrl: '登录地址',
 };
 
 /** 按变量名生成中文说明；未知变量退回变量名本身 */
@@ -122,6 +125,17 @@ export const CORE_TEMPLATE_DEFS: CoreTemplateDef[] = [
 <div style="${M.quote}"><a href="{{url}}" style="${M.link}">{{url}}</a></div>
 <p style="margin:0"><a href="{{linksUrl}}" style="${M.button}">查看友链页</a></p>`,
     vars: ['siteName', 'name', 'url', 'linksUrl'],
+  },
+  {
+    scene: 'link-account-created',
+    label: '友链通过自动建号',
+    subject: '【{{siteName}}】友链已通过 站点账号已创建',
+    html: `<p style="${M.eyebrow}">站点账号已创建</p>
+<p style="${M.text}">你的友链申请已通过审核 站点为你创建了账号</p>
+<div style="${M.quote}">账号：<b>{{username}}</b><br>初始密码：<b>{{password}}</b></div>
+<p style="margin:0 0 14px"><a href="{{loginUrl}}" style="${M.button}">登录并修改密码</a></p>
+<p style="${M.muted}">建议登录后尽快修改密码 登录后可在个人中心 友链管理 维护友链信息</p>`,
+    vars: ['siteName', 'username', 'password', 'loginUrl'],
   },
   {
     scene: 'link-application-rejected',

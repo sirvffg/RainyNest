@@ -4,6 +4,7 @@ import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { listSessions } from '@/lib/session-store';
+import { isPlaceholderEmail } from '@/lib/user-lookup';
 import { lookupIp } from '@/lib/geo/ip';
 import { parseProfileSnapshot } from '@/lib/identity-profile';
 import { SOCIAL_SIGNIN_PROVIDERS, buildSocialIdentityProvider } from '@/lib/social-providers';
@@ -240,7 +241,8 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const lastLoginLocation = lastLoginIp ? (await lookupIp(lastLoginIp)).location : null;
 
   return NextResponse.json({
-    user: { ...user, lastLoginIp },
+    // 占位邮箱视为未绑定
+    user: { ...user, email: isPlaceholderEmail(user.email) ? null : user.email, lastLoginIp },
     stats: {
       posts: postCount,
       pages: pageCount,
