@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Link from 'next/link';
 import {
   AlertTriangle,
   Crown,
@@ -14,6 +15,7 @@ import {
   LogOut,
   Monitor,
   Pencil,
+  ScrollText,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -264,6 +266,8 @@ function UsersContent() {
   const [keyword, setKeyword] = useState('');
   // 时间排序：asc 最早在前（默认） desc 最新在前
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('asc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [form, setForm] = useState({
     username: '',
     displayName: '',
@@ -369,6 +373,12 @@ function UsersContent() {
         return;
       }
     }
+    // 手机号与后端同规则：允许 +86 前缀与空格 / 短横线，其余必须是 11 位大陆手机号
+    const phoneDigits = form.phone.replace(/[\s-]/g, '').replace(/^\+?86/, '');
+    if (phoneDigits && !/^1[3-9]\d{9}$/.test(phoneDigits)) {
+      toast('手机号格式不正确 请填写 11 位大陆手机号', 'error');
+      return;
+    }
     // 站长联系方式由服务端按后台已开启通知渠道校验
     setSaving(true);
     try {
@@ -465,11 +475,26 @@ function UsersContent() {
     return [...rows].sort((a, b) => (sortDir === 'asc' ? time(a) - time(b) : time(b) - time(a)));
   }, [list, keyword, sortDir]);
 
+  const pageCount = pageSize === 0 ? 1 : Math.max(1, Math.ceil(visibleList.length / pageSize));
+  const pageUsers = pageSize === 0
+    ? visibleList
+    : visibleList.slice((page - 1) * pageSize, page * pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [keyword, pageSize]);
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, pageCount));
+  }, [pageCount]);
+
   // 多选：全选当前列表 / 单个切换
-  const allChecked = visibleList.length > 0 && visibleList.every((u) => selected.includes(u.id));
+  const allChecked = pageUsers.length > 0 && pageUsers.every((u) => selected.includes(u.id));
   // 所选用户含站长时不允许批量禁用 需先转移站长身份
   const selectedHasOwner = list.some((u) => u.siteOwner && selected.includes(u.id));
-  const toggleAll = () => setSelected(allChecked ? [] : visibleList.map((u) => u.id));
+  const toggleAll = () => setSelected((current) => allChecked
+    ? current.filter((id) => !pageUsers.some((u) => u.id === id))
+    : [...new Set([...current, ...pageUsers.map((u) => u.id)])]);
   const toggleOne = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
@@ -560,22 +585,31 @@ function UsersContent() {
   const hasCurrentSession = Boolean(detailData?.sessions.some((s) => s.current));
 
   return (
-    <div className="space-y-6">
+    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
       {headerSlot &&
         createPortal(
-          <button
-            type="button"
-            onClick={openCreate}
-            className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
-          >
-            <UserPlus className="h-4 w-4" />
-            新建用户
-          </button>,
+          <div className="flex items-center gap-2">
+            <Link
+              href="/console/system/users/audit"
+              className="inline-flex items-center gap-2 rounded border border-line px-3 py-1.5 text-sm text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+            >
+              <ScrollText className="h-4 w-4" />
+              审计
+            </Link>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
+            >
+              <UserPlus className="h-4 w-4" />
+              新建用户
+            </button>
+          </div>,
           headerSlot
         )}
 
       {/* 用户列表 */}
-      <div className="overflow-hidden rounded-lg border border-line bg-bg anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-line bg-bg anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
         {loading ? (
           <div className="space-y-3 p-4">
             {[0, 1, 2].map((i) => (
@@ -615,6 +649,20 @@ function UsersContent() {
                 <span className="text-xs text-fg-muted">
                   {keyword ? `匹配 ${visibleList.length} 位 / 共 ${list.length} 位` : `共 ${list.length} 位用户`}
                 </span>
+                <label className="flex items-center gap-2 text-xs text-fg-muted">
+                  每页
+                  <select
+                    value={pageSize}
+                    onChange={(event) => setPageSize(Number(event.target.value))}
+                    className="rounded border border-line bg-bg px-2 py-1.5 text-xs text-fg outline-none focus:border-primary"
+                    aria-label="每页显示用户数"
+                  >
+                    <option value={20}>20 条</option>
+                    <option value={50}>50 条</option>
+                    <option value={100}>100 条</option>
+                    <option value={0}>全部</option>
+                  </select>
+                </label>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-fg-muted">注册时间</span>
                   <div
@@ -688,9 +736,28 @@ function UsersContent() {
             )}
 
             {/* 用户表格：容器内横向滚动 按页面宽度自适应 */}
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-sm">
-                <thead>
+            <div
+              className="min-h-0 max-w-full flex-1 overflow-auto overscroll-contain touch-pan-x"
+              style={{ WebkitOverflowScrolling: 'touch' }}
+              onWheel={(event) => {
+                const element = event.currentTarget;
+                const canScrollVertically = element.scrollHeight > element.clientHeight;
+                const canScrollHorizontally = element.scrollWidth > element.clientWidth;
+                if (canScrollVertically || (event.shiftKey && canScrollHorizontally)) event.stopPropagation();
+              }}
+            >
+              <table className="w-full min-w-[860px] table-fixed text-sm">
+                <colgroup>
+                  <col className="w-12" />
+                  <col className="w-[18%]" />
+                  <col className="w-[20%]" />
+                  <col className="w-[14%]" />
+                  <col className="w-[13%]" />
+                  <col className="w-[8%]" />
+                  <col className="w-[15%]" />
+                  <col className="w-[132px]" />
+                </colgroup>
+                <thead className="sticky top-0 z-10">
                   <tr className="whitespace-nowrap border-b border-line bg-bg-secondary text-left text-xs text-fg-muted">
                     <th className="w-12 px-4 py-2.5 align-middle">
                       <span className="flex h-full items-center justify-center">
@@ -712,21 +779,21 @@ function UsersContent() {
                     <th className="px-4 py-2.5 text-right font-medium">操作</th>
                   </tr>
                 </thead>
-                <tbody className="stagger divide-y divide-line">
-                  {visibleList.length === 0 && (
+                <tbody className="stagger">
+                  {pageUsers.length === 0 && (
                     <tr>
                       <td colSpan={8} className="px-4 py-14 text-center text-sm text-fg-muted">
                         没有匹配的用户
                       </td>
                     </tr>
                   )}
-                  {visibleList.map((user) => {
+                  {pageUsers.map((user) => {
                     const badge = statusBadge(user.status);
                     const checked = selected.includes(user.id);
                     return (
                       <tr
                         key={user.id}
-                        className={`transition-colors duration-200 hover:bg-bg-secondary/60 ${checked ? 'bg-primary/[0.04]' : ''}`}
+                        className={`border-b border-line transition-colors duration-200 hover:bg-bg-secondary/60 ${checked ? 'bg-primary/[0.04]' : ''}`}
                       >
                         <td className="px-4 py-3 align-middle">
                           <span className="flex h-full items-center justify-center">
@@ -753,12 +820,12 @@ function UsersContent() {
                             </div>
                           </div>
                         </td>
-                        <td className="max-w-[220px] px-4 py-3 text-xs">
+                        <td className="overflow-hidden px-3 py-3 text-xs sm:px-4">
                           <span
                             className={`inline-flex items-center gap-1 ${user.email && !user.emailVerified ? 'text-red-500' : 'text-fg-muted'}`}
                             title={user.emailVerified ? '邮箱已验证' : '邮箱未验证'}
                           >
-                            <span className="truncate">{user.email || '-'}</span>
+                            <span className="min-w-0 truncate">{user.email || '-'}</span>
                             {user.email ? (
                               user.emailVerified ? (
                                 <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-500" />
@@ -768,13 +835,13 @@ function UsersContent() {
                             ) : null}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-xs">
+                        <td className="overflow-hidden px-3 py-3 text-xs sm:px-4">
                           {user.phone ? (
                             <span
                               className={`inline-flex items-center gap-1 ${user.phoneVerified ? 'text-fg-muted' : 'text-red-500'}`}
                               title={user.phoneVerified ? '手机号已验证' : '手机号未验证'}
                             >
-                              {user.phone}
+                              <span className="truncate">{user.phone}</span>
                               {user.phoneVerified ? (
                                 <ShieldCheck className="h-3 w-3 text-emerald-500" />
                               ) : (
@@ -785,7 +852,7 @@ function UsersContent() {
                             <span className="text-fg-muted">-</span>
                           )}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="overflow-hidden px-3 py-3 sm:px-4">
                           <div className="flex flex-wrap gap-1">
                             {(user.roles ?? []).length === 0 ? (
                               <span className="text-xs text-fg-muted/60">无角色</span>
@@ -839,6 +906,23 @@ function UsersContent() {
                   })}
                 </tbody>
               </table>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+              <span className="text-xs text-fg-muted">
+                {visibleList.length === 0 ? '显示 0 位用户' : pageSize === 0
+                  ? `显示全部 ${visibleList.length} 位用户`
+                  : `显示 ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, visibleList.length)} 位，共 ${visibleList.length} 位`}
+              </span>
+              {pageSize !== 0 && pageCount > 1 && (
+                <nav aria-label="用户列表分页" className="flex flex-wrap items-center gap-1 self-end sm:self-auto">
+                  <button type="button" onClick={() => setPage(1)} disabled={page === 1} className="rounded border border-line px-2.5 py-1.5 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40">首页</button>
+                  <button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page === 1} className="rounded border border-line px-2.5 py-1.5 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40">上一页</button>
+                  <span className="min-w-16 px-2 text-center text-xs text-fg-muted">{page} / {pageCount}</span>
+                  <button type="button" onClick={() => setPage((current) => Math.min(pageCount, current + 1))} disabled={page === pageCount} className="rounded border border-line px-2.5 py-1.5 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40">下一页</button>
+                  <button type="button" onClick={() => setPage(pageCount)} disabled={page === pageCount} className="rounded border border-line px-2.5 py-1.5 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40">末页</button>
+                </nav>
+              )}
             </div>
 
           </>
@@ -1383,9 +1467,11 @@ function UsersContent() {
               placeholder={channels.mail ? 'user@example.com' : '选填 邮件通知未开启'}
               className={inputClass}
             />
-            {!channels.mail && (
-              <p className="text-xs text-fg-muted">后台未开启邮件通知 邮箱选填 用于账号找回</p>
-            )}
+            <p className="text-xs text-fg-muted">
+              {channels.mail
+                ? '管理员填写后视为已验证 用于接收邮件通知'
+                : '后台未开启邮件通知 邮箱选填 管理员填写后视为已验证'}
+            </p>
           </div>
           <div className="space-y-1.5">
             <label className="text-sm text-fg-muted">手机号{channels.sms ? ' *' : ''}</label>

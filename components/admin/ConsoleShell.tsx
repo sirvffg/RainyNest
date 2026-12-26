@@ -35,6 +35,7 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  ScrollText,
   Search,
   Settings,
   ShieldCheck,
@@ -111,6 +112,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         title: '用户',
         icon: Users,
         children: [
+          { href: '/console/system/users/audit', title: '用户审计', icon: ScrollText },
           { href: '/console/system/roles', title: '角色管理', icon: ShieldCheck },
           { href: '/console/users/auth-providers', title: '身份认证', icon: KeyRound },
         ],
@@ -483,7 +485,7 @@ export default function ConsoleShell({
   }
 
   return (
-    <div className="console-font min-h-screen bg-bg-secondary">
+    <div className={`console-font bg-bg-secondary ${pathname === '/console/system/users' ? 'h-dvh overflow-hidden' : 'min-h-screen'}`}>
       {/* 移动端遮罩 */}
       <div
         className={`fixed inset-0 z-30 bg-black/50 backdrop-blur-sm transition-opacity duration-300 lg:hidden ${
@@ -775,7 +777,7 @@ export default function ConsoleShell({
       </aside>
 
       {/* 内容区 */}
-      <div className="lg:pl-64">
+      <div className={`lg:pl-64 ${pathname === '/console/system/users' ? 'h-dvh overflow-hidden' : ''}`}>
         <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-line bg-[color-mix(in_srgb,var(--color-bg)_88%,transparent)] px-4 backdrop-blur-md sm:px-6">
           <button
             onClick={() => setDrawerOpen(true)}
@@ -801,10 +803,12 @@ export default function ConsoleShell({
           className={
             immersiveEditor
               ? 'h-[calc(100dvh-3.5rem)] overflow-hidden'
-              : 'px-4 py-5 sm:px-6 lg:px-8'
+              : pathname === '/console/system/users'
+                ? 'h-[calc(100dvh-3.5rem)] min-h-0 overflow-hidden px-2 py-2 sm:px-3 sm:py-3 lg:px-4 lg:py-3'
+                : 'px-4 py-5 sm:px-6 lg:px-8'
           }
         >
-          <div className={immersiveEditor ? 'h-full' : 'w-full'}>
+          <div className={immersiveEditor ? 'h-full' : pathname === '/console/system/users' ? 'h-full min-h-0 w-full' : 'w-full'}>
             {CONTENT_TAB_ROUTES.has(pathname) && (
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <ContentTabs />

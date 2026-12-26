@@ -10,7 +10,8 @@ import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { normalizePhone } from '@/lib/sms';
 import { revokeAllSessions } from '@/lib/session-store';
 import { clearUserLoginFailures } from '@/lib/login-guard';
-import { isPlaceholderEmail } from '@/lib/user-lookup';
+import { isPlaceholderEmail, normalizeEmail } from '@/lib/user-lookup';
+import { auditRequestIp, logUserAudit } from '@/lib/user-audit';
 import bcrypt from 'bcryptjs';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -203,6 +204,10 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     email: input.email ?? existing.email,
     status: input.status ?? existing.status,
   };
+  // 管理员录入 / 修改邮箱视为已验证，与手机号保持一致
+  if (input.email && normalizeEmail(input.email) !== normalizeEmail(existing.email)) {
+    data.emailVerified = new Date();
+  }
   // 手机号由管理员录入：留空解绑，填写则视为已验证；未变化时不动验证状态
   if (input.phone !== undefined) {
     const raw = (input.phone || '').trim();
@@ -226,6 +231,29 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (input.password) {
     data.passwordHash = await bcrypt.hash(input.password, 10);
   }
+
+  // 审计摘要：本次实际变更了哪些字段
+  const changes: string[] = [];
+  if (input.username) changes.push(`用户名 → ${input.username}`);
+  if (input.displayName !== undefined && input.displayName.trim() !== existing.displayName) changes.push('昵称');
+  if (input.email) changes.push('邮箱');
+  if (input.phone !== undefined && (input.phone ?? '').trim() !== (existing.phone ?? '')) changes.push('手机号');
+  if (input.status && input.status !== existing.status) changes.push(input.status === 'ENABLED' ? '启用账号' : '禁用账号');
+  if (input.password) changes.push('重置密码');
+  if (input.roleIds !== undefined) changes.push('调整角色');
+  if (input.siteOwner !== undefined) changes.push(input.siteOwner ? '设为站长' : '取消站长');
+  const auditAction =
+    input.password
+      ? 'reset-password'
+      : input.status && input.status !== existing.status
+        ? input.status === 'ENABLED'
+          ? 'enable'
+          : 'disable'
+        : input.siteOwner !== undefined
+          ? 'site-owner'
+          : input.roleIds !== undefined
+            ? 'assign-role'
+            : 'update';
 
   try {
     const user = await db.$transaction(async (tx) => {
@@ -258,6 +286,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     if (input.password || (input.status && input.status !== 'ENABLED')) {
       await revokeAllSessions(id);
     }
+    await logUserAudit({
+      actorId: session.user.id ?? null,
+      actorName: session.user.username ?? session.user.name ?? null,
+      targetId: id,
+      targetName: user.username,
+      action: auditAction,
+      detail: changes.length > 0 ? changes.join('、') : '保存用户资料',
+      ip: auditRequestIp(req),
+    });
     return NextResponse.json(user);
   } catch (err) {
     const e = err as { code?: string; meta?: { target?: string[] | string } };
@@ -286,6 +323,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   const existing = await db.user.findUnique({
     where: { id },
     select: {
+      username: true,
       siteOwner: true,
       roles: { select: { role: { select: { name: true } } } },
     },
@@ -312,5 +350,14 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   }
 
   await db.user.delete({ where: { id } }); // sessions/posts/comments 等按 onDelete 策略处理
+  await logUserAudit({
+    actorId: session?.user?.id ?? null,
+    actorName: session?.user?.username ?? session?.user?.name ?? null,
+    targetId: id,
+    targetName: existing.username,
+    action: 'delete',
+    detail: `删除账号 @${existing.username}`,
+    ip: auditRequestIp(_req),
+  });
   return NextResponse.json({ ok: true });
 }

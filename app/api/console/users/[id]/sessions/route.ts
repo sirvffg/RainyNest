@@ -5,6 +5,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { listSessions, revokeAllSessions, revokeSession } from '@/lib/session-store';
 import { lookupIp } from '@/lib/geo/ip';
+import { auditRequestIp, logUserAudit } from '@/lib/user-audit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -64,5 +65,17 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
   const revoked = sessionId
     ? await revokeSession(id, sessionId)
     : await revokeAllSessions(id, isSelf ? currentToken : undefined);
+  if (revoked > 0) {
+    const target = await db.user.findUnique({ where: { id }, select: { username: true } });
+    await logUserAudit({
+      actorId: session?.user?.id ?? null,
+      actorName: session?.user?.username ?? session?.user?.name ?? null,
+      targetId: id,
+      targetName: target?.username ?? null,
+      action: 'revoke-session',
+      detail: sessionId ? '下线单台登录设备' : `下线全部登录设备（${revoked} 台）`,
+      ip: auditRequestIp(req),
+    });
+  }
   return NextResponse.json({ ok: true, revoked });
 }

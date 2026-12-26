@@ -512,6 +512,26 @@ model AttachmentLog {
   @@index([action])
 }
 
+// 后台用户操作审计：新建 / 编辑 / 禁用 / 删除 / 改角色 / 重置密码 / 下线设备都记一条
+model UserAuditLog {
+  id         String   @id @default(cuid())
+  // 操作人（管理员）与操作对象
+  actorId    String?
+  actorName  String?
+  targetId   String?
+  targetName String?
+  // create | update | delete | enable | disable | reset-password | assign-role | site-owner | revoke-session | batch
+  action     String
+  // 变更摘要：哪些字段变了 / 批量涉及哪些账号
+  detail     String?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetId])
+  @@index([action])
+}
+
 // 存储提供者运行状态：冷却时间与最近成功/失败，持久化以便重启与多实例共享
 model ProviderState {
   key           String    @id

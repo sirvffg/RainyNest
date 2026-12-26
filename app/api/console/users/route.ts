@@ -3,7 +3,6 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { requirePermission, requireSession } from '@/lib/api-auth';
-import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { normalizePhone } from '@/lib/sms';
 import { USERNAME_RE, USERNAME_RULE_HINT, checkReservedName } from '@/lib/username';
@@ -15,6 +14,7 @@ import {
   normalizeEmail,
   placeholderEmail,
 } from '@/lib/user-lookup';
+import { auditRequestIp, logUserAudit } from '@/lib/user-audit';
 
 // 用户白名单字段：绝不返回 passwordHash / token / extra 等敏感字段
 const userSelect = {
@@ -100,6 +100,7 @@ const createSchema = z.object({
 export async function POST(req: NextRequest) {
   const check = await requirePermission('user:create');
   if (check) return check;
+  const session = await requireSession();
 
   let body: unknown;
   try {
@@ -135,7 +136,6 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const session = await auth();
       if (!(session?.user?.permissions || []).includes('*')) {
         return NextResponse.json({ error: '只有超级管理员可以分配超级管理员角色' }, { status: 403 });
       }
@@ -179,12 +179,23 @@ export async function POST(req: NextRequest) {
         username,
         displayName,
         email,
+        // 管理员录入的邮箱视为已验证（占位邮箱除外）
+        emailVerified: emailInput ? new Date() : null,
         phone,
         phoneVerified: phone ? new Date() : null,
         passwordHash,
         roles: { create: roleIds.map((roleId) => ({ roleId })) },
       },
       select: userSelect,
+    });
+    await logUserAudit({
+      actorId: session?.user?.id ?? null,
+      actorName: session?.user?.username ?? session?.user?.name ?? null,
+      targetId: user.id,
+      targetName: user.username,
+      action: 'create',
+      detail: `新建账号 @${user.username}`,
+      ip: auditRequestIp(req),
     });
     return NextResponse.json(user, { status: 201 });
   } catch (err) {
