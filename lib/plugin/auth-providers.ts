@@ -31,6 +31,8 @@ export interface EffectivePluginAuthProvider extends RegisteredPluginAuthProvide
   enabled: boolean;
   priority: number;
   config: Record<string, string>;
+  /** 该登录方式是否要求登录二次验证（默认开启 由后台单独控制） */
+  requireTwoFactor: boolean;
   /** 必填配置字段是否齐全；未就绪时登录页不展示且后台不可启用 */
   ready: boolean;
 }
@@ -314,6 +316,7 @@ export async function listEffectivePluginAuthProviders(): Promise<EffectivePlugi
       enabled: row?.enabled === true,
       priority: row?.priority ?? 0,
       config,
+      requireTwoFactor: row?.requireTwoFactor !== false,
       ready: isPluginAuthProviderReady(provider, config),
     };
   });
@@ -339,6 +342,7 @@ export async function getEffectivePluginAuthProvider(
     enabled: row?.enabled === true,
     priority: row?.priority ?? 0,
     config,
+    requireTwoFactor: row?.requireTwoFactor !== false,
     ready: isPluginAuthProviderReady(registered, config),
   };
 }
@@ -405,7 +409,12 @@ export async function savePluginAuthProviderConfig(
 /** 保存配置与启用状态（启用前校验必填字段） */
 export async function updatePluginAuthProviderState(
   provider: EffectivePluginAuthProvider,
-  patch: { config?: Record<string, string>; enabled?: boolean; priority?: number }
+  patch: {
+    config?: Record<string, string>;
+    enabled?: boolean;
+    priority?: number;
+    requireTwoFactor?: boolean;
+  }
 ): Promise<{ error?: string; provider?: EffectivePluginAuthProvider }> {
   const nextConfig = patch.config ?? provider.config;
   const ready = isPluginAuthProviderReady(provider, nextConfig);
@@ -414,6 +423,7 @@ export async function updatePluginAuthProviderState(
     return { error: '请先填写所有必填配置 再启用该登录方式' };
   }
   const priority = patch.priority ?? provider.priority;
+  const requireTwoFactor = patch.requireTwoFactor ?? provider.requireTwoFactor;
   try {
     await db.pluginAuthProviderState.upsert({
       where: { pluginSlug_key: { pluginSlug: provider.pluginSlug, key: provider.key } },
@@ -422,11 +432,13 @@ export async function updatePluginAuthProviderState(
         key: provider.key,
         enabled: nextEnabled,
         priority,
+        requireTwoFactor,
         configJson: JSON.stringify(nextConfig),
       },
       update: {
         enabled: nextEnabled,
         priority,
+        requireTwoFactor,
         configJson: JSON.stringify(nextConfig),
       },
     });
@@ -439,6 +451,7 @@ export async function updatePluginAuthProviderState(
       config: nextConfig,
       enabled: nextEnabled,
       priority,
+      requireTwoFactor,
       ready,
     },
   };

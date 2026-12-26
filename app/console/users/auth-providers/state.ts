@@ -8,7 +8,6 @@ export function buildAuthProviderState(site: SiteSetting): AuthProviderState {
     toggles: {
       enablePasskey: site.enablePasskey === true,
       enableAuthenticator: site.enableAuthenticator === true,
-      loginTwoFactorEnabled: site.loginTwoFactorEnabled === true,
       enableEmailCode: site.enableEmailCode !== false,
       enableSmsCode: site.enableSmsCode !== false,
       enableLdap: site.enableLdap === true,

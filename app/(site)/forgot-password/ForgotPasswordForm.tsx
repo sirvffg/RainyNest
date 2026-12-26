@@ -14,10 +14,14 @@ type ResetMode = 'email' | 'sms';
 export default function ForgotPasswordForm({
   mailEnabled = true,
   smsEnabled = false,
+  redirect = '/',
 }: {
   mailEnabled?: boolean;
   smsEnabled?: boolean;
+  redirect?: string;
 }) {
+  const signInHref =
+    redirect && redirect !== '/' ? `/signin?redirect=${encodeURIComponent(redirect)}` : '/signin';
   const [mode, setMode] = useState<ResetMode>(mailEnabled ? 'email' : 'sms');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -123,7 +127,7 @@ export default function ForgotPasswordForm({
             站点暂未开启邮件或短信通知，无法通过验证码重置密码，请联系站长处理。
           </p>
           <Link
-            href="/signin"
+            href={signInHref}
             className="mt-6 inline-block w-full rounded bg-primary py-2.5 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-[0.98]"
           >
             返回登录
@@ -141,7 +145,7 @@ export default function ForgotPasswordForm({
           <h1 className="mt-3 text-lg font-bold">密码已重置</h1>
           <p className="mt-2 text-sm text-fg-muted">所有已登录设备已下线，请使用新密码重新登录。</p>
           <Link
-            href="/signin"
+            href={signInHref}
             className="mt-6 inline-block w-full rounded bg-primary py-2.5 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-[0.98]"
           >
             返回登录
@@ -282,7 +286,7 @@ export default function ForgotPasswordForm({
 
       <p className="mt-4 text-center text-sm text-fg-muted">
         想起密码了？
-        <Link href="/signin" className="ml-1 text-primary hover:underline">
+        <Link href={signInHref} className="ml-1 text-primary hover:underline">
           返回登录
         </Link>
       </p>

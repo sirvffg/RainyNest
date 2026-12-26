@@ -47,6 +47,8 @@ export interface BridgeTicketEntry {
   returnTo: string;
   /** 插件提供的 OAuth2 登录方式：存在时由宿主按插件登录方式解析本地账号 */
   plugin?: { slug: string; key: string };
+  /** 内置 OAuth 直连登录已完成第三方校验 待完成二次验证的本地用户 ID */
+  pendingUserId?: string;
   expiresAt: number;
 }
 
@@ -128,6 +130,20 @@ export function createBridgeTicket(
     returnTo: sanitizeReturnTo(returnTo),
     plugin,
     // 预留二次验证输入时间（票据成功换取会话后立即销毁）
+    expiresAt: Date.now() + 10 * 60_000,
+  });
+  return ticket;
+}
+
+/** 内置 OAuth 直连登录需要二次验证时签发一次性票据 绑定已完成第三方校验的本地账号 */
+export function createUserBridgeTicket(provider: string, userId: string, returnTo: string): string {
+  prune(store.tickets);
+  const ticket = crypto.randomUUID().replace(/-/g, '');
+  store.tickets.set(ticket, {
+    provider,
+    profile: { id: userId },
+    returnTo: sanitizeReturnTo(returnTo),
+    pendingUserId: userId,
     expiresAt: Date.now() + 10 * 60_000,
   });
   return ticket;

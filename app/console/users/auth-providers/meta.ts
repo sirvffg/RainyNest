@@ -5,7 +5,6 @@ export type ProviderKey =
   | 'password'
   | 'passkey'
   | 'authenticator'
-  | 'two-factor'
   | 'email-code'
   | 'sms-code'
   | 'ldap'
@@ -25,7 +24,6 @@ export type ProviderKey =
 export type AuthToggleKey =
   | 'enablePasskey'
   | 'enableAuthenticator'
-  | 'loginTwoFactorEnabled'
   | 'enableEmailCode'
   | 'enableSmsCode'
   | 'enableLdap'
@@ -101,6 +99,17 @@ export interface ProviderMeta {
   notes?: string[];
 }
 
+/** 第三方 OAuth2 登录方式通用的「登录二次验证」开关字段 默认开启 */
+function oauthTwoFactorField(key: string): ProviderFieldDef {
+  return {
+    key,
+    label: '登录二次验证',
+    type: 'switch',
+    defaultValue: 'true',
+    hint: '仅在「设置 → 用户 → 登录」的登录双重验证总开关开启时生效 开启后该方式登录需要再完成二次验证 默认开启',
+  };
+}
+
 export const AUTH_PROVIDERS: ProviderMeta[] = [
   {
     key: 'password',
@@ -129,18 +138,6 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     notes: [
       '关闭后登录页不再显示验证器登录入口 个人中心不再支持绑定与查看',
       '已绑定的验证器会保留 一个密钥可同时绑定多个设备',
-    ],
-  },
-  {
-    key: 'two-factor',
-    title: '登录双重验证',
-    description: '密码或 LDAP 登录成功后需再输入 Authenticator 动态码或邮箱 / 短信验证码',
-    group: 'form',
-    toggleKey: 'loginTwoFactorEnabled',
-    notes: [
-      '已绑定 Authenticator 验证器时优先使用验证器动态码',
-      '未绑定验证器时按邮箱、短信的顺序选择可用通道',
-      '未配置任何可用验证通道时该开关不生效 避免锁死登录',
     ],
   },
   {
@@ -239,6 +236,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthGithubId', label: 'Client ID' },
       { key: 'oauthGithubSecret', label: 'Client Secret', secret: true },
+      oauthTwoFactorField('oauthGithubRequireTwoFactor'),
     ],
     notes: [
       '在 GitHub 开发者设置中创建 OAuth App 并将回调地址填写为上面的地址',
@@ -256,6 +254,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthGoogleId', label: 'Client ID' },
       { key: 'oauthGoogleSecret', label: 'Client Secret', secret: true },
+      oauthTwoFactorField('oauthGoogleRequireTwoFactor'),
     ],
     notes: [
       '在 Google Cloud Console 创建 OAuth 2.0 客户端并将回调地址填写为上面的地址',
@@ -273,6 +272,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthWechatId', label: '微信 AppID' },
       { key: 'oauthWechatSecret', label: '微信 AppSecret', secret: true },
+      oauthTwoFactorField('oauthWechatRequireTwoFactor'),
     ],
     notes: [
       '在微信开放平台创建网站应用并将回调地址填写为上面的地址',
@@ -290,6 +290,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthWechatMpId', label: '公众号 AppID' },
       { key: 'oauthWechatMpSecret', label: '公众号 AppSecret', secret: true },
+      oauthTwoFactorField('oauthWechatMpRequireTwoFactor'),
     ],
     notes: [
       '在微信公众平台 设置与开发 → 公众号设置 → 功能设置 中配置网页授权域名',
@@ -308,6 +309,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
       { key: 'oauthWecomCorpId', label: '企业 ID（CorpID）' },
       { key: 'oauthWecomAgentId', label: '应用 AgentId', half: true },
       { key: 'oauthWecomSecret', label: '应用 Secret', secret: true, half: true },
+      oauthTwoFactorField('oauthWecomRequireTwoFactor'),
     ],
     notes: [
       '在企业微信管理后台创建自建应用 并配置可信域名与网页授权域名',
@@ -327,6 +329,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
       { key: 'oauthWecomThirdSuiteSecret', label: 'SuiteSecret', secret: true },
       { key: 'oauthWecomThirdToken', label: '回调 Token', half: true },
       { key: 'oauthWecomThirdEncodingAesKey', label: '回调 EncodingAESKey', secret: true, half: true },
+      oauthTwoFactorField('oauthWecomThirdRequireTwoFactor'),
     ],
     notes: [
       '在企业微信服务商后台把数据回调 URL 设置为站点地址 + /api/auth/social/wecom-third/notify',
@@ -345,6 +348,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthQqId', label: 'QQ AppID' },
       { key: 'oauthQqKey', label: 'QQ AppKey', secret: true },
+      oauthTwoFactorField('oauthQqRequireTwoFactor'),
     ],
     notes: [
       '在 QQ 互联创建网站应用并将回调地址填写为上面的地址',
@@ -362,6 +366,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthDingtalkClientId', label: 'Client ID（AppKey）' },
       { key: 'oauthDingtalkClientSecret', label: 'Client Secret（AppSecret）', secret: true },
+      oauthTwoFactorField('oauthDingtalkRequireTwoFactor'),
     ],
     notes: [
       '在钉钉开发者后台创建应用 并配置回调域名为站点地址',
@@ -379,6 +384,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthFeishuAppId', label: 'App ID' },
       { key: 'oauthFeishuAppSecret', label: 'App Secret', secret: true },
+      oauthTwoFactorField('oauthFeishuRequireTwoFactor'),
     ],
     notes: [
       '在飞书开放平台创建自建应用 开启网页授权并配置重定向 URL 为上面的地址',
@@ -396,6 +402,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthBaiduApiKey', label: 'API Key（Client ID）' },
       { key: 'oauthBaiduSecretKey', label: 'Secret Key', secret: true },
+      oauthTwoFactorField('oauthBaiduRequireTwoFactor'),
     ],
     notes: [
       '在百度开发者中心创建应用并将回调地址填写为上面的地址',
@@ -413,6 +420,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthWeiboClientId', label: 'App Key' },
       { key: 'oauthWeiboClientSecret', label: 'App Secret', secret: true },
+      oauthTwoFactorField('oauthWeiboRequireTwoFactor'),
     ],
     notes: [
       '在微博开放平台创建网站应用并将回调地址填写为上面的地址',
@@ -430,6 +438,7 @@ export const AUTH_PROVIDERS: ProviderMeta[] = [
     fields: [
       { key: 'oauthAliyunClientId', label: 'Client ID' },
       { key: 'oauthAliyunClientSecret', label: 'Client Secret', secret: true },
+      oauthTwoFactorField('oauthAliyunRequireTwoFactor'),
     ],
     notes: [
       '在阿里云 RAM 访问控制中创建 OAuth 应用并将回调地址填写为上面的地址',

@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '站点未开启通行密钥登录' }, { status: 403 });
   }
   const ip = resolveClientIp(req.headers, site) || 'unknown';
-  if (isRateLimited(`passkey-login-options:${ip}`, 30, 60_000)) {
+  if (isRateLimited(`passkey-login-options:${ip}`, 10, 60_000)) {
     return NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429 });
   }
 

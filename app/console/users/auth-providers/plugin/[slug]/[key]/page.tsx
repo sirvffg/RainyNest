@@ -48,6 +48,7 @@ export default async function PluginAuthProviderDetailPage({ params }: Params) {
       initialHasSecret={masked.hasSecret}
       initialEnabled={provider.enabled}
       initialPriority={provider.priority}
+      initialRequireTwoFactor={provider.requireTwoFactor}
       initialReady={provider.ready}
       canEdit={canEdit}
     />

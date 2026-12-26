@@ -1,4 +1,4 @@
-// app/(site)/register/page.tsx — 注册页
+// app/register/page.tsx — 注册页（与登录页共用独立全屏布局）
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getSiteSetting } from '@/lib/site';

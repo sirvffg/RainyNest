@@ -35,6 +35,7 @@ export default function PluginAuthProviderDetailClient({
   initialHasSecret,
   initialEnabled,
   initialPriority,
+  initialRequireTwoFactor,
   initialReady,
   canEdit,
 }: {
@@ -53,6 +54,7 @@ export default function PluginAuthProviderDetailClient({
   initialHasSecret: Record<string, boolean>;
   initialEnabled: boolean;
   initialPriority: number;
+  initialRequireTwoFactor: boolean;
   initialReady: boolean;
   canEdit: boolean;
 }) {
@@ -62,7 +64,9 @@ export default function PluginAuthProviderDetailClient({
   const [enabled, setEnabled] = useState(initialEnabled);
   const [ready, setReady] = useState(initialReady);
   const [priority, setPriority] = useState(String(initialPriority));
+  const [requireTwoFactor, setRequireTwoFactor] = useState(initialRequireTwoFactor);
   const [savingToggle, setSavingToggle] = useState(false);
+  const [savingTwoFactor, setSavingTwoFactor] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [origin, setOrigin] = useState('');
@@ -99,12 +103,14 @@ export default function PluginAuthProviderDetailClient({
     enabled?: boolean;
     ready?: boolean;
     priority?: number;
+    requireTwoFactor?: boolean;
     values?: Record<string, string>;
     hasSecret?: Record<string, boolean>;
   }) {
     if (typeof data.enabled === 'boolean') setEnabled(data.enabled);
     if (typeof data.ready === 'boolean') setReady(data.ready);
     if (typeof data.priority === 'number') setPriority(String(data.priority));
+    if (typeof data.requireTwoFactor === 'boolean') setRequireTwoFactor(data.requireTwoFactor);
     if (data.values) setValues(data.values);
     if (data.hasSecret) setHasSecret(data.hasSecret);
   }
@@ -164,6 +170,30 @@ export default function PluginAuthProviderDetailClient({
       setMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
     }
     setSavingForm(false);
+  }
+
+  async function saveRequireTwoFactor(next: boolean) {
+    if (!canEdit || savingTwoFactor) return;
+    const prev = requireTwoFactor;
+    setRequireTwoFactor(next);
+    setSavingTwoFactor(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/console/plugin-auth-providers/${slug}/${providerKey}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireTwoFactor: next }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '保存失败');
+      if (data?.provider) applyProviderResponse(data.provider);
+      setMsg({ ok: true, text: next ? '已开启登录二次验证' : '已关闭登录二次验证' });
+      router.refresh();
+    } catch (err) {
+      setRequireTwoFactor(prev);
+      setMsg({ ok: false, text: err instanceof Error ? err.message : '保存失败 请稍后重试' });
+    }
+    setSavingTwoFactor(false);
   }
 
   const statusText = enabled ? '已启用' : ready ? '已停用' : '未配置完整';
@@ -384,6 +414,31 @@ export default function PluginAuthProviderDetailClient({
             </button>
           </div>
         )}
+      </section>
+
+      <section className="anim-fade-in-up rounded-xl border border-line bg-bg p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">登录二次验证</h2>
+            <p className="mt-1 text-xs leading-relaxed text-fg-muted">
+              仅在「设置 → 用户 → 登录」的登录双重验证总开关开启时生效 开启后使用该登录方式登录时需要再完成一次二次验证
+              可使用已绑定的 Authenticator 验证器或邮箱 / 短信验证码 未配置任何可用验证方式时不强制校验
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Toggle
+              checked={requireTwoFactor}
+              onChange={saveRequireTwoFactor}
+              disabled={!canEdit || savingTwoFactor !== false}
+              label="登录二次验证"
+            />
+            {canEdit && savingTwoFactor ? (
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+            ) : (
+              <span className="text-xs text-fg-muted">{requireTwoFactor ? '已开启' : '已关闭'}</span>
+            )}
+          </div>
+        </div>
       </section>
 
       {group === 'form' && loginFields.length > 0 && (

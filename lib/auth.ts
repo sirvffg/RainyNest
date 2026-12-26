@@ -57,7 +57,12 @@ import {
   listActiveOAuthProviders,
 } from './oauth-providers';
 import { buildSocialIdentityProvider } from './social-providers';
-import { deleteBridgeTicket, peekBridgeTicket, type SocialProfile } from './social-oauth-store';
+import {
+  createUserBridgeTicket,
+  deleteBridgeTicket,
+  peekBridgeTicket,
+  type SocialProfile,
+} from './social-oauth-store';
 import { serializeProfileSnapshot } from './identity-profile';
 import { bootPlugins } from './plugin/engine';
 import {
@@ -188,41 +193,110 @@ async function readNoRememberCookie(): Promise<boolean> {
   }
 }
 
-/** 登录双重验证：密码校验通过后要求 Authenticator 或邮箱/短信验证码 */
+/** 读取发起 OAuth 登录前写入的回跳地址与记住账户设置 */
+async function readOAuthReturnCookie(): Promise<{ redirect: string; remember: boolean }> {
+  try {
+    const { cookies } = await import('next/headers');
+    const store = await cookies();
+    const raw = store.get('rn_oauth_return')?.value || '';
+    if (raw) {
+      const parsed = JSON.parse(decodeURIComponent(raw)) as {
+        redirect?: unknown;
+        remember?: unknown;
+      };
+      const target = typeof parsed.redirect === 'string' ? parsed.redirect.trim() : '';
+      const redirect =
+        target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/\\')
+          ? target
+          : '/';
+      return { redirect, remember: parsed.remember !== false };
+    }
+  } catch {
+    /* Cookie 解析失败按默认处理 */
+  }
+  return { redirect: '/', remember: !(await readNoRememberCookie()) };
+}
+
+/** 内置第三方 OAuth2 登录方式是否要求二次验证（默认开启 未登记的方式沿用全站开关） */
+function builtInOAuthRequiresTwoFactor(site: SiteSetting, provider: string): boolean {
+  switch (provider) {
+    case 'github':
+      return site.oauthGithubRequireTwoFactor !== false;
+    case 'google':
+      return site.oauthGoogleRequireTwoFactor !== false;
+    case 'wechat':
+      return site.oauthWechatRequireTwoFactor !== false;
+    case 'wechat-mp':
+      return site.oauthWechatMpRequireTwoFactor !== false;
+    case 'wecom':
+      return site.oauthWecomRequireTwoFactor !== false;
+    case 'wecom-third':
+      return site.oauthWecomThirdRequireTwoFactor !== false;
+    case 'qq':
+      return site.oauthQqRequireTwoFactor !== false;
+    case 'dingtalk':
+      return site.oauthDingtalkRequireTwoFactor !== false;
+    case 'feishu':
+      return site.oauthFeishuRequireTwoFactor !== false;
+    case 'baidu':
+      return site.oauthBaiduRequireTwoFactor !== false;
+    case 'weibo':
+      return site.oauthWeiboRequireTwoFactor !== false;
+    case 'aliyun':
+      return site.oauthAliyunRequireTwoFactor !== false;
+    default:
+      // 自定义 OAuth2 等未单独配置开关的方式 只要总开关开启就需要二次验证
+      return true;
+  }
+}
+
+type TwoFactorMethod = 'authenticator' | 'email' | 'sms';
+
+/** 解析二次验证方式（未指定或非法值返回 null 由服务端自动选择） */
+function parseTwoFactorMethod(value: unknown): TwoFactorMethod | null {
+  const method = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return method === 'authenticator' || method === 'email' || method === 'sms' ? method : null;
+}
+
+/** 登录双重验证：密码校验通过后可使用 Authenticator 验证器或邮箱/短信验证码 */
 async function assertLoginTwoFactor(
   site: SiteSetting,
   user: UserWithRoles,
-  rawCode: unknown
+  rawCode: unknown,
+  rawMethod?: unknown
 ): Promise<'authenticator' | 'email' | 'sms' | null> {
   if (!site.loginTwoFactorEnabled) return null;
-  // 已绑定 Authenticator 验证器且站点开启时优先使用验证器动态码
-  if (site.enableAuthenticator !== false) {
-    const credentials = await loadActiveAuthenticators(user.id);
-    if (credentials.length > 0) {
-      const code = typeof rawCode === 'string' ? rawCode.trim() : '';
-      if (!code) throw new LoginError('TWO_FACTOR_AUTHENTICATOR_REQUIRED');
-      const matched = await matchAuthenticatorCode(credentials, code);
-      if (!matched) {
-        await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
-        throw new LoginError('TWO_FACTOR_INVALID');
-      }
-      return 'authenticator';
+  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  const requested = parseTwoFactorMethod(rawMethod);
+
+  const credentials = site.enableAuthenticator !== false ? await loadActiveAuthenticators(user.id) : [];
+  const hasAuthenticator = credentials.length > 0;
+  const hasEmail = Boolean(user.email) && isMailChannelEnabled(site);
+  const hasSms = Boolean(user.phone) && isSmsChannelEnabled(site);
+
+  // 优先使用用户选择的方式；所选方式不可用时按 验证器 > 邮箱 > 短信 回退
+  let method: TwoFactorMethod | null = null;
+  if (requested === 'authenticator' && hasAuthenticator) method = 'authenticator';
+  else if (requested === 'email' && hasEmail) method = 'email';
+  else if (requested === 'sms' && hasSms) method = 'sms';
+  else if (hasAuthenticator) method = 'authenticator';
+  else if (hasEmail) method = 'email';
+  else if (hasSms) method = 'sms';
+  // 未配置可用的验证方式时该设置不生效 避免锁死登录
+  if (!method) return null;
+
+  if (method === 'authenticator') {
+    if (!code) throw new LoginError('TWO_FACTOR_AUTHENTICATOR_REQUIRED');
+    const matched = await matchAuthenticatorCode(credentials, code);
+    if (!matched) {
+      await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
+      throw new LoginError('TWO_FACTOR_INVALID');
     }
-  }
-  let channel: 'EMAIL' | 'PHONE';
-  let target: string;
-  if (isMailChannelEnabled(site) && user.email) {
-    channel = 'EMAIL';
-    target = user.email;
-  } else if (isSmsChannelEnabled(site) && user.phone) {
-    channel = 'PHONE';
-    target = user.phone;
-  } else {
-    // 未配置可用的验证通道时该设置不生效 避免锁死登录
-    return null;
+    return 'authenticator';
   }
 
-  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  const channel: 'EMAIL' | 'PHONE' = method === 'email' ? 'EMAIL' : 'PHONE';
+  const target = method === 'email' ? user.email! : user.phone!;
   if (!code) {
     try {
       await sendVerificationCode({ target, channel, purpose: 'LOGIN' });
@@ -231,7 +305,7 @@ async function assertLoginTwoFactor(
       // 60 秒内重复触发仍视为已发送 让用户输入已收到的验证码
       if (!message.includes('频繁')) throw new LoginError('TWO_FACTOR_SEND_FAILED');
     }
-    throw new LoginError('TWO_FACTOR_REQUIRED');
+    throw new LoginError(method === 'sms' ? 'TWO_FACTOR_SMS_REQUIRED' : 'TWO_FACTOR_REQUIRED');
   }
 
   const ok = await verifyCode({ target, channel, purpose: 'LOGIN', code });
@@ -239,7 +313,7 @@ async function assertLoginTwoFactor(
     await recordUserLoginFailure(user.id, loginLockMs(site.loginLockMinutes));
     throw new LoginError('TWO_FACTOR_INVALID');
   }
-  return channel === 'EMAIL' ? 'email' : 'sms';
+  return method;
 }
 
 /** 读取通用人机验证 Cookie 中的签名 token */
@@ -601,13 +675,18 @@ async function resolvePluginLocalUser(
   return created;
 }
 
+/** 是否为第三方 OAuth 账号（OIDC 提供方如 Google 的 account.type 为 oidc） */
+function isOAuthAccount(account?: Account | null): account is Account {
+  return Boolean(account && (account.type === 'oauth' || account.type === 'oidc'));
+}
+
 /** OAuth 登录：把第三方账号映射到本地用户（找不到则由 signIn 回调拒绝） */
 async function resolveOAuthLocalUser(
   user: User | { email?: string | null },
   account?: Account | null,
   profile?: Profile,
 ): Promise<UserWithRoles | null> {
-  if (!account || account.type !== 'oauth') return null;
+  if (!isOAuthAccount(account)) return null;
 
   // 自定义 OAuth2 / OIDC 提供方：slug 即 provider id
   const customProvider = await db.oAuthProvider.findUnique({ where: { slug: account.provider } });
@@ -892,6 +971,7 @@ function buildProviders(
         username: {},
         password: {},
         twoFactorCode: {},
+        twoFactorMethod: {},
         captchaCode: {},
         captchaTurnstileToken: {},
         loginMethod: {},
@@ -916,7 +996,12 @@ function buildProviders(
           assertAccountUsable(local);
           let second: 'authenticator' | 'email' | 'sms' | null = null;
           try {
-            second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+            second = await assertLoginTwoFactor(
+              site,
+              local,
+              credentials?.twoFactorCode,
+              credentials?.twoFactorMethod
+            );
           } catch (err) {
             recordLoginThrottleFailure(username);
             throw err;
@@ -980,7 +1065,12 @@ function buildProviders(
         assertAccountUsable(user);
         let second: 'authenticator' | 'email' | 'sms' | null = null;
         try {
-          second = await assertLoginTwoFactor(site, user, credentials?.twoFactorCode);
+          second = await assertLoginTwoFactor(
+            site,
+            user,
+            credentials?.twoFactorCode,
+            credentials?.twoFactorMethod
+          );
         } catch (err) {
           recordLoginThrottleFailure(username);
           throw err;
@@ -1005,13 +1095,13 @@ function buildProviders(
     Credentials({
       id: 'passkey',
       name: '通行密钥',
-      credentials: { response: {}, captchaCode: {}, captchaTurnstileToken: {}, remember: {} },
+      credentials: { response: {}, remember: {} },
       authorize: async (credentials) => {
         const raw = typeof credentials?.response === 'string' ? credentials.response : '';
         if (!raw) return null;
         const site = await getSiteSetting();
         if (site.enablePasskey !== true) throw new LoginError('PASSKEY_DISABLED');
-        await assertLoginCaptcha(credentials);
+        // 通行密钥已完成 WebAuthn 签名与用户验证 不再要求人机验证
         let assertion: AuthenticationResponseJSON;
         try {
           const parsed = JSON.parse(raw) as AuthenticationResponseJSON;
@@ -1221,6 +1311,7 @@ function buildProviders(
         providerKey: {},
         fields: {},
         twoFactorCode: {},
+        twoFactorMethod: {},
         captchaCode: {},
         captchaTurnstileToken: {},
         remember: {},
@@ -1276,7 +1367,13 @@ function buildProviders(
         assertAccountUsable(local);
         let second: 'authenticator' | 'email' | 'sms' | null = null;
         try {
-          second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+          // 全站「登录双重验证」总开关开启时 再按该插件登录方式的独立开关决定是否二次验证
+          second = await assertLoginTwoFactor(
+            { ...site, loginTwoFactorEnabled: site.loginTwoFactorEnabled && provider.requireTwoFactor },
+            local,
+            credentials?.twoFactorCode,
+            credentials?.twoFactorMethod
+          );
         } catch (err) {
           recordLoginThrottleFailure(throttleKey);
           throw err;
@@ -1298,25 +1395,37 @@ function buildProviders(
     Credentials({
       id: 'social-bridge',
       name: '第三方登录',
-      credentials: { ticket: {}, twoFactorCode: {}, remember: {} },
+      credentials: { ticket: {}, twoFactorCode: {}, twoFactorMethod: {}, remember: {} },
       authorize: async (credentials) => {
         const ticket = typeof credentials?.ticket === 'string' ? credentials.ticket : '';
         if (!ticket) return null;
         // 先读取票据但不消费 以便二次验证失败后可用同一票据重新提交
         const entry = peekBridgeTicket(ticket);
         if (!entry) return null;
+        let twoFactorEnabled = false;
         let local: UserWithRoles | null;
         if (entry.plugin) {
           await bootPlugins();
-          const meta = findRegisteredPluginAuthProvider(entry.plugin.slug, entry.plugin.key);
+          const effective = await getEffectivePluginAuthProvider(entry.plugin.slug, entry.plugin.key);
+          const meta = effective ?? findRegisteredPluginAuthProvider(entry.plugin.slug, entry.plugin.key);
           const profile = normalizePluginAuthProfile(entry.profile);
           if (!meta || !profile) {
             deleteBridgeTicket(ticket);
             return null;
           }
           local = await resolvePluginLocalUser(meta, profile, site);
+          // 总开关开启时再按插件 OAuth2 登录方式自身开关决定是否二次验证
+          twoFactorEnabled = site.loginTwoFactorEnabled && (effective ? effective.requireTwoFactor : true);
+        } else if (entry.pendingUserId) {
+          // 内置 OAuth 直连登录已完成第三方校验 这里直接取本地账号并执行二次验证
+          local = await findUserWithRoles({ id: entry.pendingUserId });
+          twoFactorEnabled =
+            site.loginTwoFactorEnabled && builtInOAuthRequiresTwoFactor(site, entry.provider);
         } else {
           local = await resolveSocialLocalUser(entry.provider, entry.profile);
+          // 总开关开启时再按各内置社交登录方式的开关决定是否二次验证
+          twoFactorEnabled =
+            site.loginTwoFactorEnabled && builtInOAuthRequiresTwoFactor(site, entry.provider);
         }
         if (!local) {
           deleteBridgeTicket(ticket);
@@ -1330,7 +1439,12 @@ function buildProviders(
         }
         let second: 'authenticator' | 'email' | 'sms' | null = null;
         try {
-          second = await assertLoginTwoFactor(site, local, credentials?.twoFactorCode);
+          second = await assertLoginTwoFactor(
+            { ...site, loginTwoFactorEnabled: twoFactorEnabled },
+            local,
+            credentials?.twoFactorCode,
+            credentials?.twoFactorMethod
+          );
         } catch (err) {
           if (err instanceof LoginError) throw err;
           deleteBridgeTicket(ticket);
@@ -1507,12 +1621,22 @@ const nextAuth = NextAuth(async () => {
     callbacks: {
       ...authConfig.callbacks,
 
-      // OAuth 登录时只允许已存在且启用的本地账号
+      // OAuth 登录时只允许已存在且启用的本地账号；开启二次验证时转入统一桥接二次验证
       signIn: async ({ user, account, profile }) => {
-        if (!account || account.type !== 'oauth') return true;
+        if (!isOAuthAccount(account)) return true;
         try {
           const local = await resolveOAuthLocalUser(user, account, profile);
-          return !!local && local.status === 'ENABLED' && !(local.lockedUntil && local.lockedUntil > new Date());
+          if (!local || local.status !== 'ENABLED' || (local.lockedUntil && local.lockedUntil > new Date())) {
+            return false;
+          }
+          if (site.loginTwoFactorEnabled && builtInOAuthRequiresTwoFactor(site, account.provider)) {
+            const ret = await readOAuthReturnCookie();
+            const ticket = createUserBridgeTicket(account.provider, local.id, ret.redirect);
+            return `/signin/social-bridge?ticket=${encodeURIComponent(ticket)}&callbackUrl=${encodeURIComponent(
+              ret.redirect
+            )}&remember=${ret.remember ? '1' : '0'}`;
+          }
+          return true;
         } catch {
           return false;
         }
@@ -1533,7 +1657,7 @@ const nextAuth = NextAuth(async () => {
           let authUser: TokenUser | null = null;
           let localUser: UserWithRoles | null = null;
 
-          if (account?.type === 'oauth') {
+          if (isOAuthAccount(account)) {
             try {
               localUser = await resolveOAuthLocalUser(user, account, profile);
             } catch {
@@ -1570,7 +1694,7 @@ const nextAuth = NextAuth(async () => {
           const rawRemember = (user as { rememberMe?: unknown }).rememberMe;
           const rememberMe =
             rawRemember === undefined
-              ? account?.type === 'oauth'
+              ? isOAuthAccount(account)
                 ? !(await readNoRememberCookie())
                 : true
               : parseRememberFlag(rawRemember);

@@ -14,6 +14,7 @@ import {
   Lock,
   Mail,
   Server,
+  ShieldCheck,
   Smartphone,
   User,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import { BRAND_AUTH_ICONS } from '@/lib/brand-icons';
 import { safeRedirectPath } from '@/lib/safe-redirect';
 
 type LoginMode = 'password' | 'code' | 'sms' | 'ldap' | 'authenticator' | 'plugin';
+type TwoFactorMethod = 'authenticator' | 'email' | 'sms';
 
 interface PluginProviderItem {
   id: string;
@@ -83,6 +85,8 @@ function resolveError(code?: string) {
       return '请输入验证码完成验证';
     case 'TWO_FACTOR_AUTHENTICATOR_REQUIRED':
       return '请输入 Authenticator 验证器中的 6 位验证码';
+    case 'TWO_FACTOR_SMS_REQUIRED':
+      return '请输入短信验证码完成验证';
     case 'TWO_FACTOR_INVALID':
       return '验证码错误或已过期';
     case 'TWO_FACTOR_SEND_FAILED':
@@ -163,9 +167,11 @@ export default function SignInForm({
   const [smsCountdown, setSmsCountdown] = useState(0);
   const [smsSending, setSmsSending] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(false);
   const [error, setError] = useState('');
   const [twoFactorStep, setTwoFactorStep] = useState(false);
+  const [twoFactorMethod, setTwoFactorMethod] = useState<TwoFactorMethod>('email');
+  const [twoFactorHasAuthenticator, setTwoFactorHasAuthenticator] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [twoFactorNotice, setTwoFactorNotice] = useState('');
   const [authenticatorName, setAuthenticatorName] = useState('');
@@ -248,8 +254,56 @@ export default function SignInForm({
     setPluginModeId(next === 'plugin' ? (pluginId ?? null) : null);
     setError('');
     setTwoFactorStep(false);
+    setTwoFactorHasAuthenticator(false);
+    setTwoFactorMethod(mailEnabled ? 'email' : smsEnabled ? 'sms' : 'email');
     setTwoFactorCode('');
     setTwoFactorNotice('');
+  }
+
+  /** 统一处理登录接口返回：双重验证进入下一步 / 错误提示 */
+  function applyAuthResult(
+    result: { error?: string | null; code?: string | null } | undefined | null
+  ): boolean {
+    if (!result?.error) return true;
+    if (
+      result.code === 'TWO_FACTOR_REQUIRED' ||
+      result.code === 'TWO_FACTOR_SMS_REQUIRED' ||
+      result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
+    ) {
+      setTwoFactorStep(true);
+      setTwoFactorCode('');
+      if (result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
+        setTwoFactorHasAuthenticator(true);
+        setTwoFactorMethod('authenticator');
+        setTwoFactorNotice('请输入 Authenticator 验证器中的 6 位验证码');
+      } else if (result.code === 'TWO_FACTOR_SMS_REQUIRED') {
+        setTwoFactorMethod('sms');
+        setTwoFactorNotice('验证码已发送 请查收手机短信');
+      } else {
+        setTwoFactorMethod('email');
+        setTwoFactorNotice('验证码已发送 请查收邮箱');
+      }
+      setError('');
+    } else if (result.code === 'TWO_FACTOR_INVALID') {
+      setTwoFactorStep(true);
+      setError('验证码错误或已过期');
+    } else {
+      setError(resolveError(result.code ?? undefined));
+    }
+    return false;
+  }
+
+  function switchTwoFactorMethod(next: TwoFactorMethod) {
+    setTwoFactorMethod(next);
+    setTwoFactorCode('');
+    setError('');
+    setTwoFactorNotice(
+      next === 'authenticator'
+        ? '请输入 Authenticator 验证器中的 6 位验证码'
+        : next === 'email'
+          ? '点击发送验证码 验证码将发送到账号绑定的邮箱'
+          : '点击发送验证码 验证码将发送到账号绑定的手机'
+    );
   }
 
   // 回调地址携带的插件/社交错误码：首次进入时提示
@@ -274,25 +328,10 @@ export default function SignInForm({
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
           remember: rememberValue,
-          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim(), twoFactorMethod } : {}),
           redirect: false,
         });
-        if (result?.error) {
-          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
-            setTwoFactorStep(true);
-            setTwoFactorCode('');
-            setTwoFactorNotice(
-              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
-                ? '请输入 Authenticator 验证器中的 6 位验证码'
-                : '验证码已发送 请查收邮箱或手机短信'
-            );
-            setError('');
-          } else if (result.code === 'TWO_FACTOR_INVALID') {
-            setTwoFactorStep(true);
-            setError('验证码错误或已过期');
-          } else {
-            setError(resolveError(result.code));
-          }
+        if (!applyAuthResult(result)) {
           setLoading(false);
         } else {
           window.location.href = redirect;
@@ -306,9 +345,61 @@ export default function SignInForm({
 
   function cancelTwoFactor() {
     setTwoFactorStep(false);
+    setTwoFactorHasAuthenticator(false);
     setTwoFactorCode('');
     setTwoFactorNotice('');
     setError('');
+  }
+
+  /** 按当前登录方式与所选二次验证方式重新提交空验证码 触发服务端发送验证码 */
+  async function sendTwoFactorCode() {
+    if (loading) return;
+    setError('');
+    await captchaGate.request(async (captcha) => {
+      setLoading(true);
+      try {
+        const payload = {
+          captchaCode: captcha.code || '',
+          captchaTurnstileToken: captcha.turnstileToken || '',
+          remember: rememberValue,
+          twoFactorCode: '',
+          twoFactorMethod,
+        };
+        let result;
+        if (mode === 'plugin' && selectedPlugin) {
+          const fields = pluginFields[selectedPlugin.id] ?? {};
+          result = await signIn('plugin-login', {
+            providerKey: selectedPlugin.id,
+            fields: JSON.stringify(fields),
+            ...payload,
+            redirect: false,
+          });
+        } else if (mode === 'ldap') {
+          result = await signIn('credentials', {
+            username,
+            password,
+            loginMethod: 'ldap',
+            ...payload,
+            redirect: false,
+          });
+        } else {
+          result = await signIn('credentials', {
+            username,
+            password,
+            ...payload,
+            redirect: false,
+          });
+        }
+        if (!applyAuthResult(result)) {
+          setLoading(false);
+        } else {
+          window.location.href = redirect;
+        }
+      } catch {
+        setError('验证码发送失败 请稍后重试');
+        setLoading(false);
+      }
+    }, '确认发送');
   }
 
   async function handlePasswordLogin(e: React.FormEvent) {
@@ -323,25 +414,10 @@ export default function SignInForm({
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
           remember: rememberValue,
-          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim(), twoFactorMethod } : {}),
           redirect: false,
         });
-        if (result?.error) {
-          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
-            setTwoFactorStep(true);
-            setTwoFactorCode('');
-            setTwoFactorNotice(
-              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
-                ? '请输入 Authenticator 验证器中的 6 位验证码'
-                : '验证码已发送 请查收邮箱或手机短信'
-            );
-            setError('');
-          } else if (result.code === 'TWO_FACTOR_INVALID') {
-            setTwoFactorStep(true);
-            setError('验证码错误或已过期');
-          } else {
-            setError(resolveError(result.code));
-          }
+        if (!applyAuthResult(result)) {
           setLoading(false);
         } else {
           window.location.href = redirect;
@@ -366,25 +442,10 @@ export default function SignInForm({
           captchaCode: captcha.code || '',
           captchaTurnstileToken: captcha.turnstileToken || '',
           remember: rememberValue,
-          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim() } : {}),
+          ...(twoFactorStep ? { twoFactorCode: twoFactorCode.trim(), twoFactorMethod } : {}),
           redirect: false,
         });
-        if (result?.error) {
-          if (result.code === 'TWO_FACTOR_REQUIRED' || result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED') {
-            setTwoFactorStep(true);
-            setTwoFactorCode('');
-            setTwoFactorNotice(
-              result.code === 'TWO_FACTOR_AUTHENTICATOR_REQUIRED'
-                ? '请输入 Authenticator 验证器中的 6 位验证码'
-                : '验证码已发送 请查收邮箱或手机短信'
-            );
-            setError('');
-          } else if (result.code === 'TWO_FACTOR_INVALID') {
-            setTwoFactorStep(true);
-            setError('验证码错误或已过期');
-          } else {
-            setError(resolveError(result.code));
-          }
+        if (!applyAuthResult(result)) {
           setLoading(false);
         } else {
           window.location.href = redirect;
@@ -540,39 +601,36 @@ export default function SignInForm({
     }, '确认登录');
   }
 
+  // 通行密钥本身已完成设备私钥签名与用户验证 无需再叠加人机验证
   async function handlePasskeyLogin() {
     if (loading) return;
     setError('');
-    await captchaGate.request(async (captcha) => {
-      setLoading(true);
-      try {
-        const optRes = await fetch('/api/auth/passkey/options', { method: 'POST', cache: 'no-store' });
-        const options = await optRes.json().catch(() => null);
-        if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥验证');
-        const assertion = await startAuthentication(options);
-        const result = await signIn('passkey', {
-          response: JSON.stringify(assertion),
-          captchaCode: captcha.code || '',
-          captchaTurnstileToken: captcha.turnstileToken || '',
-          remember: rememberValue,
-          redirect: false,
-        });
-        if (result?.error) {
-          setError(resolveError(result.code));
-          setLoading(false);
-        } else {
-          window.location.href = redirect;
-        }
-      } catch (err) {
-        const name = err instanceof Error ? err.name : '';
-        if (name === 'NotAllowedError' || name === 'AbortError') {
-          setError('已取消通行密钥验证');
-        } else {
-          setError(err instanceof Error && err.message ? err.message : '通行密钥验证失败 请重试');
-        }
+    setLoading(true);
+    try {
+      const optRes = await fetch('/api/auth/passkey/options', { method: 'POST', cache: 'no-store' });
+      const options = await optRes.json().catch(() => null);
+      if (!optRes.ok) throw new Error(options?.error || '无法发起通行密钥验证');
+      const assertion = await startAuthentication(options);
+      const result = await signIn('passkey', {
+        response: JSON.stringify(assertion),
+        remember: rememberValue,
+        redirect: false,
+      });
+      if (result?.error) {
+        setError(resolveError(result.code));
         setLoading(false);
+      } else {
+        window.location.href = redirect;
       }
-    }, '确认登录');
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        setError('已取消通行密钥验证');
+      } else {
+        setError(err instanceof Error && err.message ? err.message : '通行密钥验证失败 请重试');
+      }
+      setLoading(false);
+    }
   }
 
   // 开启登录双重验证后停用单因子验证码快捷登录
@@ -617,6 +675,11 @@ export default function SignInForm({
     setError('');
     setLoading(true);
     syncNoRememberCookie(remember);
+    // 记录回跳地址与记住账户开关 供 OAuth 回调后的二次验证桥接页使用
+    if (typeof document !== 'undefined') {
+      const payload = encodeURIComponent(JSON.stringify({ redirect, remember }));
+      document.cookie = `rn_oauth_return=${payload}; Path=/; Max-Age=600; SameSite=Lax`;
+    }
     void signIn(provider, { callbackUrl: redirect });
   }
 
@@ -625,6 +688,95 @@ export default function SignInForm({
   const showModeTabs = mailCodeEnabled || smsCodeEnabled;
   const tabCount = 1 + (mailCodeEnabled ? 1 : 0) + (smsCodeEnabled ? 1 : 0);
   const tabCols = tabCount === 3 ? 'grid-cols-3' : tabCount === 2 ? 'grid-cols-2' : 'grid-cols-1';
+
+  // 记住账户：放在各登录表单内、提交按钮上方
+  const rememberCheckbox = (
+    <label className="flex cursor-pointer items-center gap-2 text-xs text-fg-muted transition-colors hover:text-fg">
+      <input
+        type="checkbox"
+        checked={remember}
+        onChange={(e) => toggleRemember(e.target.checked)}
+        className="h-3.5 w-3.5 accent-primary"
+      />
+      <span>记住账户（{rememberDays} 天内免登录）</span>
+    </label>
+  );
+
+  // 二次验证：已绑定验证器时可选择验证器或邮箱/短信验证码
+  const twoFactorMethods: Array<{ key: TwoFactorMethod; label: string }> = [];
+  if (twoFactorHasAuthenticator) twoFactorMethods.push({ key: 'authenticator', label: '验证器' });
+  if (mailEnabled) twoFactorMethods.push({ key: 'email', label: '邮箱验证码' });
+  if (smsEnabled) twoFactorMethods.push({ key: 'sms', label: '短信验证码' });
+
+  const twoFactorCodeField = (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+          <ShieldCheck className="h-5 w-5" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">二次验证</p>
+          <p className="mt-0.5 text-xs text-fg-muted">请选择验证方式并输入 6 位验证码</p>
+        </div>
+      </div>
+      {twoFactorMethods.length > 1 && (
+        <div
+          className={`grid gap-1 rounded-lg bg-bg-secondary p-1 ${
+            twoFactorMethods.length >= 3 ? 'grid-cols-3' : 'grid-cols-2'
+          }`}
+        >
+          {twoFactorMethods.map((item) => {
+            const Icon = item.key === 'authenticator' ? KeyRound : item.key === 'email' ? Mail : Smartphone;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => switchTwoFactorMethod(item.key)}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-all duration-200 ${
+                  twoFactorMethod === item.key
+                    ? 'bg-bg text-primary shadow-sm'
+                    : 'text-fg-muted hover:text-fg'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="relative">
+        <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
+        <input
+          type="text"
+          value={twoFactorCode}
+          onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          placeholder={twoFactorMethod === 'authenticator' ? '6 位验证器动态码' : '6 位验证码'}
+          required
+          inputMode="numeric"
+          maxLength={6}
+          autoComplete="one-time-code"
+          className={twoFactorMethod === 'authenticator' ? inputBase : `${inputBase} pr-28`}
+        />
+        {twoFactorMethod !== 'authenticator' && (
+          <button
+            type="button"
+            onClick={sendTwoFactorCode}
+            disabled={loading}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded border border-line px-2.5 py-1 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : '发送验证码'}
+          </button>
+        )}
+      </div>
+      <p className="text-xs leading-relaxed text-fg-muted">
+        {twoFactorNotice ||
+          (twoFactorMethod === 'authenticator'
+            ? '请输入 Authenticator 验证器中的 6 位验证码'
+            : '请获取并输入邮箱或手机短信验证码')}
+      </p>
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex items-center justify-center px-4 bg-bg-secondary">
@@ -635,8 +787,8 @@ export default function SignInForm({
             <h1 className="mt-3 text-xl font-bold">登录 RainyNest</h1>
           </div>
 
-          {/* 登录方式切换：对应消息通道关闭时不提供验证码登录 */}
-          {showModeTabs && (
+          {/* 登录方式切换：对应消息通道关闭时不提供验证码登录 二次验证步骤中隐藏避免重复 */}
+          {!twoFactorStep && showModeTabs && (
           <div className={`mt-6 grid ${tabCols} gap-1 rounded border border-line p-1`}>
             <button
               type="button"
@@ -672,38 +824,11 @@ export default function SignInForm({
           </div>
           )}
 
-          {/* 记住账户：勾选后按后台设置的记住天数保持登录 未勾选关闭浏览器即退出 */}
-          <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-fg-muted transition-colors hover:text-fg">
-            <input
-              type="checkbox"
-              checked={remember}
-              onChange={(e) => toggleRemember(e.target.checked)}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            <span>记住账户（{rememberDays} 天内免登录）</span>
-          </label>
-
           {mode === 'password' && (
             <form onSubmit={handlePasswordLogin} className="mt-6 space-y-4">
               {twoFactorStep ? (
                 <>
-                  <div className="relative">
-                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
-                    <input
-                      type="text"
-                      value={twoFactorCode}
-                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="6 位验证码"
-                      required
-                      inputMode="numeric"
-                      maxLength={6}
-                      autoComplete="one-time-code"
-                      className={inputBase}
-                    />
-                  </div>
-                  <p className="text-xs text-fg-muted">
-                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
-                  </p>
+                  {twoFactorCodeField}
                   <button
                     type="button"
                     onClick={cancelTwoFactor}
@@ -739,14 +864,25 @@ export default function SignInForm({
                     />
                   </div>
 
-                  {(mailEnabled || smsEnabled) && (
-                    <div className="text-right">
-                      <Link href="/forgot-password" className="text-xs text-primary hover:underline">
-                        忘记密码？
-                      </Link>
-                    </div>
-                  )}
                 </>
+              )}
+
+              {!twoFactorStep && (
+                <div className="flex items-center justify-between gap-3">
+                  {rememberCheckbox}
+                  {(mailEnabled || smsEnabled) && (
+                    <Link
+                      href={
+                        redirect !== '/'
+                          ? `/forgot-password?redirect=${encodeURIComponent(redirect)}`
+                          : '/forgot-password'
+                      }
+                      className="text-xs text-primary hover:underline"
+                    >
+                      忘记密码？
+                    </Link>
+                  )}
+                </div>
               )}
 
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
@@ -792,6 +928,8 @@ export default function SignInForm({
                   className={inputBase}
                 />
               </div>
+
+              {!twoFactorStep && rememberCheckbox}
 
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
@@ -850,6 +988,8 @@ export default function SignInForm({
                 </button>
               </div>
 
+              {rememberCheckbox}
+
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
               <button
@@ -902,6 +1042,8 @@ export default function SignInForm({
                 </button>
               </div>
 
+              {rememberCheckbox}
+
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
               <button
@@ -918,23 +1060,7 @@ export default function SignInForm({
             <form onSubmit={handleLdapLogin} className="mt-6 space-y-4">
               {twoFactorStep ? (
                 <>
-                  <div className="relative">
-                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
-                    <input
-                      type="text"
-                      value={twoFactorCode}
-                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="6 位验证码"
-                      required
-                      inputMode="numeric"
-                      maxLength={6}
-                      autoComplete="one-time-code"
-                      className={inputBase}
-                    />
-                  </div>
-                  <p className="text-xs text-fg-muted">
-                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
-                  </p>
+                  {twoFactorCodeField}
                 </>
               ) : (
                 <>
@@ -966,6 +1092,8 @@ export default function SignInForm({
                 </>
               )}
 
+              {!twoFactorStep && rememberCheckbox}
+
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
               <button
@@ -992,23 +1120,7 @@ export default function SignInForm({
               )}
               {twoFactorStep ? (
                 <>
-                  <div className="relative">
-                    <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
-                    <input
-                      type="text"
-                      value={twoFactorCode}
-                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="6 位验证码"
-                      required
-                      inputMode="numeric"
-                      maxLength={6}
-                      autoComplete="one-time-code"
-                      className={inputBase}
-                    />
-                  </div>
-                  <p className="text-xs text-fg-muted">
-                    {twoFactorNotice || '请输入发送到邮箱或手机短信的 6 位验证码'}
-                  </p>
+                  {twoFactorCodeField}
                 </>
               ) : (
                 pluginLoginFields.map((field) => (
@@ -1038,6 +1150,8 @@ export default function SignInForm({
                   </div>
                 ))
               )}
+
+              {!twoFactorStep && rememberCheckbox}
 
               {error && <p className="text-sm text-red-500 anim-fade-in">{error}</p>}
 
@@ -1089,8 +1203,10 @@ export default function SignInForm({
                   }
                 }}
                 onDragStart={(e) => e.preventDefault()}
-                className="scrollbar-none mt-3 flex cursor-grab touch-pan-x select-none items-center gap-4 overflow-x-auto px-1 py-1 active:cursor-grabbing sm:gap-6"
+                className="scrollbar-none mt-3 flex cursor-grab touch-pan-x select-none overflow-x-auto px-1 py-1 active:cursor-grabbing"
               >
+                {/* 内容不足一行时默认居中 超出宽度时可横向拖动滚动 */}
+                <div className="mx-auto flex w-max shrink-0 items-center gap-4 sm:gap-6">
                 {passkeyEnabled && passkeySupported && (
                   <button
                     type="button"
@@ -1289,25 +1405,30 @@ export default function SignInForm({
                     </a>
                   );
                 })}
+                </div>
               </div>
             </div>
           )}
-        </div>
-        {allowRegister && (
-          <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
-            还没有账号？
-            <Link
-              href={
-                redirect !== '/'
-                  ? `/register?redirect=${encodeURIComponent(redirect)}`
-                  : '/register'
-              }
-              className="text-primary hover:underline ml-1"
+
+          {allowRegister && (
+            <p
+              className="mt-6 border-t border-line pt-4 text-center text-sm text-fg-muted anim-fade-in"
+              style={{ animationDelay: '0.2s' }}
             >
-              去注册
-            </Link>
-          </p>
-        )}
+              还没有账号？
+              <Link
+                href={
+                  redirect !== '/'
+                    ? `/register?redirect=${encodeURIComponent(redirect)}`
+                    : '/register'
+                }
+                className="text-primary hover:underline ml-1"
+              >
+                去注册
+              </Link>
+            </p>
+          )}
+        </div>
       </div>
       {captchaGate.dialog}
     </div>

@@ -202,7 +202,7 @@ export default function RegisterForm({
   // 开放注册关闭时显示提示卡片
   if (!allowRegister) {
     return (
-      <div className="min-h-[70vh] flex items-center justify-center px-4 py-8">
+      <div className="min-h-screen flex items-center justify-center px-4 py-8 bg-bg-secondary">
         <div className="w-full max-w-sm anim-scale-in">
           <div className="rounded-lg border border-line bg-bg p-8 shadow-sm text-center">
             <CloudRain className="w-10 h-10 text-primary mx-auto anim-fade-in-down" strokeWidth={1.5} />
@@ -221,7 +221,7 @@ export default function RegisterForm({
   }
 
   return (
-    <div className="min-h-[70vh] flex items-center justify-center px-4 py-8">
+    <div className="min-h-screen flex items-center justify-center px-4 py-8 bg-bg-secondary">
       <div className="w-full max-w-sm anim-scale-in">
         <div className="rounded-lg border border-line bg-bg p-8 shadow-sm">
           <div className="text-center anim-fade-in-down">
@@ -395,13 +395,16 @@ export default function RegisterForm({
               {loading ? '注册中...' : '注 册'}
             </button>
           </form>
+          <p
+            className="mt-6 border-t border-line pt-4 text-center text-sm text-fg-muted anim-fade-in"
+            style={{ animationDelay: '0.2s' }}
+          >
+            已有账号？
+            <Link href={signInHref} className="text-primary hover:underline ml-1">
+              去登录
+            </Link>
+          </p>
         </div>
-        <p className="mt-4 text-center text-sm text-fg-muted anim-fade-in" style={{ animationDelay: '0.2s' }}>
-          已有账号？
-          <Link href={signInHref} className="text-primary hover:underline ml-1">
-            去登录
-          </Link>
-        </p>
       </div>
 
       {agreement && (

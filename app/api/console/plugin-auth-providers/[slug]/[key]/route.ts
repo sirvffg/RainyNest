@@ -19,6 +19,7 @@ type Params = { params: Promise<{ slug: string; key: string }> };
 const bodySchema = z.object({
   enabled: z.boolean().optional(),
   priority: z.number().int().min(0).max(9999).optional(),
+  requireTwoFactor: z.boolean().optional(),
   config: z
     .record(z.string(), z.union([z.string().max(2000), z.boolean(), z.null()]))
     .optional(),
@@ -53,6 +54,7 @@ async function updateProvider(req: NextRequest, { params }: Params) {
     config: nextConfig,
     enabled: data.enabled,
     priority: data.priority,
+    requireTwoFactor: data.requireTwoFactor,
   });
   if (result.error || !result.provider) {
     return NextResponse.json({ error: result.error || '保存失败' }, { status: 400 });
@@ -68,6 +70,7 @@ async function updateProvider(req: NextRequest, { params }: Params) {
       title: result.provider.def.title,
       enabled: result.provider.enabled,
       priority: result.provider.priority,
+      requireTwoFactor: result.provider.requireTwoFactor,
       ready: result.provider.ready,
       values: masked.values,
       hasSecret: masked.hasSecret,

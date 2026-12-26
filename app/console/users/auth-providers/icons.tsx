@@ -16,7 +16,6 @@ import {
   Send,
   Server,
   Share2,
-  ShieldCheck,
   Smartphone,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -46,7 +45,6 @@ export const PROVIDER_ICONS: Record<ProviderKey, LucideIcon> = {
   password: Lock,
   passkey: Fingerprint,
   authenticator: KeyRound,
-  'two-factor': ShieldCheck,
   'email-code': Mail,
   'sms-code': Smartphone,
   ldap: Server,

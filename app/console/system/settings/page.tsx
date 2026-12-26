@@ -994,8 +994,14 @@ function SettingsContent() {
                     1,
                     1440
                   )}
+                  {toggleRow(
+                    'loginTwoFactorEnabled',
+                    '登录双重验证',
+                    '全站二次验证总开关 开启后密码 LDAP 插件登录与第三方 OAuth 登录成功后需再完成二次验证'
+                  )}
                   <p className="rounded border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
-                    登录双重验证、通行密钥、验证器与其他登录方式的开关在「用户 → 身份认证」页配置
+                    通行密钥 验证器 邮箱验证码 短信验证码与其他登录方式的开关在「用户 → 身份认证」页配置
+                    各插件登录方式与第三方 OAuth 登录方式还可在各自设置页单独关闭二次验证（默认开启）
                   </p>
                 </div>
               )}

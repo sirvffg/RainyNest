@@ -956,6 +956,19 @@ model SiteSetting {
   rememberMeDays        Int     @default(30)
   // 登录失败锁定：同一账号连续失败达到阈值后锁定的分钟数
   loginLockMinutes      Int     @default(15)
+  // 各第三方 OAuth2 登录方式是否要求登录二次验证（默认开启 由各登录方式设置页单独控制）
+  oauthGithubRequireTwoFactor      Boolean @default(true)
+  oauthGoogleRequireTwoFactor      Boolean @default(true)
+  oauthWechatRequireTwoFactor      Boolean @default(true)
+  oauthWechatMpRequireTwoFactor    Boolean @default(true)
+  oauthWecomRequireTwoFactor       Boolean @default(true)
+  oauthWecomThirdRequireTwoFactor  Boolean @default(true)
+  oauthQqRequireTwoFactor          Boolean @default(true)
+  oauthDingtalkRequireTwoFactor    Boolean @default(true)
+  oauthFeishuRequireTwoFactor      Boolean @default(true)
+  oauthBaiduRequireTwoFactor       Boolean @default(true)
+  oauthWeiboRequireTwoFactor       Boolean @default(true)
+  oauthAliyunRequireTwoFactor      Boolean @default(true)
   // OAuth2 第三方登录开关（配置凭据后再由开关决定是否在登录页启用）
   enableOAuthGithub   Boolean @default(true)
   enableOAuthGoogle   Boolean @default(true)
@@ -1117,14 +1130,15 @@ model OAuthProvider {
 
 // 插件通过 ctx.authProviders.register 声明登录方式，宿主在此保存启用状态、排序与字段配置（含密钥）
 model PluginAuthProviderState {
-  id         String   @id @default(cuid())
-  pluginSlug String
-  key        String
-  enabled    Boolean  @default(false)
-  priority   Int      @default(0)
-  configJson String   @default("{}")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id               String   @id @default(cuid())
+  pluginSlug       String
+  key              String
+  enabled          Boolean  @default(false)
+  priority         Int      @default(0)
+  configJson       String   @default("{}")
+  requireTwoFactor Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   @@unique([pluginSlug, key])
   @@index([pluginSlug])
