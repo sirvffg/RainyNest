@@ -7,7 +7,9 @@ export type CheckState = 'ACCESSIBLE' | 'INACCESSIBLE';
 export type BacklinkState = 'NOT_CONFIGURED' | 'FOUND' | 'MISSING' | 'FAILED';
 
 export interface LinkCheckResult {
-  checkState: CheckState;
+  /** 本次是否真的做了可达性检测（关闭「检测站点可达性」时为 false） */
+  reachableChecked: boolean;
+  checkState: CheckState | null;
   statusCode: number | null;
   finalUrl: string | null;
   error: string | null;
@@ -15,11 +17,11 @@ export interface LinkCheckResult {
   backlinkMatchedUrl: string | null;
 }
 
-function stripWww(host: string): string {
+export function stripWww(host: string): string {
   return host.toLowerCase().replace(/^www\./, '');
 }
 
-function extractHrefs(html: string): string[] {
+export function extractHrefs(html: string): string[] {
   const out: string[] = [];
   const re = /<a\b[^>]*href\s*=\s*["']([^"']+)["']/gi;
   let match: RegExpExecArray | null;
@@ -27,13 +29,19 @@ function extractHrefs(html: string): string[] {
   return out;
 }
 
-/** 检测单个友链：先判可达性，再按需检测反链 */
+/** 检测单个友链：先判可达性（可由开关关闭），再按需检测反链 */
 export async function checkLink(
   url: string,
-  options: { backlinkScanUrl?: string | null; siteUrl?: string | null } = {}
+  options: {
+    backlinkScanUrl?: string | null;
+    siteUrl?: string | null;
+    /** 是否检测站点可达性（后台「检测站点可达性」开关） */
+    checkReachable?: boolean;
+  } = {}
 ): Promise<LinkCheckResult> {
   const result: LinkCheckResult = {
-    checkState: 'INACCESSIBLE',
+    reachableChecked: false,
+    checkState: null,
     statusCode: null,
     finalUrl: null,
     error: null,
@@ -41,17 +49,21 @@ export async function checkLink(
     backlinkMatchedUrl: null,
   };
 
-  try {
-    const response = await safeFetch(url, { maxBytes: 64 * 1024, timeoutMs: 12000 });
-    result.statusCode = response.status;
-    result.finalUrl = response.url;
-    if (response.status >= 400) {
-      result.error = `HTTP ${response.status}`;
-    } else {
-      result.checkState = 'ACCESSIBLE';
+  if (options.checkReachable !== false) {
+    result.reachableChecked = true;
+    result.checkState = 'INACCESSIBLE';
+    try {
+      const response = await safeFetch(url, { maxBytes: 64 * 1024, timeoutMs: 12000 });
+      result.statusCode = response.status;
+      result.finalUrl = response.url;
+      if (response.status >= 400) {
+        result.error = `HTTP ${response.status}`;
+      } else {
+        result.checkState = 'ACCESSIBLE';
+      }
+    } catch (err) {
+      result.error = (err as Error).message.slice(0, 300);
     }
-  } catch (err) {
-    result.error = (err as Error).message.slice(0, 300);
   }
 
   const scanUrl = options.backlinkScanUrl?.trim();

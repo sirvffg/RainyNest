@@ -43,8 +43,14 @@ export function ensureLinkOwnerRole(): Promise<void> {
   return ensuring;
 }
 
-/** 给用户追加「友链管理」角色（不改动其它角色） */
+/** 给用户追加「友链管理」角色（不改动其它角色）；超级管理员本身拥有全部权限，不再追加 */
 export async function grantLinkOwnerRole(userId: string): Promise<void> {
+  const existing = await db.userRole.findFirst({
+    where: { userId, role: { name: 'administrator' } },
+    select: { userId: true },
+  });
+  if (existing) return;
+
   await ensureLinkOwnerRole();
   const role = await db.role.findUnique({ where: { name: LINK_OWNER_ROLE }, select: { id: true } });
   if (!role) return;

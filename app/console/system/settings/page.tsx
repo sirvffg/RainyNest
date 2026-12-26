@@ -581,7 +581,7 @@ function SettingsContent() {
     );
   }
 
-  function textarea(key: string, label: string, placeholder?: string) {
+  function textarea(key: string, label: string, placeholder?: string, hint?: string) {
     return (
       <div key={key} className="space-y-1.5">
         <label className="text-sm text-fg-muted">{label}</label>
@@ -592,6 +592,7 @@ function SettingsContent() {
           rows={3}
           className={`${inputClass} resize-none`}
         />
+        {hint && <p className="text-xs text-fg-muted">{hint}</p>}
       </div>
     );
   }
@@ -872,12 +873,12 @@ function SettingsContent() {
                   {toggleRow(
                     'registerRequireEmail',
                     '注册需验证邮箱',
-                    '注册时必须填写邮箱并完成邮箱验证码校验 需先在通知里开启并配置邮件通道 未开启或未配置时直接放行'
+                    '注册时必须填写邮箱并完成邮箱验证码校验 需先在通知里开启并配置邮件通道 通道未配置时注册会被直接拒绝'
                   )}
                   {toggleRow(
                     'registerRequirePhone',
                     '注册需手机验证',
-                    '注册时必须填写手机号并完成短信验证码校验 需先在通知里开启并配置短信通道 未开启或未配置时直接放行'
+                    '注册时必须填写手机号并完成短信验证码校验 需先在通知里开启并配置短信通道 通道未配置时注册会被直接拒绝'
                   )}
 
                   <div className="space-y-1.5">
@@ -1096,7 +1097,7 @@ function SettingsContent() {
                       {toggleRow(
                         'linkApplyRequireContact',
                         '申请需要验证联系方式',
-                        '开启后所有申请人（含已登录）都要完成联系方式验证码 优先邮箱验证码 未开启邮件通道时用短信验证码 与「申请需要登录」互斥',
+                        '开启后所有申请人（含已登录）都要完成联系方式验证码 优先邮箱验证码 其次短信验证码 对应字段设为「不显示」或通道未配置时该方式不启用 与「申请需要登录」互斥',
                         (v) => {
                           set('linkApplyRequireContact', v);
                           if (v) set('linkApplyRequireLogin', false);
@@ -1107,19 +1108,19 @@ function SettingsContent() {
                       {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
 
                       <p className="pt-2 text-sm font-medium">申请表单字段</p>
-                      <p className="text-xs text-fg-muted">站点名称与地址固定必填 其余字段可单独控制是否显示与必填</p>
+                      <p className="text-xs text-fg-muted">站点名称与站点地址固定必填 其余字段可单独控制是否显示与必填</p>
                       <div className="grid gap-4 sm:grid-cols-2">
                         {selectField('linkApplyLogoField', '站点图标', '申请时填写 Logo 地址', APPLY_FIELD_MODES)}
-                        {selectField('linkApplyEmailField', '联系方式', '申请人的邮箱 审核通过后写入友链联系方式', APPLY_FIELD_MODES)}
+                        {selectField('linkApplyEmailField', '联系方式', '申请人的邮箱 审核通过后写入友链联系方式 设为「不显示」时不会用邮箱验证码', APPLY_FIELD_MODES)}
                         {selectField(
                           'linkApplyPhoneField',
                           '手机号',
-                          settings.linkApplyRequireContact ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
+                          '申请人手机号 同样写入联系方式 设为「不显示」时不会用短信验证码',
                           APPLY_FIELD_MODES
                         )}
                         {selectField('linkApplyDescriptionField', '描述', '一句话介绍站点', APPLY_FIELD_MODES)}
                         {selectField('linkApplyFeedField', '订阅地址', '通过后自动写入该友链的 RSS 地址', APPLY_FIELD_MODES)}
-                        {selectField('linkApplyUrlField', '友链地址', '申请时填写的网站地址 审核通过后作为友链链接 选填或隐藏时允许为空', APPLY_FIELD_MODES)}
+                        {selectField('linkApplyBacklinkField', '友链页面', '申请人放置本站链接的页面 审核通过后写入反链检测页 与站点地址互不影响', APPLY_FIELD_MODES)}
                       </div>
                     </>
                   )}
@@ -1146,9 +1147,18 @@ function SettingsContent() {
                         {numberField('linkVerifyIntervalHours', '检测间隔（小时）', '同一条链接两次检测的最小间隔', 1, 720)}
                         {numberField('linkVerifyMaxPerRun', '每轮最多检测数', '单次任务处理的链接上限', 1, 500)}
                       </div>
+                      {toggleRow('linkVerifyCheckReachable', '检测站点可达性', '抓取友链站点判断是否可访问 关闭后只做反链检测')}
                       {toggleRow('linkVerifyCheckBacklink', '同时检测反链', '抓取对方友链页 判断是否链接回本站')}
                     </>
                   )}
+                  {toggleRow('linkVerifyDiscoverBacklink', '自动寻找友链页', '没填友链页或原页面失效时 在对方站点寻找并写入反链检测页')}
+                  {settings.linkVerifyDiscoverBacklink === true &&
+                    textarea(
+                      'linkDiscoverPaths',
+                      '候选路径',
+                      '/links\n/friends\n一行一个 也可以填完整地址',
+                      '自动寻找时按顺序尝试这些路径 内置默认值已列出 可增删 留空则只从对方首页里找友链页链接'
+                    )}
                 </>
               )}
 

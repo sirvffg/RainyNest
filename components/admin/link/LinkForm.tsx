@@ -2,7 +2,7 @@
 
 // components/admin/link/LinkForm.tsx — 友链表单（模态内使用，含一键抓取站点信息）
 import { useEffect, useState } from 'react';
-import { Loader2, Save, Sparkles } from 'lucide-react';
+import { Link2, Loader2, Save, Sparkles } from 'lucide-react';
 import ImageInput from '@/components/admin/ImageInput';
 import Toggle from '@/components/admin/Toggle';
 import Select from '@/components/admin/Select';
@@ -56,6 +56,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
   });
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
 
   useEffect(() => {
     setForm({
@@ -93,6 +94,35 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
       onError((err as Error).message);
     }
     setFetching(false);
+  }
+
+  /** 去对方站点寻找友链页并填入反链检测页 */
+  async function handleDiscoverBacklink() {
+    if (!form.url.trim()) {
+      onError('请先填写链接地址');
+      return;
+    }
+    setDiscovering(true);
+    try {
+      const res = await fetch('/api/links/backlink-discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: form.url.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '抓取失败');
+      if (!data.found) {
+        onError('没找到对方的友链页，请手动填写');
+      } else {
+        setForm((prev) => ({ ...prev, backlinkScanUrl: String(data.scanUrl) }));
+        onFetched?.(
+          data.matchedUrl ? '已填入对方的友链页' : '已填入疑似友链页 该页里暂未找到本站链接'
+        );
+      }
+    } catch (err) {
+      onError((err as Error).message);
+    }
+    setDiscovering(false);
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -220,15 +250,31 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
             className={inputClass}
           />
         </div>
-        <div className="space-y-1.5">
+        <div className="col-span-2 space-y-1.5">
           <label className="text-sm text-fg-muted">反链检测页</label>
-          <input
-            type="text"
-            value={form.backlinkScanUrl}
-            onChange={(e) => setForm((f) => ({ ...f, backlinkScanUrl: e.target.value }))}
-            placeholder="对方友链页（可选）"
-            className={inputClass}
-          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={form.backlinkScanUrl}
+              onChange={(e) => setForm((f) => ({ ...f, backlinkScanUrl: e.target.value }))}
+              placeholder="对方友链页（可选）"
+              className={inputClass}
+            />
+            <button
+              type="button"
+              onClick={handleDiscoverBacklink}
+              disabled={discovering}
+              title="去对方站点寻找友链页"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-line px-3 text-xs text-fg-muted transition-all duration-200 hover:border-primary/40 hover:text-primary active:scale-95 disabled:opacity-60"
+            >
+              {discovering ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5" />
+              )}
+              抓取
+            </button>
+          </div>
         </div>
       </div>
 

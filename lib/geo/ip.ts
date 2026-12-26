@@ -1,8 +1,10 @@
 // lib/geo/ip.ts — 系统统一的 IP 归属地服务（纯本地数据，不依赖第三方接口）
 // 数据源：ip2region 离线库（node_modules/ip2region-ts/data/ip2region.xdb），
-// 整库读入内存后查询，微秒级返回；查询结果做进程内缓存，避免重复解析。
+// 整库读入内存后查询，微秒级返回；查询结果做进程内缓存并落库（IpLocation 表），
+// 同一个 IP 只解析一次，之后直接读数据库。
 import 'server-only';
 import * as Searcher from 'ip2region-ts';
+import { db } from '@/lib/prisma';
 
 export interface IpLocation {
   ip: string;
@@ -23,6 +25,8 @@ export interface IpLocation {
 const CACHE_TTL_MS = 24 * 3600 * 1000;
 const CACHE_LIMIT = 1000;
 const cache = new Map<string, { value: IpLocation; at: number }>();
+// 数据库缓存的刷新周期：归属地极少变化，30 天后允许重新解析一次
+const DB_TTL_MS = 30 * 24 * 3600 * 1000;
 
 let engineFailed = false;
 
@@ -101,14 +105,44 @@ function parseRegion(ip: string, raw: string): IpLocation {
   };
 }
 
+/** 把查询结果写入进程缓存（超出上限时淘汰最旧的一条） */
+function remember(ip: string, value: IpLocation) {
+  if (cache.size >= CACHE_LIMIT) {
+    const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) cache.delete(oldest[0]);
+  }
+  cache.set(ip, { value, at: Date.now() });
+}
+
 /** 查询 IP 归属地：统一入口，所有需要展示来源地的功能都走这里 */
 export async function lookupIp(rawIp: string): Promise<IpLocation> {
   const ip = rawIp.trim();
   if (!ip) return empty(ip);
+  // 内网 / 回环地址直接判定，不落库
   if (isInternalIp(ip)) return empty(ip, true);
 
   const cached = cache.get(ip);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
+
+  // 先查数据库缓存：已经查过的 IP 不再重复解析 ip2region
+  try {
+    const row = await db.ipLocation.findUnique({ where: { ip } });
+    if (row && Date.now() - row.updatedAt.getTime() < DB_TTL_MS) {
+      const value: IpLocation = {
+        ip: row.ip,
+        country: row.country,
+        region: row.region,
+        city: row.city,
+        isp: row.isp,
+        location: row.location,
+        internal: row.internal,
+      };
+      remember(ip, value);
+      return value;
+    }
+  } catch {
+    // 数据库暂时不可用：退回本地解析
+  }
 
   const searcher = getEngine();
   if (!searcher) return empty(ip);
@@ -121,10 +155,32 @@ export async function lookupIp(rawIp: string): Promise<IpLocation> {
     // 非法 IP 或库里没有记录：保持空结果
   }
 
-  if (cache.size >= CACHE_LIMIT) {
-    const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
-    if (oldest) cache.delete(oldest[0]);
+  // 解析结果落库，供后续请求直接读取
+  try {
+    await db.ipLocation.upsert({
+      where: { ip },
+      update: {
+        country: result.country,
+        region: result.region,
+        city: result.city,
+        isp: result.isp,
+        location: result.location,
+        internal: result.internal,
+      },
+      create: {
+        ip,
+        country: result.country,
+        region: result.region,
+        city: result.city,
+        isp: result.isp,
+        location: result.location,
+        internal: result.internal,
+      },
+    });
+  } catch {
+    // 落库失败不影响本次返回
   }
-  cache.set(ip, { value: result, at: Date.now() });
+
+  remember(ip, result);
   return result;
 }

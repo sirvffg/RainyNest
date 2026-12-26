@@ -10,6 +10,8 @@ interface Application {
   id: string;
   name: string;
   url: string;
+  /** 友链页面（反链检测页），审核通过后写入友链 */
+  backlinkUrl: string | null;
   logo: string | null;
   description: string | null;
   email: string | null;
@@ -95,7 +97,7 @@ function ApplicationDetailCard({ app }: { app: Application }) {
           ) : (
             <p className="text-sm font-medium">
               {app.name}
-              <span className="ml-1.5 text-xs text-fg-muted">未填写友链地址</span>
+              <span className="ml-1.5 text-xs text-fg-muted">未填写站点地址</span>
             </p>
           )}
           {app.description && (
@@ -125,6 +127,9 @@ function ApplicationDetailCard({ app }: { app: Application }) {
 
         <dt className="text-fg-muted">邮箱</dt>
         <dd className="break-all">{app.email || '未填写'}</dd>
+
+        <dt className="text-fg-muted">友链页面</dt>
+        <dd className="break-all">{app.backlinkUrl || '未填写'}</dd>
 
         {readFeedUrls(app.feedUrls).length > 0 && (
           <>
@@ -205,6 +210,8 @@ export default function LinkApplicationsModal({
   const [groupId, setGroupId] = useState('');
   // 点击「通过」先弹窗确认放入哪个分组
   const [approveTarget, setApproveTarget] = useState<Application | null>(null);
+  // 通过申请时可直接修正友链页面（写入反链检测页）
+  const [approveBacklink, setApproveBacklink] = useState('');
   // 单独的详情卡
   const [detailTarget, setDetailTarget] = useState<Application | null>(null);
 
@@ -229,14 +236,18 @@ export default function LinkApplicationsModal({
     if (open) load(tab);
   }, [open, tab, load]);
 
-  async function review(id: string, action: 'approve' | 'reject', targetGroupId = '') {
+  async function review(id: string, action: 'approve' | 'reject', targetGroupId = '', targetBacklink = '') {
     if (busyId) return;
     setBusyId(id);
     try {
       const res = await fetch(`/api/links/applications/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, groupId: action === 'approve' ? targetGroupId || null : null }),
+        body: JSON.stringify({
+          action,
+          groupId: action === 'approve' ? targetGroupId || null : null,
+          backlinkUrl: action === 'approve' && targetBacklink.trim() ? targetBacklink.trim() : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '操作失败');
@@ -343,6 +354,7 @@ export default function LinkApplicationsModal({
                         type="button"
                         onClick={() => {
                           setGroupId('');
+                          setApproveBacklink(item.backlinkUrl ?? '');
                           setApproveTarget(item);
                         }}
                         disabled={busyId === item.id}
@@ -402,7 +414,7 @@ export default function LinkApplicationsModal({
               </button>
               <button
                 type="button"
-                onClick={() => approveTarget && review(approveTarget.id, 'approve', groupId)}
+                onClick={() => approveTarget && review(approveTarget.id, 'approve', groupId, approveBacklink)}
                 disabled={!approveTarget || busyId === approveTarget.id}
                 className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm text-white transition-all duration-200 hover:opacity-90 active:scale-95 disabled:opacity-60"
               >
@@ -433,6 +445,16 @@ export default function LinkApplicationsModal({
                   ariaLabel="通过申请时放入的分组"
                 />
               </div>
+              <div className="border-t border-line pt-3">
+                <p className="mb-1.5 text-xs text-fg-muted">友链页面（反链检测页）</p>
+                <input
+                  value={approveBacklink}
+                  onChange={(e) => setApproveBacklink(e.target.value)}
+                  placeholder="如 example.com/links 留空则不配置"
+                  maxLength={2048}
+                  className="w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
               <p className="text-xs text-fg-muted">通过后会立即创建一条已发布的友链，并出现在前台友链墙。</p>
             </div>
           )}
@@ -460,6 +482,7 @@ export default function LinkApplicationsModal({
                     const target = detailTarget;
                     setDetailTarget(null);
                     setGroupId('');
+                    setApproveBacklink(target.backlinkUrl ?? '');
                     setApproveTarget(target);
                   }}
                   className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm text-white transition-all duration-200 hover:opacity-90 active:scale-95"

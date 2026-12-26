@@ -73,9 +73,18 @@ export async function createSession(options: {
   return session;
 }
 
-/** 刷新会话最后活跃时间 */
+/** 刷新会话最后活跃时间（节流：同一会话 60 秒内最多写一次，避免每个请求都落库） */
+const TOUCH_INTERVAL_MS = 60 * 1000;
+const TOUCH_CACHE_LIMIT = 2000;
+const lastTouch = new Map<string, number>();
+
 export async function touchSession(token: string): Promise<void> {
   if (!token) return;
+  const now = Date.now();
+  const last = lastTouch.get(token);
+  if (last && now - last < TOUCH_INTERVAL_MS) return;
+  if (lastTouch.size >= TOUCH_CACHE_LIMIT) lastTouch.clear();
+  lastTouch.set(token, now);
   await db.session
     .updateMany({ where: { token, expiresAt: { gt: new Date() } }, data: { lastActiveAt: new Date() } })
     .catch(() => {});
@@ -83,6 +92,11 @@ export async function touchSession(token: string): Promise<void> {
 
 /** 列出某用户仍然有效的登录设备（可通过 currentToken 标记当前设备，token 本身不返回） */
 export async function listSessions(userId: string, currentToken?: string) {
+  // 已经过期的会话直接从登录设备里删掉，避免过期记录残留
+  await db.session
+    .deleteMany({ where: { userId, expiresAt: { lte: new Date() } } })
+    .catch(() => {});
+
   const rows = await db.session.findMany({
     where: { userId, expiresAt: { gt: new Date() } },
     orderBy: { lastActiveAt: 'desc' },
@@ -98,8 +112,11 @@ export async function listSessions(userId: string, currentToken?: string) {
       createdAt: true,
     },
   });
+  const now = Date.now();
   return rows.map(({ token, ...rest }) => ({
     ...rest,
+    // 剩余有效天数：四舍五入到天，至少显示 1 天
+    remainingDays: Math.max(1, Math.round((rest.expiresAt.getTime() - now) / 86_400_000)),
     current: !!currentToken && token === currentToken,
   }));
 }
@@ -150,6 +167,8 @@ export async function validateActiveSession(
     });
     if (!user || user.status !== 'ENABLED') return false;
     if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
+    // 校验通过即视为一次活跃：顺带刷新最近活跃时间（内部有 60 秒节流）
+    await touchSession(sessionToken);
     return true;
   } catch {
     return false;

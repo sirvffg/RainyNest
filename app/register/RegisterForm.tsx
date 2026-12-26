@@ -16,6 +16,7 @@ export default function RegisterForm({
   phoneRequired = false,
   smsEnabled = false,
   emailRequired = false,
+  mailEnabled = false,
   agreement = null,
 }: {
   allowRegister?: boolean;
@@ -23,6 +24,8 @@ export default function RegisterForm({
   phoneRequired?: boolean;
   smsEnabled?: boolean;
   emailRequired?: boolean;
+  /** 邮件通道是否可用：必填邮箱但通道未配置时注册会被服务端拒绝 */
+  mailEnabled?: boolean;
   agreement?: { title: string; content: string } | null;
 }) {
   const signInHref =
@@ -145,11 +148,11 @@ export default function RegisterForm({
       setError('两次输入的密码不一致');
       return;
     }
-    if (emailRequired && !form.emailCode.trim()) {
+    if (emailRequired && mailEnabled && !form.emailCode.trim()) {
       setError('请填写邮箱验证码');
       return;
     }
-    if (phoneRequired && !form.phoneCode.trim()) {
+    if (phoneRequired && smsEnabled && !form.phoneCode.trim()) {
       setError('请填写短信验证码');
       return;
     }
@@ -269,7 +272,13 @@ export default function RegisterForm({
               />
             </div>
 
-            {emailRequired && (
+            {emailRequired && !mailEnabled && (
+              <p className="text-xs leading-relaxed text-red-500 anim-fade-in">
+                站点尚未配置邮件通道 当前无法完成邮箱验证 请联系管理员
+              </p>
+            )}
+
+            {emailRequired && mailEnabled && (
               <div className="flex gap-2 anim-fade-in">
                 <div className="relative flex-1">
                   <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-fg-muted" />
@@ -293,6 +302,12 @@ export default function RegisterForm({
                   {emailCountdown > 0 ? `${emailCountdown}s` : emailSending ? '发送中' : '发送验证码'}
                 </button>
               </div>
+            )}
+
+            {phoneRequired && !smsEnabled && (
+              <p className="text-xs leading-relaxed text-red-500 anim-fade-in">
+                站点尚未配置短信通道 当前无法完成手机验证 请联系管理员
+              </p>
             )}
 
             {smsEnabled && (

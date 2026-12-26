@@ -69,6 +69,8 @@ function LinksContent() {
   // 编辑 / 排序 / 批量选择 / 删除 等交互态
   const [editor, setEditor] = useState<{ link: LinkRow | null; groupId: string | null } | null>(null);
   const [sorting, setSorting] = useState<{ type: 'groups' } | { type: 'links'; groupKey: string } | null>(null);
+  // 分组内拖动卡片排序
+  const [drag, setDrag] = useState<{ groupKey: string; id: string } | null>(null);
   const [selectKey, setSelectKey] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<LinkRow | null>(null);
@@ -264,6 +266,53 @@ function LinksContent() {
     });
   }
 
+  /** 分组内拖动卡片：本地先重排，再保存该组的新顺序 */
+  async function handleCardDrop(sectionKey: string, targetId: string) {
+    const sourceId = drag?.id;
+    setDrag(null);
+    if (!sourceId || sourceId === targetId) return;
+
+    const inGroup = (link: LinkRow) =>
+      sectionKey === UNGROUPED ? !link.groupId || !groupIds.has(link.groupId) : link.groupId === sectionKey;
+    const groupList = links.filter(inGroup);
+    const ids = groupList.map((link) => link.id);
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    const nextIds = [...ids];
+    nextIds.splice(from, 1);
+    nextIds.splice(to, 0, sourceId);
+
+    // 乐观更新：把这些卡片按新顺序填回原位置
+    setLinks((prev) => {
+      const positions: number[] = [];
+      prev.forEach((link, index) => {
+        if (inGroup(link)) positions.push(index);
+      });
+      const byId = new Map(prev.map((link) => [link.id, link]));
+      const next = [...prev];
+      positions.forEach((position, order) => {
+        const link = byId.get(nextIds[order]);
+        if (link) next[position] = { ...link, order };
+      });
+      return next;
+    });
+
+    try {
+      const res = await fetch('/api/links/sort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'links', ids: nextIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '排序保存失败');
+      toast('排序已保存');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      load();
+    }
+  }
+
   return (
     <div className="space-y-4">
       {headerSlot &&
@@ -403,6 +452,9 @@ function LinksContent() {
                         {section.name}
                         <span className="ml-1 font-normal text-fg-muted">（{section.links.length}）</span>
                       </span>
+                      {!selectMode && section.links.length > 1 && (
+                        <span className="hidden text-[11px] text-fg-muted sm:inline">拖动卡片排序</span>
+                      )}
 
                       {selectMode ? (
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -475,11 +527,17 @@ function LinksContent() {
                           ariaLabel="更多操作"
                           trigger={<MoreHorizontal className="h-4 w-4" />}
                           items={[
+                            // 分组排序：与工具栏「调整排序」同一个对话框，可在任意分组上直接打开
+                            {
+                              key: 'sortGroups',
+                              label: '分组排序',
+                              onSelect: () => setSorting({ type: 'groups' }),
+                            },
                             ...(section.links.length > 0
                               ? [
                                   {
                                     key: 'sort',
-                                    label: '排序',
+                                    label: '组内排序',
                                     onSelect: () => setSorting({ type: 'links', groupKey: section.key }),
                                   },
                                   {
@@ -542,15 +600,33 @@ function LinksContent() {
                   ) : (
                     <div className="grid grid-cols-1 gap-2.5 p-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                       {section.links.map((link) => (
-                        <LinkBadge
+                        <div
                           key={link.id}
-                          link={link}
-                          selectMode={selectMode}
-                          selected={selectedIds.has(link.id)}
-                          onToggle={() => toggleSelect(link.id)}
-                          onEdit={() => setEditor({ link, groupId: link.groupId })}
-                          onDelete={() => setDeleteTarget(link)}
-                        />
+                          // 分组内拖动排序：批量选择模式下禁用，避免与勾选冲突
+                          draggable={!selectMode && section.links.length > 1}
+                          onDragStart={() => setDrag({ groupKey: section.key, id: link.id })}
+                          onDragOver={(e) => {
+                            if (drag && drag.groupKey === section.key && drag.id !== link.id) e.preventDefault();
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            void handleCardDrop(section.key, link.id);
+                          }}
+                          onDragEnd={() => setDrag(null)}
+                          title={!selectMode && section.links.length > 1 ? '拖动卡片可调整本组顺序' : undefined}
+                          className={`min-w-0 transition-opacity duration-200 ${
+                            drag?.id === link.id ? 'opacity-40' : ''
+                          }`}
+                        >
+                          <LinkBadge
+                            link={link}
+                            selectMode={selectMode}
+                            selected={selectedIds.has(link.id)}
+                            onToggle={() => toggleSelect(link.id)}
+                            onEdit={() => setEditor({ link, groupId: link.groupId })}
+                            onDelete={() => setDeleteTarget(link)}
+                          />
+                        </div>
                       ))}
                     </div>
                   )}

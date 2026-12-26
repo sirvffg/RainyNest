@@ -54,6 +54,10 @@ interface SessionItem {
   loginMethod: string | null;
   lastActiveAt: string;
   expiresAt: string;
+  /** 会话剩余有效天数（服务端计算，不足一天按一天） */
+  remainingDays?: number;
+  /** 登录 IP 归属地，如「中国 江苏省 苏州市 · 电信」 */
+  location?: string | null;
   current: boolean;
 }
 
@@ -2145,7 +2149,10 @@ export default function UcProfile({
                       )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-fg-muted">
-                      {item.ip || '未知 IP'} · 最近活跃 {fmtDate(item.lastActiveAt)}
+                      {item.ip || '未知 IP'}
+                      {item.location ? ` · ${item.location}` : ''}
+                      {' · '}最近活跃 {fmtDate(item.lastActiveAt)}
+                      {typeof item.remainingDays === 'number' && ` · 有效期剩余 ${item.remainingDays} 天`}
                     </p>
                     {item.userAgent && (
                       <p className="mt-0.5 truncate text-[11px] text-fg-muted/70" title={item.userAgent}>

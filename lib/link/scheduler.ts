@@ -5,9 +5,17 @@ import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { registerTask } from '@/lib/scheduler';
 import { checkLink } from './verify';
+import { discoverBacklinkPage } from './backlink';
+import { parseDiscoverPaths } from './discover-paths';
 import { runFeedFetchBatch } from './rss';
 
+// 每轮最多为几个友链自动寻找友链页，避免对方站点承受过多请求
+const MAX_DISCOVERY_PER_RUN = 5;
+// 候选池大小：从这批到期链接里随机挑上一条的数量，避免慢站点长期占据队首
+const MAX_DISCOVERY_POOL = 40;
+
 export const LINK_CHECK_TASK_ID = 'system:link-verify';
+export const LINK_DISCOVER_TASK_ID = 'system:link-backlink-discover';
 export const LINK_RSS_TASK_ID = 'system:link-rss';
 
 export interface LinkCheckBatchResult {
@@ -33,7 +41,7 @@ export async function runLinkCheckBatch(limitOverride?: number): Promise<LinkChe
     },
     orderBy: [{ checkedAt: 'asc' }],
     take: limit,
-    select: { id: true, url: true, backlinkScanUrl: true },
+    select: { id: true, url: true, backlinkScanUrl: true, backlinkState: true },
   });
   if (due.length === 0) return empty;
 
@@ -41,32 +49,123 @@ export async function runLinkCheckBatch(limitOverride?: number): Promise<LinkChe
 
   for (const link of due) {
     const check = await checkLink(link.url, {
+      // 关闭「检测站点可达性」时完全不抓该站点，只做反链部分
+      checkReachable: site.linkVerifyCheckReachable,
       // 关闭反链检测时不扫对方页面，保留已有反链状态
       backlinkScanUrl: site.linkVerifyCheckBacklink ? link.backlinkScanUrl : null,
       siteUrl: site.url,
     });
+
     await db.link.update({
       where: { id: link.id },
       data: {
-        checkState: check.checkState,
-        checkStatusCode: check.statusCode,
-        checkFinalUrl: check.finalUrl,
-        checkError: check.error,
+        ...(check.reachableChecked
+          ? {
+              checkState: check.checkState ?? 'INACCESSIBLE',
+              checkStatusCode: check.statusCode,
+              checkFinalUrl: check.finalUrl,
+              checkError: check.error,
+            }
+          : {}),
         checkedAt: new Date(),
-        ...(site.linkVerifyCheckBacklink && link.backlinkScanUrl
+        ...(site.linkVerifyCheckBacklink
           ? {
               backlinkState: check.backlinkState,
               backlinkMatchedUrl: check.backlinkMatchedUrl,
-              backlinkCheckedAt: new Date(),
+              backlinkCheckedAt: link.backlinkScanUrl ? new Date() : null,
             }
           : {}),
       },
     });
     result.checked += 1;
     if (check.checkState === 'ACCESSIBLE') result.accessible += 1;
-    else result.inaccessible += 1;
+    else if (check.checkState === 'INACCESSIBLE') result.inaccessible += 1;
   }
 
+  return result;
+}
+
+export interface LinkDiscoverBatchResult {
+  found: number;
+  scanned: number;
+}
+
+/**
+ * 自动寻找友链页（独立任务）：
+ * 已发布友链里没填反链检测页、或原页面检测失败 / 找不到本站链接的，去对方站点寻找；
+ * 找到就写入反链检测页并记为已检测到。按「检测间隔」限制同一条的重复尝试。
+ */
+export async function runBacklinkDiscoverBatch(): Promise<LinkDiscoverBatchResult> {
+  const site = await getSiteSetting();
+  const empty = { found: 0, scanned: 0 };
+  if (!site.linkVerifyDiscoverBacklink) return empty;
+
+  const intervalHours = site.linkVerifyIntervalHours > 0 ? site.linkVerifyIntervalHours : 24;
+  const cutoff = new Date(Date.now() - intervalHours * 3600 * 1000);
+  const pool = await db.link.findMany({
+    where: {
+      status: 'PUBLISHED',
+      OR: [{ backlinkScanUrl: null }, { backlinkState: { in: ['FAILED', 'MISSING'] } }],
+      AND: [
+        {
+          OR: [
+            { backlinkCheckedAt: null },
+            { backlinkCheckedAt: { lt: cutoff } },
+          ],
+        },
+      ],
+    },
+    orderBy: [{ backlinkCheckedAt: 'asc' }],
+    // 多取一些再打乱：反应慢的站点会一直排在最前面，固定顺序会让它每轮吃满预算，
+    // 后面的链接永远轮不到
+    take: MAX_DISCOVERY_POOL,
+    select: { id: true, url: true },
+  });
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const targets = pool.slice(0, MAX_DISCOVERY_PER_RUN);
+
+  const result: LinkDiscoverBatchResult = { ...empty };
+  // 任务整体时间预算：调度器单任务 60 秒超时，这里留出余量；超预算就留到下一轮
+  const deadline = Date.now() + 40_000;
+  for (const link of targets) {
+    if (Date.now() > deadline) break;
+    result.scanned += 1;
+    // 单条再设 20 秒上限，避免一个站点占用整轮预算
+    const linkDeadline = Math.min(deadline, Date.now() + 20_000);
+    const found = await discoverBacklinkPage(link.url, site.url, {
+      deadline: linkDeadline,
+      maxCandidates: 8,
+      timeoutMs: 4000,
+      paths: parseDiscoverPaths(site.linkDiscoverPaths),
+    });
+    // 单条预算用尽说明还没扫完（不是「确定没有友链页」），本轮不写状态，下一轮接着找
+    if (!found && Date.now() >= linkDeadline - 500) break;
+    if (found) {
+      result.found += 1;
+      await db.link.update({
+        where: { id: link.id },
+        data: {
+          backlinkScanUrl: found.scanUrl,
+          backlinkState: 'FOUND',
+          backlinkMatchedUrl: found.matchedUrl,
+          backlinkCheckedAt: new Date(),
+        },
+      });
+    } else {
+      // 没找到也记一次时间，避免每轮重复抓同一站点
+      await db.link.update({
+        where: { id: link.id },
+        data: {
+          backlinkState: 'NOT_CONFIGURED',
+          backlinkMatchedUrl: null,
+          backlinkCheckedAt: new Date(),
+        },
+      });
+    }
+  }
   return result;
 }
 
@@ -81,6 +180,16 @@ export function startLinkScheduler(): void {
     handler: () => runLinkCheckBatch(),
   });
   registerTask({
+    id: LINK_DISCOVER_TASK_ID,
+    name: '友链页寻找',
+    description: '没填或失效时自动在对方站点寻找友链页，写入反链检测页',
+    intervalSeconds: 30 * 60,
+    source: 'system',
+    // 启动后先跑一轮：任务状态与「最近错误」不必等满一个间隔才刷新
+    runOnStart: true,
+    handler: () => runBacklinkDiscoverBatch(),
+  });
+  registerTask({
     id: LINK_RSS_TASK_ID,
     name: '友链订阅抓取',
     description: '按「友链设置」里的开关与间隔抓取友链 RSS 条目',
@@ -88,5 +197,5 @@ export function startLinkScheduler(): void {
     source: 'system',
     handler: () => runFeedFetchBatch(),
   });
-  console.log('[Scheduler] 友链检测 / 订阅抓取任务已注册（每 30 分钟检查）');
+  console.log('[Scheduler] 友链检测 / 友链页寻找 / 订阅抓取任务已注册（每 30 分钟检查）');
 }

@@ -221,6 +221,21 @@ model Session {
   @@index([token])
 }
 
+// IP 归属地缓存：本地 ip2region 查询结果落库，同一 IP 不再重复解析
+model IpLocation {
+  ip        String   @id
+  country   String?
+  region    String?
+  city      String?
+  isp       String?
+  location  String?
+  internal  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
+}
+
 // 邮箱/手机验证码（登录、注册、重置密码共用）
 model VerificationCode {
   id        String    @id @default(cuid())
@@ -657,6 +672,8 @@ model LinkApplication {
   id          String   @id @default(cuid())
   name        String
   url         String
+  // 友链页面：申请人放置本站链接的页面地址，审核通过后写入反链检测页
+  backlinkUrl String?
   logo        String?
   description String?
   email       String?
@@ -760,6 +777,10 @@ model SiteSetting {
   linkNotifyApplicantOnApprove Boolean @default(true) // 审核通过通知申请人
   linkNotifyApplicantOnReject  Boolean @default(true) // 审核拒绝通知申请人
   linkVerifyEnabled       Boolean @default(true)   // 定时可达性检测
+  linkVerifyCheckReachable Boolean @default(true)  // 检测站点是否可达
+  linkVerifyDiscoverBacklink Boolean @default(true) // 自动寻找友链页（没填或失效时）
+  // 自动寻找友链页时尝试的路径/地址，一行一条；null 表示用内置默认值
+  linkDiscoverPaths      String?
   linkVerifyIntervalHours Int     @default(24)
   linkVerifyMaxPerRun     Int     @default(50)
   linkVerifyCheckBacklink Boolean @default(true)   // 检测时同时检查反链
@@ -821,7 +842,8 @@ model SiteSetting {
   linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区
   // 前台申请表单字段：hidden 不显示 | optional 选填 | required 必填
   linkApplyLogoField        String @default("optional")
-  linkApplyUrlField         String @default("required")  // 友链地址（站点网址）三态
+  linkApplyUrlField         String @default("required")  // 旧字段：站点地址已固定必填 保留兼容
+  linkApplyBacklinkField    String @default("optional")  // 友链页面（反链页）三态
   linkApplyEmailField       String @default("optional")
   linkApplyEmailVerify      Boolean @default(false) // 旧字段，保留兼容；联系方式验证现由 linkApplyRequireContact 控制
   linkApplyDescriptionField String @default("optional")

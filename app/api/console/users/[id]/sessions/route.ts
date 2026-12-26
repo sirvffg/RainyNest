@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { listSessions, revokeAllSessions, revokeSession } from '@/lib/session-store';
+import { lookupIp } from '@/lib/geo/ip';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,7 +20,14 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   if (!user) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
 
   const list = await listSessions(id);
-  return NextResponse.json({ list });
+  // 补充登录 IP 归属地（本地 ip2region 库，进程内有缓存）
+  const withLocation = await Promise.all(
+    list.map(async (item) => ({
+      ...item,
+      location: item.ip ? (await lookupIp(item.ip)).location : null,
+    }))
+  );
+  return NextResponse.json({ list: withLocation });
 }
 
 // 下线指定会话（不传 sessionId 则下线该用户全部设备）

@@ -3,12 +3,19 @@
 import 'server-only';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { Agent } from 'undici';
 
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_REDIRECTS = 3;
 const USER_AGENT =
   'Mozilla/5.0 (compatible; RainyNestBot/1.0; +https://github.com/rainynest) link-check';
+
+/**
+ * 连接超时单独放宽：个别站点 TLS 握手就要 10 秒以上，Node/undici 默认连接超时正好 10 秒，
+ * 会在握手完成前直接判失败。整体耗时仍由每次请求的 AbortSignal 控制，不会无限等待。
+ */
+const linkAgent = new Agent({ connect: { timeout: 15_000 } });
 
 export class UnsafeUrlError extends Error {}
 
@@ -151,13 +158,15 @@ export async function safeFetch(
       redirect: 'manual',
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
+      // 使用放开连接超时的 dispatcher（Node 运行时专属参数，类型里没有）
+      dispatcher: linkAgent,
       headers: {
         'user-agent': USER_AGENT,
         accept,
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
         ...(options.headers ?? {}),
       },
-    });
+    } as RequestInit & { dispatcher: Agent });
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');

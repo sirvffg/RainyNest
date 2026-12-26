@@ -9,6 +9,8 @@ import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { sendMail } from '@/lib/mailer';
 import { normalizeEmail, resolveUserIdByEmail, isUsernameTaken } from '@/lib/user-lookup';
 import { grantLinkOwnerRole } from './owner-role';
+import { discoverBacklinkPage } from './backlink';
+import { parseDiscoverPaths } from './discover-paths';
 import type { SiteSetting } from '@prisma/client';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
@@ -22,6 +24,8 @@ export const APPLICATION_STATUS = {
 export interface ApplicationInput {
   name?: string | null;
   url?: string | null;
+  /** 友链页面（申请人放置本站链接的页面） */
+  backlinkUrl?: string | null;
   logo?: string | null;
   description?: string | null;
   email?: string | null;
@@ -60,13 +64,16 @@ function shorten(value: string | null | undefined, max: number): string | null {
 export function resolveContactVerify(site: {
   linkApplyRequireLogin?: boolean | null;
   linkApplyRequireContact?: boolean | null;
+  linkApplyEmailField?: string | null;
+  linkApplyPhoneField?: string | null;
   mailEnabled?: boolean | null;
   smsEnabled?: boolean | null;
   smsProvider?: string | null;
 }): 'none' | 'email' | 'sms' {
   if (!requiresContactVerification(site)) return 'none';
-  if (isMailChannelEnabled(site)) return 'email';
-  if (isSmsChannelEnabled(site)) return 'sms';
+  // 字段设为「不显示」时不使用该验证方式，避免前台看不到却强制填写
+  if (site.linkApplyEmailField !== 'hidden' && isMailChannelEnabled(site)) return 'email';
+  if (site.linkApplyPhoneField !== 'hidden' && isSmsChannelEnabled(site)) return 'sms';
   return 'none';
 }
 
@@ -88,15 +95,26 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
   // 前台表单字段规则（hidden 不接收 / optional 选填 / required 必填）；管理员补录不做限制
   const visitor = input.source !== 'ADMIN';
   const mode = (value: string) => (value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional');
-  const urlMode = mode(site.linkApplyUrlField);
+  // 站点地址固定必填：没有站点地址无法形成友链，后台不再提供三态
   const rawUrl = (input.url ?? '').trim();
   const url = normalizeHttpUrl(rawUrl) ?? '';
-  if (!visitor) {
-    if (!url) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
-  } else if (urlMode === 'required' && !url) {
-    return { status: 'INVALID', message: '请填写站点地址' };
-  } else if (rawUrl && !url) {
-    return { status: 'INVALID', message: '站点地址格式不正确（如 example.com）' };
+  if (!rawUrl) return { status: 'INVALID', message: '请填写站点地址' };
+  if (!url) return { status: 'INVALID', message: '站点地址格式不正确（如 example.com）' };
+
+  // 友链页面（反链页）：独立字段，审核通过后写入反链检测页，与站点地址互不影响
+  const backlinkMode = mode(site.linkApplyBacklinkField);
+  const rawBacklink =
+    input.source === 'FORM' && backlinkMode === 'hidden' ? '' : (input.backlinkUrl ?? '').trim();
+  const backlinkUrl = normalizeHttpUrl(rawBacklink) ?? '';
+  if (visitor) {
+    if (backlinkMode === 'required' && !rawBacklink) {
+      return { status: 'INVALID', message: '请填写友链页面地址' };
+    }
+    if (rawBacklink && !backlinkUrl) {
+      return { status: 'INVALID', message: '友链页面格式不正确（如 example.com/links）' };
+    }
+  } else if (rawBacklink && !backlinkUrl) {
+    return { status: 'INVALID', message: '友链页面格式不正确（如 example.com/links）' };
   }
 
   const name = shorten(input.name, 100);
@@ -143,7 +161,10 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       return { status: 'INVALID', message: '请填写站点描述' };
     }
     if (feedMode === 'required' && !feedUrls) return { status: 'INVALID', message: '请填写订阅地址' };
-    if (requireContact && !email && !phone) {
+    // 只有前台真的显示联系方式字段时才要求填写，两个字段都不显示时不再卡死访客
+    const contactFieldVisible =
+      emailMode !== 'hidden' || mode(site.linkApplyPhoneField) !== 'hidden';
+    if (requireContact && contactFieldVisible && !email && !phone) {
       return { status: 'INVALID', message: '请填写联系邮箱或手机号' };
     }
   }
@@ -172,6 +193,7 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
     data: {
       name,
       url,
+      backlinkUrl: backlinkUrl || null,
       logo: logoMode === 'hidden' ? null : logo,
       description: descriptionMode === 'hidden' ? null : description,
       email: emailMode === 'hidden' && !requireContact ? null : email,
@@ -224,6 +246,8 @@ export interface ApproveOptions {
   groupId?: string | null;
   name?: string | null;
   url?: string | null;
+  /** 友链页面（反链检测页），未传时用申请里填写的 */
+  backlinkUrl?: string | null;
   logo?: string | null;
   description?: string | null;
 }
@@ -361,8 +385,8 @@ export async function approveLinkApplication(
         description: shorten(options.description, 500) ?? application.description,
         contact: application.email || application.phone,
         rssUrl: applicationFeed,
-        // 审核通过后用申请人填写的友链地址作为反链检测页 直接进入反链检测队列（待检）
-        backlinkScanUrl: url || null,
+        // 反链检测页取申请里单独填写的「友链页面」，没有则留空由后台补
+        backlinkScanUrl: normalizeHttpUrl(options.backlinkUrl ?? application.backlinkUrl) ?? null,
         ownerUserId,
         groupId,
         order: (maxOrder._max.order ?? -1) + 1,
@@ -375,6 +399,33 @@ export async function approveLinkApplication(
     });
     return created;
   });
+
+  // 申请里没填友链页面时，开启反链检测的话自动去对方站点寻找友链页（后台异步执行，不影响审核结果）
+  if (!link.backlinkScanUrl) {
+    void (async () => {
+      try {
+        if (!site.linkVerifyDiscoverBacklink) return;
+        const found = await discoverBacklinkPage(link.url, site.url, {
+          deadline: Date.now() + 20_000,
+          maxCandidates: 8,
+          timeoutMs: 5000,
+          paths: parseDiscoverPaths(site.linkDiscoverPaths),
+        });
+        if (!found) return;
+        await db.link.update({
+          where: { id: link.id },
+          data: {
+            backlinkScanUrl: found.scanUrl,
+            backlinkState: 'FOUND',
+            backlinkMatchedUrl: found.matchedUrl,
+            backlinkCheckedAt: new Date(),
+          },
+        });
+      } catch {
+        /* 自动寻找失败由定时任务重试 */
+      }
+    })();
+  }
 
   // 审核通过通知申请人（开关关闭或未留联系方式时跳过，失败不影响审核结果）
   // 注册用户走 notifyUser，尊重其「友链审核结果」渠道偏好；游客走 notifyContact

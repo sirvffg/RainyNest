@@ -116,7 +116,8 @@ async function findUserByIdentifier(raw: string): Promise<UserWithRoles | null> 
 function toAuthUser(user: UserWithRoles) {
   const roleNames = user.roles.map((ur) => ur.role.name);
   const isAdmin = roleNames.includes('administrator');
-  const forbidConsole = user.roles.some((ur) => ur.role.forbidConsole);
+  // 超级管理员直接放行后台，不受其它角色（如 viewer / link-owner）的 forbidConsole 影响
+  const forbidConsole = isAdmin ? false : user.roles.some((ur) => ur.role.forbidConsole);
   const permissions = isAdmin
     ? ['*']
     : user.roles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.name));

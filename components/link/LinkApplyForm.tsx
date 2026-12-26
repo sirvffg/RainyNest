@@ -34,6 +34,8 @@ export type ApplyFieldMode = 'hidden' | 'optional' | 'required';
 
 export interface LinkApplyFields {
   url: ApplyFieldMode;
+  /** 友链页面（申请人放置本站链接的页面），审核通过后写入反链检测页 */
+  backlink: ApplyFieldMode;
   logo: ApplyFieldMode;
   email: ApplyFieldMode;
   phone: ApplyFieldMode;
@@ -43,6 +45,7 @@ export interface LinkApplyFields {
 
 export const DEFAULT_APPLY_FIELDS: LinkApplyFields = {
   url: 'required',
+  backlink: 'optional',
   logo: 'optional',
   email: 'optional',
   phone: 'hidden',
@@ -70,16 +73,19 @@ export default function LinkApplyForm({
   const phoneVerified = Boolean(viewer?.phoneVerified);
   const contactVerified = !viewer
     ? false
-    : !requireContact
+    : !requireContact || verify === 'none'
       ? true
       : verify === 'sms'
         ? phoneVerified
         : emailVerified;
   const loginTrusted = Boolean(viewer) && contactVerified;
   const effectiveVerify: ApplyContactVerify = loginTrusted ? 'none' : verify;
+  // 登录用户该联系方式尚未验证：不显示联系方式输入框，只给获取验证码 + 填写验证码
+  const contactNeedsVerify = Boolean(viewer) && requireContact && verify !== 'none' && !contactVerified;
   const [form, setForm] = useState({
     name: '',
     url: '',
+    backlink: '',
     logo: '',
     description: '',
     email: viewer?.email ?? '',
@@ -165,6 +171,7 @@ export default function LinkApplyForm({
   function validateBasics(): string | null {
     if (!form.name.trim()) return '请填写站点名称';
     if (fields.url === 'required' && !form.url.trim()) return '请填写站点地址';
+    if (fields.backlink === 'required' && !form.backlink.trim()) return '请填写友链页面地址';
     if (captchaPayload.enabled && !captchaPayload.code && !captchaPayload.turnstileToken) {
       return '请先完成人机验证';
     }
@@ -187,6 +194,7 @@ export default function LinkApplyForm({
         body: JSON.stringify({
           name: form.name,
           url: fields.url === 'hidden' ? '' : form.url,
+          backlinkUrl: fields.backlink === 'hidden' ? '' : form.backlink,
           logo: fields.logo === 'hidden' ? null : form.logo,
           email:
             fields.email === 'hidden' && effectiveVerify !== 'email' && !requireContact ? null : form.email,
@@ -207,6 +215,7 @@ export default function LinkApplyForm({
       setForm({
         name: '',
         url: '',
+        backlink: '',
         logo: '',
         description: '',
         email: viewer?.email ?? '',
@@ -257,13 +266,14 @@ export default function LinkApplyForm({
     );
   }
 
-  // 登录用户联系方式从账号带入 不再展示输入框；只有后台显示该邮箱 / 手机号未验证时才展示用于接收验证码
+  // 登录用户邮箱固定取账号的 不再显示输入框；账号没有手机号且要走短信验证时才显示手机号填写框
+  // 访客严格按后台字段设置显示：不显示 / 选填 / 必填，不再因「验证联系方式」强制显示
   const showEmail = viewer
-    ? requireContact && !emailVerified
-    : requireContact || fields.email !== 'hidden' || effectiveVerify === 'email';
+    ? false
+    : fields.email !== 'hidden' || effectiveVerify === 'email';
   const showPhone = viewer
-    ? requireContact && verify === 'sms' && !phoneVerified
-    : requireContact || fields.phone !== 'hidden' || effectiveVerify === 'sms';
+    ? contactNeedsVerify && verify === 'sms' && !viewer.phone
+    : fields.phone !== 'hidden' || effectiveVerify === 'sms';
 
   return (
     <section className="anim-fade-in-up mt-10 rounded-lg border border-line bg-bg p-5 sm:p-6">
@@ -296,6 +306,15 @@ export default function LinkApplyForm({
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
             placeholder={labelText('站点地址 如 example.com', fields.url)}
             className={inputClass}
+          />
+        )}
+        {fields.backlink !== 'hidden' && (
+          <input
+            value={form.backlink}
+            onChange={(e) => setForm((f) => ({ ...f, backlink: e.target.value }))}
+            placeholder={labelText('友链页面 如 example.com/links', fields.backlink)}
+            className={inputClass}
+            maxLength={300}
           />
         )}
         {fields.logo !== 'hidden' && (
@@ -356,6 +375,38 @@ export default function LinkApplyForm({
             className={`${inputClass} resize-none sm:col-span-2`}
           />
         )}
+        {/* 登录用户联系方式未验证：直接展示账号联系方式 + 获取验证码 + 填写验证码，验证通过后同步到账号 */}
+        {contactNeedsVerify && (
+          <div className="anim-fade-in space-y-2 rounded border border-line bg-bg-secondary p-3 sm:col-span-2">
+            <p className="text-xs text-fg-muted">
+              账号{verify === 'sms' ? '手机号' : '邮箱'}尚未验证 验证通过后自动同步为已验证
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 truncate rounded border border-line bg-bg px-3 py-2 text-sm">
+                {verify === 'sms' ? form.phone || '请先填写手机号' : form.email}
+              </span>
+              <button
+                type="button"
+                onClick={() => void sendContactCode()}
+                disabled={sendingCode || cooldown > 0}
+                className="liquid-btn liquid-btn-sm inline-flex shrink-0 items-center gap-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {sendingCode ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                {cooldown > 0 ? `${cooldown} 秒后重发` : codeSent ? '重新获取' : '获取验证码'}
+              </button>
+            </div>
+            <input
+              value={verify === 'sms' ? form.smsCode : form.emailCode}
+              onChange={(e) =>
+                setForm((f) => (verify === 'sms' ? { ...f, smsCode: e.target.value } : { ...f, emailCode: e.target.value }))
+              }
+              inputMode="numeric"
+              placeholder="验证码"
+              className={inputClass}
+              maxLength={10}
+            />
+          </div>
+        )}
         <div className="sm:col-span-2">
           <CaptchaField
             resetKey={captchaResetKey}
@@ -405,18 +456,24 @@ export default function LinkApplyForm({
             </p>
 
             <div className="mt-3 space-y-2">
-              <input
-                value={effectiveVerify === 'sms' ? form.phone : form.email}
-                onChange={(e) =>
-                  setForm((f) =>
-                    effectiveVerify === 'sms' ? { ...f, phone: e.target.value } : { ...f, email: e.target.value }
-                  )
-                }
-                type={effectiveVerify === 'sms' ? 'tel' : 'email'}
-                placeholder={effectiveVerify === 'sms' ? '手机号' : '联系邮箱'}
-                className={inputClass}
-                maxLength={effectiveVerify === 'sms' ? 20 : 200}
-              />
+              {viewer && (effectiveVerify === 'sms' ? form.phone : form.email) ? (
+                <p className="break-all rounded border border-line bg-bg-secondary px-3 py-2 text-sm">
+                  {effectiveVerify === 'sms' ? form.phone : form.email}
+                </p>
+              ) : (
+                <input
+                  value={effectiveVerify === 'sms' ? form.phone : form.email}
+                  onChange={(e) =>
+                    setForm((f) =>
+                      effectiveVerify === 'sms' ? { ...f, phone: e.target.value } : { ...f, email: e.target.value }
+                    )
+                  }
+                  type={effectiveVerify === 'sms' ? 'tel' : 'email'}
+                  placeholder={effectiveVerify === 'sms' ? '手机号' : '联系邮箱'}
+                  className={inputClass}
+                  maxLength={effectiveVerify === 'sms' ? 20 : 200}
+                />
+              )}
               <div className="flex gap-2">
                 <input
                   value={effectiveVerify === 'sms' ? form.smsCode : form.emailCode}

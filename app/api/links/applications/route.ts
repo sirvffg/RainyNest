@@ -47,6 +47,8 @@ export async function GET(req: NextRequest) {
 const submitSchema = z.object({
   name: z.string().min(1, '请填写站点名称').max(100),
   url: z.string().max(300).optional().nullable(),
+  // 友链页面（对方放置本站链接的页面），审核通过后写入反链检测页
+  backlinkUrl: z.string().max(300).optional().nullable(),
   logo: z.string().max(2048).optional().nullable(),
   description: z.string().max(500).optional().nullable(),
   email: z.string().email('邮箱格式不正确').max(200).optional().nullable().or(z.literal('')),
@@ -89,9 +91,11 @@ export async function POST(req: NextRequest) {
     : null;
   const contactVerify = resolveContactVerify(site);
   const requireContact = requiresContactVerification(site);
-  // 「申请需要验证联系方式」开启时，只有账号里该联系方式尚未验证（后台显示未验证）才需要验证码
+  // 「申请需要验证联系方式」开启时，只有账号里该联系方式尚未验证（后台显示未验证）才需要验证码；
+  // 没配置验证通道时只要求填写联系方式，登录用户的账号邮箱 / 手机号即可满足
   const contactTrusted =
     !requireContact ||
+    contactVerify === 'none' ||
     (contactVerify === 'sms' ? Boolean(viewer?.phoneVerified) : Boolean(viewer?.emailVerified));
   const identityVerified = Boolean(viewerId) && contactTrusted;
 
@@ -126,8 +130,10 @@ export async function POST(req: NextRequest) {
   let emailVerified = false;
   let phoneVerified = false;
 
-  // 需要验证联系方式但未配置验证通道时，至少要求填写一种联系方式
-  if (requireContact && contactVerify === 'none' && !contactEmail && !contactPhone) {
+  // 需要验证联系方式但未配置验证通道时，至少要求填写一种可见的联系方式
+  const contactFieldVisible =
+    site.linkApplyEmailField !== 'hidden' || site.linkApplyPhoneField !== 'hidden';
+  if (requireContact && contactVerify === 'none' && contactFieldVisible && !contactEmail && !contactPhone) {
     return NextResponse.json({ error: '请填写联系邮箱或手机号' }, { status: 400 });
   }
 
@@ -143,6 +149,12 @@ export async function POST(req: NextRequest) {
     );
     if (emailError) return NextResponse.json({ error: emailError }, { status: 400 });
     emailVerified = true;
+    // 登录用户验证的就是账号自己的邮箱：验证通过后同步为已验证，下次申请不再要验证码
+    if (viewerId && viewer?.email && email.toLowerCase() === viewer.email.toLowerCase()) {
+      await db.user
+        .update({ where: { id: viewerId }, data: { emailVerified: new Date() } })
+        .catch(() => undefined);
+    }
   }
 
   if (!identityVerified && contactVerify === 'sms') {
@@ -157,11 +169,18 @@ export async function POST(req: NextRequest) {
     );
     if (smsError) return NextResponse.json({ error: smsError }, { status: 400 });
     phoneVerified = true;
+    // 短信验证通过后同步账号手机号验证状态
+    if (viewerId && viewer?.phone && phone === viewer.phone) {
+      await db.user
+        .update({ where: { id: viewerId }, data: { phoneVerified: new Date() } })
+        .catch(() => undefined);
+    }
   }
 
   const result = await createLinkApplication({
     name: parsed.data.name,
     url: parsed.data.url,
+    backlinkUrl: parsed.data.backlinkUrl,
     logo: parsed.data.logo,
     description: parsed.data.description,
     email: contactEmail || null,

@@ -43,7 +43,9 @@ export async function GET() {
   return NextResponse.json({
     enabled: site.linkApplicationEnabled && site.linkSelfSubmissionEnabled,
     fields: {
-      url: pickMode(site.linkApplyUrlField),
+      // 站点地址固定必填
+      url: 'required',
+      backlink: pickMode(site.linkApplyBacklinkField),
       logo: pickMode(site.linkApplyLogoField),
       email: pickMode(site.linkApplyEmailField),
       phone: pickMode(site.linkApplyPhoneField),

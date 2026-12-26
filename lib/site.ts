@@ -2,6 +2,7 @@
 // 前台/插件所有配置读取都走这里，避免每次请求都查库
 import { db } from './prisma';
 import type { SiteSetting } from '@prisma/client';
+import { DEFAULT_DISCOVER_PATHS_TEXT } from './link/discover-paths';
 
 // 默认值（数据库为空 / 首次构建时兜底，保证 build 不炸）
 export const DEFAULT_SITE_SETTING: SiteSetting = {
@@ -37,6 +38,9 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   linkNotifyApplicantOnApprove: true,
   linkNotifyApplicantOnReject: true,
   linkVerifyEnabled: true,
+  linkVerifyCheckReachable: true,
+  linkVerifyDiscoverBacklink: true,
+  linkDiscoverPaths: DEFAULT_DISCOVER_PATHS_TEXT,
   linkVerifyIntervalHours: 24,
   linkVerifyMaxPerRun: 50,
   linkVerifyCheckBacklink: true,
@@ -85,6 +89,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   linkCommentsEnabled: true,
   linkApplyLogoField: 'optional',
   linkApplyUrlField: 'required',
+  linkApplyBacklinkField: 'optional',
   linkApplyEmailField: 'optional',
   linkApplyDescriptionField: 'optional',
   linkApplyFeedField: 'hidden',
@@ -281,6 +286,8 @@ export async function getSiteSetting(): Promise<SiteSetting> {
           ...site,
           reservedUsernames: site.reservedUsernames ?? DEFAULT_SITE_SETTING.reservedUsernames,
           allowedEmailDomains: site.allowedEmailDomains ?? DEFAULT_SITE_SETTING.allowedEmailDomains,
+          // 没配置过（null）时用内置候选路径；管理员显式清空（空串）表示只从首页里找
+          linkDiscoverPaths: site.linkDiscoverPaths ?? DEFAULT_SITE_SETTING.linkDiscoverPaths,
         }
       : DEFAULT_SITE_SETTING;
     g[CACHE_KEY] = { value, at: Date.now() };

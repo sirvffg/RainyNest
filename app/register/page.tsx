@@ -35,9 +35,10 @@ export default async function RegisterPage({
     <RegisterForm
       allowRegister={allowRegister}
       redirect={redirectTarget}
-      smsEnabled={smsEnabled || phoneRequired}
+      smsEnabled={smsEnabled}
       phoneRequired={phoneRequired}
       emailRequired={emailRequired}
+      mailEnabled={mailEnabled}
       agreement={
         allowRegister && site.registerAgreementEnabled
           ? {

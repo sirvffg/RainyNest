@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Crown, Info, Loader2, Lock, Pencil, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Crown, Info, Loader2, Lock, Pencil, ShieldAlert, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
@@ -90,9 +90,19 @@ function UsersContent() {
   const [selected, setSelected] = useState<string[]>([]);
   const [batching, setBatching] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
-  const [sessions, setSessions] = useState<{ id: string; device?: string | null; ip?: string | null; lastActiveAt: string }[]>([]);
-  // 会话 IP 归属地（走系统统一的 /api/geo/ip 批量查询）
-  const [sessionGeo, setSessionGeo] = useState<Record<string, string>>({});
+  const [sessions, setSessions] = useState<
+    {
+      id: string;
+      device?: string | null;
+      ip?: string | null;
+      lastActiveAt: string;
+      expiresAt?: string;
+      /** 会话剩余有效天数（服务端计算，不足一天按一天） */
+      remainingDays?: number;
+      /** 登录 IP 归属地，如「中国 江苏省 苏州市 · 电信」 */
+      location?: string | null;
+    }[]
+  >([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [form, setForm] = useState({
     username: '',
@@ -280,27 +290,11 @@ function UsersContent() {
     setDetailUser(user);
     setDetailTab(detailTabs[0]?.key ?? '');
     setLoadingSessions(true);
-    setSessionGeo({});
     try {
       const res = await fetch(`/api/console/users/${user.id}/sessions`);
       const d = await res.json();
       const list = Array.isArray(d?.list) ? d.list : [];
       setSessions(list);
-
-      // 批量补归属地，失败不影响会话列表展示
-      const ips = [...new Set(list.map((s: { ip?: string | null }) => s.ip).filter(Boolean))] as string[];
-      if (ips.length > 0) {
-        fetch(`/api/geo/ip?ips=${encodeURIComponent(ips.join(','))}`)
-          .then((r) => (r.ok ? r.json() : { list: [] }))
-          .then((data: { list?: { ip: string; location: string | null }[] }) => {
-            const map: Record<string, string> = {};
-            for (const item of data?.list ?? []) {
-              if (item?.ip && item.location) map[item.ip] = item.location;
-            }
-            setSessionGeo(map);
-          })
-          .catch(() => {});
-      }
     } catch {
       setSessions([]);
     }
@@ -467,24 +461,36 @@ function UsersContent() {
                             </div>
                           </div>
                         </td>
-                        <td className="max-w-[220px] px-4 py-3 text-xs text-fg-muted">
-                          <span className="inline-flex items-center gap-1" title={user.emailVerified ? '邮箱已验证' : '邮箱未验证'}>
+                        <td className="max-w-[220px] px-4 py-3 text-xs">
+                          <span
+                            className={`inline-flex items-center gap-1 ${user.email && !user.emailVerified ? 'text-red-500' : 'text-fg-muted'}`}
+                            title={user.emailVerified ? '邮箱已验证' : '邮箱未验证'}
+                          >
                             <span className="truncate">{user.email || '-'}</span>
                             {user.email ? (
-                              <ShieldCheck
-                                className={`h-3 w-3 shrink-0 ${user.emailVerified ? 'text-emerald-500' : 'text-fg-muted/40'}`}
-                              />
+                              user.emailVerified ? (
+                                <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-500" />
+                              ) : (
+                                <ShieldAlert className="h-3 w-3 shrink-0 text-red-500" />
+                              )
                             ) : null}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-xs text-fg-muted">
+                        <td className="px-4 py-3 text-xs">
                           {user.phone ? (
-                            <span className="inline-flex items-center gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 ${user.phoneVerified ? 'text-fg-muted' : 'text-red-500'}`}
+                              title={user.phoneVerified ? '手机号已验证' : '手机号未验证'}
+                            >
                               {user.phone}
-                              {user.phoneVerified ? <ShieldCheck className="h-3 w-3 text-emerald-500" /> : null}
+                              {user.phoneVerified ? (
+                                <ShieldCheck className="h-3 w-3 text-emerald-500" />
+                              ) : (
+                                <ShieldAlert className="h-3 w-3 text-red-500" />
+                              )}
                             </span>
                           ) : (
-                            '-'
+                            <span className="text-fg-muted">-</span>
                           )}
                         </td>
                         <td className="px-4 py-3">
@@ -645,11 +651,25 @@ function UsersContent() {
               <p><span className="text-fg-muted">用户名：</span>{detailUser.username}</p>
               <p>
                 <span className="text-fg-muted">邮箱：</span>
-                {detailUser.email ? `${detailUser.email}${detailUser.emailVerified ? ' 已验证' : ' 未验证'}` : '-'}
+                {detailUser.email ? (
+                  <span className={detailUser.emailVerified ? '' : 'text-red-500'}>
+                    {detailUser.email}
+                    {detailUser.emailVerified ? ' 已验证' : ' 未验证'}
+                  </span>
+                ) : (
+                  '-'
+                )}
               </p>
               <p>
                 <span className="text-fg-muted">手机号：</span>
-                {detailUser.phone ? `${detailUser.phone}${detailUser.phoneVerified ? ' 已验证' : ' 未验证'}` : '-'}
+                {detailUser.phone ? (
+                  <span className={detailUser.phoneVerified ? '' : 'text-red-500'}>
+                    {detailUser.phone}
+                    {detailUser.phoneVerified ? ' 已验证' : ' 未验证'}
+                  </span>
+                ) : (
+                  '-'
+                )}
               </p>
               <p><span className="text-fg-muted">状态：</span>{statusBadge(detailUser.status).text}</p>
               <p>
@@ -696,11 +716,12 @@ function UsersContent() {
                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2 text-xs">
                       <span>
                         {s.device || '未知设备'} · {s.ip || '-'}
-                        {s.ip && sessionGeo[s.ip] && (
-                          <span className="text-fg-muted"> · {sessionGeo[s.ip]}</span>
-                        )}
+                        {s.location && <span className="text-fg-muted"> · {s.location}</span>}
                       </span>
-                      <span className="text-fg-muted">{fmtDateTime(s.lastActiveAt)}</span>
+                      <span className="text-fg-muted">
+                        {fmtDateTime(s.lastActiveAt)}
+                        {typeof s.remainingDays === 'number' && ` · 剩余 ${s.remainingDays} 天`}
+                      </span>
                     </li>
                   ))}
                 </ul>

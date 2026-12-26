@@ -13,6 +13,8 @@ const reviewSchema = z.object({
   groupId: z.string().nullable().optional(),
   name: z.string().max(100).optional(),
   url: z.string().max(2048).optional(),
+  // 审核时补填 / 修正友链页面（写入反链检测页）
+  backlinkUrl: z.string().max(2048).optional(),
   note: z.string().max(300).optional(),
 });
 
@@ -37,6 +39,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       groupId: parsed.data.groupId ?? null,
       name: parsed.data.name,
       url: parsed.data.url,
+      backlinkUrl: parsed.data.backlinkUrl,
     });
     if (!result.ok) return NextResponse.json({ error: result.message }, { status: result.code });
     revalidatePath('/', 'layout');

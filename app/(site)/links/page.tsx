@@ -54,7 +54,9 @@ export default async function LinksPage() {
     applicationEnabled = site.linkApplicationEnabled && site.linkSelfSubmissionEnabled;
     commentsEnabled = site.linkCommentsEnabled;
     applyFields = {
-      url: pickMode(site.linkApplyUrlField),
+      // 站点地址固定必填
+      url: 'required',
+      backlink: pickMode(site.linkApplyBacklinkField),
       logo: pickMode(site.linkApplyLogoField),
       email: pickMode(site.linkApplyEmailField),
       phone: pickMode(site.linkApplyPhoneField),

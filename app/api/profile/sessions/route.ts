@@ -2,6 +2,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { auth } from '@/lib/auth';
 import { listSessions, revokeAllSessions, revokeSession } from '@/lib/session-store';
+import { lookupIp } from '@/lib/geo/ip';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,14 @@ export async function GET() {
 
   const currentToken = session.user.sessionToken;
   const list = await listSessions(session.user.id, currentToken);
-  return NextResponse.json({ list });
+  // 补充登录 IP 归属地（本地 ip2region 库，进程内有缓存）
+  const withLocation = await Promise.all(
+    list.map(async (item) => ({
+      ...item,
+      location: item.ip ? (await lookupIp(item.ip)).location : null,
+    }))
+  );
+  return NextResponse.json({ list: withLocation });
 }
 
 // 下线指定设备；不传 sessionId 则下线除当前设备外的全部设备

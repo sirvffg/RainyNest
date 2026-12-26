@@ -5,6 +5,8 @@ import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { checkLink } from '@/lib/link/verify';
+import { discoverBacklinkPage } from '@/lib/link/backlink';
+import { parseDiscoverPaths } from '@/lib/link/discover-paths';
 
 const verifySchema = z.object({
   ids: z.array(z.string().min(1)).max(50).optional(),
@@ -38,33 +40,75 @@ export async function POST(req: NextRequest) {
     where: all ? { status: 'PUBLISHED' } : { id: { in: ids } },
     orderBy: [{ checkedAt: 'asc' }],
     take: MAX_MANUAL,
-    select: { id: true, url: true, backlinkScanUrl: true },
+    select: { id: true, url: true, backlinkScanUrl: true, backlinkState: true },
   });
 
   const site = await getSiteSetting();
   let accessible = 0;
   let inaccessible = 0;
+  // 自动寻找友链页只在指定链接时做（单条请求量可控），全量检测交给定时任务
+  let discovered = 0;
 
   for (const link of targets) {
     const result = await checkLink(link.url, {
-      backlinkScanUrl: link.backlinkScanUrl,
+      // 后台关闭「检测站点可达性」时手动检测同样跳过可达性
+      checkReachable: site.linkVerifyCheckReachable,
+      backlinkScanUrl: site.linkVerifyCheckBacklink ? link.backlinkScanUrl : null,
       siteUrl: site.url,
     });
+
+    let scanUrl = link.backlinkScanUrl;
+    let backlinkState = result.backlinkState;
+    let backlinkMatchedUrl = result.backlinkMatchedUrl;
+
+    // 没填友链页或原页面失效时，自动在对方站点寻找友链页
+    if (
+      !all &&
+      discovered < 5 &&
+      site.linkVerifyDiscoverBacklink &&
+      (!scanUrl || backlinkState === 'FAILED' || backlinkState === 'MISSING')
+    ) {
+      discovered += 1;
+      const found = await discoverBacklinkPage(link.url, site.url, {
+        deadline: Date.now() + 20_000,
+        maxCandidates: 8,
+        timeoutMs: 5000,
+        paths: parseDiscoverPaths(site.linkDiscoverPaths),
+      });
+      if (found) {
+        scanUrl = found.scanUrl;
+        backlinkState = 'FOUND';
+        backlinkMatchedUrl = found.matchedUrl;
+      } else if (!scanUrl) {
+        backlinkState = 'NOT_CONFIGURED';
+        backlinkMatchedUrl = null;
+      }
+    }
+
     await db.link.update({
       where: { id: link.id },
       data: {
-        checkState: result.checkState,
-        checkStatusCode: result.statusCode,
-        checkFinalUrl: result.finalUrl,
-        checkError: result.error,
+        ...(result.reachableChecked
+          ? {
+              checkState: result.checkState ?? 'INACCESSIBLE',
+              checkStatusCode: result.statusCode,
+              checkFinalUrl: result.finalUrl,
+              checkError: result.error,
+            }
+          : {}),
         checkedAt: new Date(),
-        backlinkState: result.backlinkState,
-        backlinkMatchedUrl: result.backlinkMatchedUrl,
-        backlinkCheckedAt: link.backlinkScanUrl ? new Date() : null,
+        ...(site.linkVerifyCheckBacklink
+          ? {
+              backlinkScanUrl: scanUrl || null,
+              backlinkState,
+              backlinkMatchedUrl,
+              backlinkCheckedAt: scanUrl ? new Date() : null,
+            }
+          : {}),
       },
     });
     if (result.checkState === 'ACCESSIBLE') accessible += 1;
-    else inaccessible += 1;
+    else if (result.checkState === 'INACCESSIBLE') inaccessible += 1;
   }
 
   return NextResponse.json({

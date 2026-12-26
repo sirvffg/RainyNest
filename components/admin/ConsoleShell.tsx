@@ -142,6 +142,7 @@ const ROLE_LABELS: Record<string, string> = {
   author: '作者',
   contributor: '投稿者',
   reader: '读者',
+  'link-owner': '友链管理',
 };
 
 const POST_LIST_ROUTES = new Set(['/console/posts', '/console/posts/article']);
