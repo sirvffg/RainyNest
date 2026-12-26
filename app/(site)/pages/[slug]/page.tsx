@@ -12,7 +12,7 @@ import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
 import HtmlPageFrame from '@/components/site/HtmlPageFrame';
 import CommentSection from '@/components/comment/CommentSection';
 import type { CommentPage } from '@/lib/comment/types';
-import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { getCommentConfig, buildPublicCommentConfig, isCommentsEnabled } from '@/lib/comment/config';
 import { loadCommentPage } from '@/lib/comment/query';
 import { renderPageWidgets } from '@/lib/widgets/page-widgets';
 
@@ -79,13 +79,14 @@ export default async function CustomPage({ params }: Props) {
 
   // 页面评论区：首屏只取公开评论（SEO），登录态与私密评论由客户端再次拉取
   const commentConfig = await getCommentConfig();
+  const commentsEnabled = await isCommentsEnabled();
   let initialComments: CommentPage = {
     list: [],
     total: 0,
     page: 1,
     pageSize: commentConfig.pageSize,
     totalPages: 1,
-    config: buildPublicCommentConfig(commentConfig, null),
+    config: buildPublicCommentConfig(commentConfig, null, commentsEnabled),
     viewer: { loggedIn: false, canManage: false },
   };
   if (page.allowComment) {
@@ -93,13 +94,13 @@ export default async function CustomPage({ params }: Props) {
       const loaded = await loadCommentPage({ pageId: page.id }, commentConfig, { canManage: false }, 1);
       initialComments = {
         ...loaded,
-        config: buildPublicCommentConfig(commentConfig, null),
+        config: buildPublicCommentConfig(commentConfig, null, commentsEnabled),
         viewer: { loggedIn: false, canManage: false },
       };
     } catch { /* 评论读取失败不影响页面 */ }
   }
 
-  const commentsNode = page.allowComment ? (
+  const commentsNode = page.allowComment && commentsEnabled ? (
     <section className="anim-fade-in mt-12 space-y-6 border-t border-line pt-8">
       <h2 className="text-lg font-semibold">评论</h2>
       <CommentSection pageId={page.id} allowComment initial={initialComments} />

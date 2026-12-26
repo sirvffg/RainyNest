@@ -147,6 +147,8 @@ export default function CommentSection({
 
   const config = data.config;
   const viewer = data.viewer;
+  // 全站评论总开关关闭：整个评论区不渲染（老页面缓存也能立即隐藏）
+  if (config.commentsEnabled === false) return null;
 
   return (
     <div ref={sectionRef} className="space-y-6">

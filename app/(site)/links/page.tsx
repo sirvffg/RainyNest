@@ -12,11 +12,11 @@ import CommentSection from '@/components/comment/CommentSection';
 import { resolveSystemTemplate, type LinksTemplateProps } from '@/lib/theme/templates';
 import { getSiteSetting } from '@/lib/site';
 import { auth } from '@/lib/auth';
-import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { getCommentConfig, buildPublicCommentConfig, isCommentsEnabled } from '@/lib/comment/config';
 import { loadCommentPage } from '@/lib/comment/query';
 import type { CommentPage } from '@/lib/comment/types';
 import { COMMENT_TARGETS } from '@/lib/comment/targets';
-import { resolveContactVerify } from '@/lib/link/application';
+import { resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
 
 export const revalidate = 300;
 
@@ -35,7 +35,8 @@ export default async function LinksPage() {
   let applyFields: LinkApplyFields = DEFAULT_APPLY_FIELDS;
   let contactVerify: ApplyContactVerify = 'none';
   let requireLogin = false;
-  let viewer: { email: string; phone: string } | null = null;
+  let requireContact = false;
+  let viewer: { email: string; phone: string; emailVerified: boolean; phoneVerified: boolean } | null = null;
 
   const pickMode = (value: string): ApplyFieldMode =>
     value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional';
@@ -43,12 +44,17 @@ export default async function LinksPage() {
   try {
     const [groups, rows, site] = await Promise.all([
       db.linkGroup.findMany({ orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] }),
-      db.link.findMany({ where: { status: 'PUBLISHED' }, orderBy: { order: 'asc' } }),
+      db.link.findMany({
+        where: { status: 'PUBLISHED' },
+        // 精选友链排在最前 其余按自定义顺序
+        orderBy: [{ featured: 'desc' }, { order: 'asc' }],
+      }),
       getSiteSetting(),
     ]);
     applicationEnabled = site.linkApplicationEnabled && site.linkSelfSubmissionEnabled;
     commentsEnabled = site.linkCommentsEnabled;
     applyFields = {
+      url: pickMode(site.linkApplyUrlField),
       logo: pickMode(site.linkApplyLogoField),
       email: pickMode(site.linkApplyEmailField),
       phone: pickMode(site.linkApplyPhoneField),
@@ -58,14 +64,20 @@ export default async function LinksPage() {
     contactVerify = resolveContactVerify(site);
     pageTitle = site.linkPageTitle || '链接';
     requireLogin = site.linkApplyRequireLogin;
-    // 登录用户申请时直接带出账号邮箱 / 手机号，免联系方式验证码
+    requireContact = requiresContactVerification(site);
+    // 登录用户申请时直接带出账号邮箱 / 手机号，已验证过的联系方式免验证码（未验证的才需要验证）
     const session = await auth();
     if (session?.user?.id) {
       const user = await db.user.findUnique({
         where: { id: session.user.id },
-        select: { email: true, phone: true },
+        select: { email: true, phone: true, emailVerified: true, phoneVerified: true },
       });
-      viewer = { email: user?.email ?? '', phone: user?.phone ?? '' };
+      viewer = {
+        email: user?.email ?? '',
+        phone: user?.phone ?? '',
+        emailVerified: Boolean(user?.emailVerified),
+        phoneVerified: Boolean(user?.phoneVerified),
+      };
     }
     links = rows;
     const known = new Set(groups.map((group) => group.id));
@@ -86,14 +98,15 @@ export default async function LinksPage() {
 
   // 友链留言区：挂在 links 这个评论挂载点上，首屏带上公开评论（SEO）
   let commentsNode: React.ReactNode = null;
-  if (commentsEnabled) {
+  const globalCommentsEnabled = await isCommentsEnabled();
+  if (commentsEnabled && globalCommentsEnabled) {
     const commentConfig = await getCommentConfig();
     let initialComments: CommentPage;
     try {
       const loaded = await loadCommentPage({ targetKey: 'links' }, commentConfig, { canManage: false }, 1);
       initialComments = {
         ...loaded,
-        config: buildPublicCommentConfig(commentConfig, null),
+        config: buildPublicCommentConfig(commentConfig, null, globalCommentsEnabled),
         viewer: { loggedIn: false, canManage: false },
       };
     } catch {
@@ -103,7 +116,7 @@ export default async function LinksPage() {
         page: 1,
         pageSize: commentConfig.pageSize,
         totalPages: 1,
-        config: buildPublicCommentConfig(commentConfig, null),
+        config: buildPublicCommentConfig(commentConfig, null, globalCommentsEnabled),
         viewer: { loggedIn: false, canManage: false },
       };
     }
@@ -163,6 +176,7 @@ export default async function LinksPage() {
           fields={applyFields}
           verify={contactVerify}
           requireLogin={requireLogin}
+          requireContact={requireContact}
           viewer={viewer}
         />
         {commentsNode}
@@ -188,6 +202,7 @@ export default async function LinksPage() {
         fields={applyFields}
         verify={contactVerify}
         requireLogin={requireLogin}
+        requireContact={requireContact}
         viewer={viewer}
       />
       {commentsNode}

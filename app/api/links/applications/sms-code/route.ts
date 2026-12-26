@@ -8,13 +8,14 @@ import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { normalizePhone, sendSms } from '@/lib/sms';
 import { issueSmsCode, LINK_SMS_COOKIE, LINK_SMS_TTL_SECONDS } from '@/lib/link/sms-code';
+import { resolveContactVerify } from '@/lib/link/application';
 
 export async function POST(req: NextRequest) {
   const site = await getSiteSetting();
   if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) {
     return NextResponse.json({ error: '友链申请暂未开放' }, { status: 403 });
   }
-  if (site.linkApplyContactVerify !== 'sms') {
+  if (resolveContactVerify(site) !== 'sms') {
     return NextResponse.json({ error: '未开启联系方式短信验证' }, { status: 403 });
   }
   if (!site.smsEnabled || site.smsProvider === 'none') {

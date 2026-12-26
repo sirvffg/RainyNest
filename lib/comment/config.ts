@@ -142,12 +142,20 @@ export function canUploadCommentImage(config: CommentConfig, viewer: Viewer): bo
   return config.uploadAnonymous;
 }
 
+/** 全站评论总开关（站点设置 commentsEnabled，未配置时按开启处理） */
+export async function isCommentsEnabled(): Promise<boolean> {
+  const site = await getSiteSetting();
+  return site.commentsEnabled !== false;
+}
+
 /** 生成前端可见配置 */
 export function buildPublicCommentConfig(
   config: CommentConfig,
-  viewer: Viewer
+  viewer: Viewer,
+  commentsEnabled = true
 ): PublicCommentConfig {
   return {
+    commentsEnabled,
     allowAnonymous: config.allowAnonymous,
     pageSize: config.pageSize,
     replyPageSize: config.replyPageSize,

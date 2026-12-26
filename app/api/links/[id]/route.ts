@@ -17,6 +17,7 @@ const putSchema = z.object({
   groupId: z.string().optional().nullable(),
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
+  featured: z.boolean().optional(),
   backlinkScanUrl: z.string().optional().nullable(),
   rssUrl: z.string().optional().nullable(),
 });
@@ -88,6 +89,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
       groupId,
       order: data.order ?? existing.order,
       status: data.status ?? existing.status,
+      featured: data.featured ?? existing.featured,
       backlinkScanUrl: nextBacklink,
       rssUrl: nextRss,
       ...(nextRss !== existing.rssUrl

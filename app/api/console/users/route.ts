@@ -14,6 +14,7 @@ const userSelect = {
   username: true,
   displayName: true,
   email: true,
+  emailVerified: true,
   phone: true,
   phoneVerified: true,
   avatar: true,

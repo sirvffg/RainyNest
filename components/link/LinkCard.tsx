@@ -1,5 +1,5 @@
 // components/link/LinkCard.tsx — 友链卡片
-import { Globe, ArrowUpRight } from 'lucide-react';
+import { Globe, ArrowUpRight, Star } from 'lucide-react';
 
 export interface LinkCardData {
   id: string;
@@ -7,6 +7,8 @@ export interface LinkCardData {
   url: string;
   logo: string | null;
   description: string | null;
+  /** 精选友链：排序优先并显示精选标识 */
+  featured?: boolean;
 }
 
 export default function LinkCard({ link }: { link: LinkCardData }) {
@@ -15,8 +17,14 @@ export default function LinkCard({ link }: { link: LinkCardData }) {
       href={link.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="group flex items-start gap-3 rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/40 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99]"
+      className="group relative flex items-start gap-3 rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/40 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99]"
     >
+      {link.featured && (
+        <span className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+          <Star className="h-3 w-3 fill-current" />
+          精选
+        </span>
+      )}
       {link.logo ? (
         <img
           src={link.logo}

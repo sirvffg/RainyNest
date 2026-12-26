@@ -130,7 +130,7 @@ export default async function BlogPostPage({ params }: Props) {
     const loaded = await loadCommentPage({ postId: post.id }, commentConfig, { canManage: false }, 1);
     initialComments = {
       ...loaded,
-      config: buildPublicCommentConfig(commentConfig, null),
+      config: buildPublicCommentConfig(commentConfig, null, site.commentsEnabled !== false),
       viewer: { loggedIn: false, canManage: false },
     };
   } catch {
@@ -140,7 +140,7 @@ export default async function BlogPostPage({ params }: Props) {
       page: 1,
       pageSize: commentConfig.pageSize,
       totalPages: 1,
-      config: buildPublicCommentConfig(commentConfig, null),
+      config: buildPublicCommentConfig(commentConfig, null, site.commentsEnabled !== false),
       viewer: { loggedIn: false, canManage: false },
     };
   }
@@ -219,7 +219,7 @@ export default async function BlogPostPage({ params }: Props) {
     slots: {
       tocMobile: <TableOfContents html={html} variant="mobile" />,
       tocDesktop: <TableOfContents html={html} variant="desktop" />,
-      comments: commentWidgetHtml ? (
+      comments: !site.commentsEnabled ? null : commentWidgetHtml ? (
         <div className="anim-fade-in" dangerouslySetInnerHTML={{ __html: commentWidgetHtml }} />
       ) : (
         <div className="space-y-6">

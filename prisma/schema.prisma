@@ -52,6 +52,7 @@ model User {
   attachments    Attachment[]
   usernameHistory UsernameHistory[]
   notifications  Notification[]
+  links          Link[]
 
   @@index([username])
   @@index([email])
@@ -595,6 +596,10 @@ model Link {
   groupId     String?
   order       Int        @default(0)
   status      String     @default("PUBLISHED")
+  // 精选友链：前台排序优先并显示精选标识
+  featured    Boolean    @default(false)
+  // 归属用户：由友链申请审核通过时绑定，用户可在个人中心维护自己的友链
+  ownerUserId String?
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
 
@@ -623,7 +628,10 @@ model Link {
 
   feedItems LinkFeedItem[]
 
+  owner   User?      @relation(fields: [ownerUserId], references: [id], onDelete: SetNull)
   group LinkGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+
+  @@index([ownerUserId])
 }
 
 model LinkFeedItem {
@@ -655,6 +663,8 @@ model LinkApplication {
   emailVerified Boolean @default(false) // 联系方式是否通过邮箱验证码验证
   phone         String?
   phoneVerified Boolean @default(false) // 联系方式是否通过短信验证码验证
+  // 提交申请时已登录的用户（审核通过优先按此绑定友链归属，避免被填写的联系邮箱冒名）
+  applicantUserId String?
   feedUrls    String?
   status      String   @default("PENDING") // PENDING | APPROVED | REJECTED
   source      String   @default("FORM") // FORM | ADMIN
@@ -733,6 +743,8 @@ model SiteSetting {
 
   allowRegister      Boolean @default(false)
   commentModeration  Boolean @default(true)
+  // 全站评论总开关：关闭后前台只读展示历史评论 发表评论 评论验证码与评论图片上传一律拒绝
+  commentsEnabled    Boolean @default(true)
   enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
 
@@ -742,6 +754,7 @@ model SiteSetting {
   linkApplicationCapacity Int     @default(100)
   linkSelfSubmissionEnabled Boolean @default(true) // 允许访客自助提交申请
   linkApplyRequireLogin   Boolean @default(false)  // 申请友链需要先登录
+  linkApplyRequireContact Boolean @default(false)  // 申请需要验证联系方式（与上项互斥 登录优先）
   linkApplyCaptchaEnabled Boolean @default(true)   // 友链申请是否启用人机验证（受全站总开关约束）
   linkApplicationNotify   Boolean @default(true)   // 新申请通知站长
   linkNotifyApplicantOnApprove Boolean @default(true) // 审核通过通知申请人
@@ -808,12 +821,13 @@ model SiteSetting {
   linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区
   // 前台申请表单字段：hidden 不显示 | optional 选填 | required 必填
   linkApplyLogoField        String @default("optional")
+  linkApplyUrlField         String @default("required")  // 友链地址（站点网址）三态
   linkApplyEmailField       String @default("optional")
-  linkApplyEmailVerify      Boolean @default(false) // 旧字段，保留兼容；新逻辑读 linkApplyContactVerify
+  linkApplyEmailVerify      Boolean @default(false) // 旧字段，保留兼容；联系方式验证现由 linkApplyRequireContact 控制
   linkApplyDescriptionField String @default("optional")
   linkApplyFeedField        String @default("hidden")
   linkApplyPhoneField       String @default("hidden")  // 手机号字段三态
-  linkApplyContactVerify    String @default("none")    // none 不验证 | email 邮箱验证码 | sms 短信验证码
+  linkApplyContactVerify    String @default("none")    // 旧字段，保留兼容；验证方式现由 linkApplyRequireContact 开启后自动选择通道
 
   // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
   usernameHistoryKeepDays Int @default(10)

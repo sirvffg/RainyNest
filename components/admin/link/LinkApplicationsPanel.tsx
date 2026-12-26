@@ -79,16 +79,25 @@ function ApplicationDetailCard({ app }: { app: Application }) {
           <span className="h-10 w-10 shrink-0 rounded bg-bg" />
         )}
         <div className="min-w-0">
-          <a
-            href={app.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex max-w-full items-center gap-1 text-sm font-medium transition-colors duration-200 hover:text-primary"
-          >
-            <span className="truncate">{app.name}</span>
-            <ExternalLink className="h-3 w-3 shrink-0 text-fg-muted" />
-          </a>
-          <p className="mt-0.5 break-all text-xs text-fg-muted">{app.url}</p>
+          {app.url ? (
+            <>
+              <a
+                href={app.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex max-w-full items-center gap-1 text-sm font-medium transition-colors duration-200 hover:text-primary"
+              >
+                <span className="truncate">{app.name}</span>
+                <ExternalLink className="h-3 w-3 shrink-0 text-fg-muted" />
+              </a>
+              <p className="mt-0.5 break-all text-xs text-fg-muted">{app.url}</p>
+            </>
+          ) : (
+            <p className="text-sm font-medium">
+              {app.name}
+              <span className="ml-1.5 text-xs text-fg-muted">未填写友链地址</span>
+            </p>
+          )}
           {app.description && (
             <p className="mt-1.5 line-clamp-3 text-xs text-fg-muted">{app.description}</p>
           )}

@@ -123,6 +123,7 @@ const settingSchema = z
     email: z.string().optional().nullable(),
     allowRegister: z.boolean().optional(),
     commentModeration: z.boolean().optional(),
+    commentsEnabled: z.boolean().optional(),
     // 评论功能配置（对象形式提交，服务端归一化后存为 JSON 文本）
     commentConfig: z.record(z.unknown()).optional(),
     enableRss: z.boolean().optional(),
@@ -136,6 +137,7 @@ const settingSchema = z
     linkApplicationCapacity: z.number().int().min(1).max(10000).optional(),
     linkSelfSubmissionEnabled: z.boolean().optional(),
     linkApplyRequireLogin: z.boolean().optional(),
+    linkApplyRequireContact: z.boolean().optional(),
     linkApplicationNotify: z.boolean().optional(),
     linkNotifyApplicantOnApprove: z.boolean().optional(),
     linkNotifyApplicantOnReject: z.boolean().optional(),
@@ -198,6 +200,7 @@ const settingSchema = z
     virusScanRequired: z.boolean().optional(),
     virusScanTimeoutMs: z.number().int().min(1000).max(60000).optional(),
     linkApplyLogoField: z.enum(['hidden', 'optional', 'required']).optional(),
+    linkApplyUrlField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyEmailField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyDescriptionField: z.enum(['hidden', 'optional', 'required']).optional(),
     linkApplyFeedField: z.enum(['hidden', 'optional', 'required']).optional(),

@@ -16,6 +16,7 @@ import {
   getCommentConfig,
   buildPublicCommentConfig,
   isCaptchaRequired,
+  isCommentsEnabled,
 } from '@/lib/comment/config';
 import { CAPTCHA_COOKIE, verifyCaptchaToken, verifyTurnstile } from '@/lib/comment/captcha';
 import { resolveClientIp } from '@/lib/comment/ip';
@@ -60,11 +61,12 @@ export async function GET(req: NextRequest) {
     const session = await auth();
     const viewer = viewerOf(session, readGuestHash(req.cookies.get(GUEST_COOKIE)?.value));
     const config = await getCommentConfig();
+    const commentsEnabled = await isCommentsEnabled();
     const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
     const result = await loadCommentPage(target, config, viewer, page);
     return NextResponse.json({
       ...result,
-      config: buildPublicCommentConfig(config, session?.user),
+      config: buildPublicCommentConfig(config, session?.user, commentsEnabled),
       viewer: {
         loggedIn: Boolean(viewer.id),
         name: session?.user?.name ?? null,
@@ -202,6 +204,10 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   const config = await getCommentConfig();
   const site = await getSiteSetting();
+  // 全站评论总开关：关闭后一律拒绝，不能只靠前台隐藏表单
+  if (site.commentsEnabled === false) {
+    return NextResponse.json({ error: '评论功能已关闭' }, { status: 403 });
+  }
   const ip = resolveClientIp(req.headers, site) || '127.0.0.1';
 
   // 频率限制：匿名更严格

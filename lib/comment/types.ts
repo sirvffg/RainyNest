@@ -172,6 +172,8 @@ export interface CommentPage {
 
 /** 下发给前端的配置（不含任何密钥） */
 export interface PublicCommentConfig {
+  /** 全站评论总开关：关闭后前台只读展示历史评论 不再显示表单 */
+  commentsEnabled: boolean;
   allowAnonymous: boolean;
   pageSize: number;
   replyPageSize: number;

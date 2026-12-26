@@ -15,7 +15,9 @@ interface ApplyConfig {
   fields: LinkApplyFields;
   verify: ApplyContactVerify;
   requireLogin: boolean;
-  viewer: { email: string; phone: string } | null;
+  /** 申请需要验证联系方式（登录用户同样需要验证） */
+  requireContact?: boolean;
+  viewer: { email: string; phone: string; emailVerified: boolean; phoneVerified: boolean } | null;
 }
 
 export default function LinkApplyLauncher() {
@@ -91,6 +93,7 @@ export default function LinkApplyLauncher() {
               fields={config.fields}
               verify={config.verify}
               requireLogin={config.requireLogin}
+              requireContact={config.requireContact === true}
               viewer={config.viewer}
             />
           )}

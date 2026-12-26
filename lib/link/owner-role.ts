@@ -1,0 +1,56 @@
+// lib/link/owner-role.ts — 友链归属用户的角色与权限（内置角色「友链管理」）
+// 该角色只授予「管理自己的友链」权限，用于友链申请审核通过后自动建号的申请人
+import { db } from '@/lib/prisma';
+
+/** 管理自己的友链（个人中心友链管理） */
+export const LINK_SELF_MANAGE = 'link:self:manage';
+/** 内置角色名：友链管理 */
+export const LINK_OWNER_ROLE = 'link-owner';
+
+let ensuring: Promise<void> | null = null;
+
+/** 确保内置权限与角色存在（幂等，进程内只执行一次） */
+export function ensureLinkOwnerRole(): Promise<void> {
+  if (!ensuring) {
+    ensuring = (async () => {
+      const permission = await db.permission.upsert({
+        where: { name: LINK_SELF_MANAGE },
+        update: { displayName: '管理自己的友链', group: '内容' },
+        create: { name: LINK_SELF_MANAGE, displayName: '管理自己的友链', group: '内容' },
+      });
+      const role = await db.role.upsert({
+        where: { name: LINK_OWNER_ROLE },
+        update: {},
+        create: {
+          name: LINK_OWNER_ROLE,
+          displayName: '友链管理',
+          description: '可维护自己提交并通过审核的友链',
+          builtIn: true,
+          forbidConsole: true,
+        },
+      });
+      await db.rolePermission.upsert({
+        where: { roleId_permissionId: { roleId: role.id, permissionId: permission.id } },
+        update: {},
+        create: { roleId: role.id, permissionId: permission.id },
+      });
+    })().catch((err) => {
+      // 失败后允许下次重试
+      ensuring = null;
+      throw err;
+    });
+  }
+  return ensuring;
+}
+
+/** 给用户追加「友链管理」角色（不改动其它角色） */
+export async function grantLinkOwnerRole(userId: string): Promise<void> {
+  await ensureLinkOwnerRole();
+  const role = await db.role.findUnique({ where: { name: LINK_OWNER_ROLE }, select: { id: true } });
+  if (!role) return;
+  await db.userRole.upsert({
+    where: { userId_roleId: { userId, roleId: role.id } },
+    update: {},
+    create: { userId, roleId: role.id },
+  });
+}

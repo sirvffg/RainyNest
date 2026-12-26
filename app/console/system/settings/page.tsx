@@ -92,13 +92,6 @@ const APPLY_FIELD_MODES = [
   { value: 'required', label: '必填' },
 ];
 
-// 联系方式验证方式：不验证 / 邮箱验证码 / 短信验证码
-const CONTACT_VERIFY_MODES = [
-  { value: 'none', label: '不验证' },
-  { value: 'email', label: '邮箱验证码' },
-  { value: 'sms', label: '短信验证码' },
-];
-
 // 未完成验证账号的限制模式
 const UNVERIFIED_RESTRICTIONS = [
   { value: 'none', label: '不限制' },
@@ -657,7 +650,7 @@ function SettingsContent() {
     );
   }
 
-  function toggleRow(key: string, label: string, hint?: string) {
+  function toggleRow(key: string, label: string, hint?: string, onToggle?: (value: boolean) => void) {
     return (
       <label
         key={key}
@@ -667,7 +660,11 @@ function SettingsContent() {
           <span className="block text-sm">{label}</span>
           {hint && <span className="mt-0.5 block text-xs text-fg-muted">{hint}</span>}
         </span>
-        <Toggle checked={Boolean(settings[key])} onChange={(v) => set(key, v)} label={label} />
+        <Toggle
+          checked={Boolean(settings[key])}
+          onChange={(v) => (onToggle ? onToggle(v) : set(key, v))}
+          label={label}
+        />
       </label>
     );
   }
@@ -1087,7 +1084,24 @@ function SettingsContent() {
                     <>
                       <p className="pt-2 text-sm font-medium">提交</p>
                       {toggleRow('linkSelfSubmissionEnabled', '允许访客自助提交', '关闭后仅管理员可添加友链 访客申请接口一并拒绝')}
-                      {toggleRow('linkApplyRequireLogin', '申请需要登录', '开启后未登录访客只看到登录入口 登录用户免填写邮箱与短信验证码')}
+                      {toggleRow(
+                        'linkApplyRequireLogin',
+                        '申请需要登录',
+                        '开启后未登录访客只看到登录入口 登录用户免填写邮箱与短信验证码',
+                        (v) => {
+                          set('linkApplyRequireLogin', v);
+                          if (v) set('linkApplyRequireContact', false);
+                        }
+                      )}
+                      {toggleRow(
+                        'linkApplyRequireContact',
+                        '申请需要验证联系方式',
+                        '开启后所有申请人（含已登录）都要完成联系方式验证码 优先邮箱验证码 未开启邮件通道时用短信验证码 与「申请需要登录」互斥',
+                        (v) => {
+                          set('linkApplyRequireContact', v);
+                          if (v) set('linkApplyRequireLogin', false);
+                        }
+                      )}
                       {toggleRow('linkApplyCaptchaEnabled', '友链申请人机验证', '受「安全验证」总开关约束 总开关关闭时此开关不生效')}
                       {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
                       {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
@@ -1100,17 +1114,12 @@ function SettingsContent() {
                         {selectField(
                           'linkApplyPhoneField',
                           '手机号',
-                          settings.linkApplyContactVerify === 'sms' ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
+                          settings.linkApplyRequireContact ? '短信验证时强制必填 此设置不生效' : '申请人手机号 同样写入联系方式',
                           APPLY_FIELD_MODES
                         )}
                         {selectField('linkApplyDescriptionField', '描述', '一句话介绍站点', APPLY_FIELD_MODES)}
                         {selectField('linkApplyFeedField', '订阅地址', '通过后自动写入该友链的 RSS 地址', APPLY_FIELD_MODES)}
-                        {selectField(
-                          'linkApplyContactVerify',
-                          '联系方式验证',
-                          '选择邮箱验证码时邮箱变为必填 选择短信验证码时手机号变为必填 需先在「通知」里配好对应通道',
-                          CONTACT_VERIFY_MODES
-                        )}
+                        {selectField('linkApplyUrlField', '友链地址', '申请时填写的网站地址 审核通过后作为友链链接 选填或隐藏时允许为空', APPLY_FIELD_MODES)}
                       </div>
                     </>
                   )}
@@ -1188,6 +1197,7 @@ function SettingsContent() {
               {commentTab === 'basic' && (
                 <div key="comment-basic" className="anim-fade-in space-y-4">
               <p className="text-sm font-medium">基础</p>
+              {toggleRow('commentsEnabled', '开启评论功能', '全站总开关 关闭后前台只读展示历史评论 发表评论 评论验证码与评论图片上传接口同时拒绝')}
               {toggleRow('commentModeration', '评论先审后发', '新评论需审核通过后展示 超级管理员发言免审')}
               {commentToggle('allowAnonymous', '允许匿名评论', '未登录访客填写昵称与邮箱即可评论')}
               <div className="grid gap-4 sm:grid-cols-3">

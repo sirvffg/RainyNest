@@ -60,15 +60,17 @@ export default function PostDetailTemplate({ post, html, commentsCount, slots }:
           {slots.contentBlocks}
         </article>
 
-        {/* 评论区（宿主已处理第三方评论替换 / 关闭评论） */}
-        <section className="mt-14">
-          <h2 className="inline-flex items-center gap-2 text-xl font-bold anim-fade-in-up">
-            <MessageSquare className="w-5 h-5 text-primary" />
-            评论
-            <span className="text-sm font-normal text-fg-muted">{commentsCount} 条</span>
-          </h2>
-          <div className="mt-5">{slots.comments}</div>
-        </section>
+        {/* 评论区（宿主已处理第三方评论替换 / 关闭评论；全站评论关闭时插槽为空 整块隐藏） */}
+        {slots.comments ? (
+          <section className="mt-14">
+            <h2 className="inline-flex items-center gap-2 text-xl font-bold anim-fade-in-up">
+              <MessageSquare className="w-5 h-5 text-primary" />
+              评论
+              <span className="text-sm font-normal text-fg-muted">{commentsCount} 条</span>
+            </h2>
+            <div className="mt-5">{slots.comments}</div>
+          </section>
+        ) : null}
       </div>
 
       {/* 侧栏：桌面端固定目录 */}

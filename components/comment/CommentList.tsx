@@ -469,14 +469,16 @@ function CommentItem({
               {count || 0}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setReplyingTo(replyingTo === comment.id ? null : comment.id)}
-              className="inline-flex h-9 items-center gap-1 rounded px-2 text-xs text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary active:scale-95 md:h-7 md:px-1.5"
-            >
-              <CornerDownRight className="h-3.5 w-3.5" />
-              回复
-            </button>
+            {config.commentsEnabled !== false && (
+              <button
+                type="button"
+                onClick={() => setReplyingTo(replyingTo === comment.id ? null : comment.id)}
+                className="inline-flex h-9 items-center gap-1 rounded px-2 text-xs text-fg-muted transition-colors hover:bg-bg-secondary hover:text-primary active:scale-95 md:h-7 md:px-1.5"
+              >
+                <CornerDownRight className="h-3.5 w-3.5" />
+                回复
+              </button>
+            )}
 
             {(comment.canEdit || comment.canDelete || viewer.canManage) && (
               <ManageMenu
@@ -705,7 +707,7 @@ function ReplyAnchor({
   onDone: () => void;
   onCancel: () => void;
 }) {
-  if (replyingTo !== targetId) return null;
+  if (replyingTo !== targetId || config.commentsEnabled === false) return null;
   return (
     <ReplyFormBox
       rootId={rootId}

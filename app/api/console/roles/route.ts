@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { getPluginPermissionMap } from '@/lib/plugin/manifest';
+import { ensureLinkOwnerRole } from '@/lib/link/owner-role';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,9 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const check = await requirePermission('role:list');
   if (check) return check;
+
+  // 内置「友链管理」角色按需创建，保证角色页能直接分配
+  await ensureLinkOwnerRole().catch(() => undefined);
 
   const [list, permissions, templates] = await Promise.all([
     db.role.findMany({

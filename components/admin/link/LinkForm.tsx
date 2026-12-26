@@ -17,6 +17,8 @@ export interface LinkFormItem {
   groupId: string | null;
   order: number;
   status: string;
+  /** 精选友链 */
+  featured?: boolean;
   backlinkScanUrl: string | null;
   rssUrl: string | null;
 }
@@ -48,6 +50,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
     contact: '',
     groupId: '',
     status: 'PUBLISHED',
+    featured: false,
     backlinkScanUrl: '',
     rssUrl: '',
   });
@@ -63,6 +66,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
       contact: editing?.contact ?? '',
       groupId: editing?.groupId ?? defaultGroupId ?? '',
       status: editing?.status ?? 'PUBLISHED',
+      featured: editing?.featured ?? false,
       backlinkScanUrl: editing?.backlinkScanUrl ?? '',
       rssUrl: editing?.rssUrl ?? '',
     });
@@ -111,6 +115,7 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
           contact: form.contact || null,
           groupId: form.groupId || null,
           status: form.status,
+          featured: form.featured,
           backlinkScanUrl: form.backlinkScanUrl || null,
           rssUrl: form.rssUrl || null,
         }),
@@ -226,6 +231,18 @@ export default function LinkForm({ groups, editing, defaultGroupId, onSaved, onF
           />
         </div>
       </div>
+
+      <label className="flex cursor-pointer items-center justify-between rounded border border-line px-3.5 py-2.5 transition-all duration-200 hover:border-primary/40">
+        <span className="text-sm">
+          精选友链
+          <span className="ml-1.5 text-xs text-fg-muted">前台排在最前并显示精选标识</span>
+        </span>
+        <Toggle
+          checked={form.featured}
+          onChange={(v) => setForm((f) => ({ ...f, featured: v }))}
+          label="精选友链"
+        />
+      </label>
 
       <label className="flex cursor-pointer items-center justify-between rounded border border-line px-3.5 py-2.5 transition-all duration-200 hover:border-primary/40">
         <span className="text-sm">

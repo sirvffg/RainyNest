@@ -9,6 +9,10 @@ import { getSiteSetting } from '@/lib/site';
 
 export async function GET(req: NextRequest) {
   const site = await getSiteSetting();
+  // 全站评论总开关关闭时不再签发评论验证码
+  if (site.commentsEnabled === false) {
+    return NextResponse.json({ error: '评论功能已关闭' }, { status: 403 });
+  }
   const ip = resolveClientIp(req.headers, site) || 'unknown';
   if (isRateLimited(`captcha:${ip}`, 60, 60_000)) {
     return NextResponse.json({ error: '请求过于频繁' }, { status: 429 });

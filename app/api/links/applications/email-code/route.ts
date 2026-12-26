@@ -9,6 +9,7 @@ import { isRateLimited } from '@/lib/comment/rate-limit';
 import { sendCode } from '@/lib/notify';
 import { issueEmailCode, LINK_EMAIL_COOKIE, LINK_EMAIL_TTL_SECONDS } from '@/lib/link/email-code';
 import { isMailChannelEnabled } from '@/lib/notify/inbox';
+import { resolveContactVerify } from '@/lib/link/application';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -17,7 +18,7 @@ export async function POST(req: NextRequest) {
   if (!site.linkApplicationEnabled || !site.linkSelfSubmissionEnabled) {
     return NextResponse.json({ error: '友链申请暂未开放' }, { status: 403 });
   }
-  if (site.linkApplyContactVerify !== 'email') {
+  if (resolveContactVerify(site) !== 'email') {
     return NextResponse.json({ error: '未开启联系方式邮箱验证' }, { status: 403 });
   }
   if (!isMailChannelEnabled(site)) {

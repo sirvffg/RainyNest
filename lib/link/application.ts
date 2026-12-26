@@ -1,9 +1,15 @@
 // lib/link/application.ts — 友链申请：创建、去重、容量控制与审核
 import 'server-only';
+import { randomBytes } from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInAppNotification, findUserByEmail } from '@/lib/notify';
 import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
+import { sendMail } from '@/lib/mailer';
+import { normalizeEmail, resolveUserIdByEmail, isUsernameTaken } from '@/lib/user-lookup';
+import { grantLinkOwnerRole } from './owner-role';
+import type { SiteSetting } from '@prisma/client';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
 
@@ -28,6 +34,10 @@ export interface ApplicationInput {
   phoneVerified?: boolean;
   /** 申请人已登录（身份可信，免联系方式验证码） */
   identityVerified?: boolean;
+  /** 强制所有申请人验证联系方式（「申请需要验证联系方式」开启时为 true） */
+  requireContact?: boolean;
+  /** 提交申请时已登录的用户（审核通过优先按此绑定友链归属） */
+  applicantUserId?: string | null;
   source?: 'FORM' | 'ADMIN' | 'COMMENT';
   ip?: string | null;
   userAgent?: string | null;
@@ -46,16 +56,26 @@ function shorten(value: string | null | undefined, max: number): string | null {
   return text ? text.slice(0, max) : null;
 }
 
-/** 有效联系方式验证方式：后台所选通道未开启时降级为不验证，避免申请表单无法提交 */
+/** 有效联系方式验证方式：由「申请需要验证联系方式」开关决定 优先邮箱验证码 其次短信验证码 通道都没开则不验证 */
 export function resolveContactVerify(site: {
-  linkApplyContactVerify?: string | null;
+  linkApplyRequireLogin?: boolean | null;
+  linkApplyRequireContact?: boolean | null;
   mailEnabled?: boolean | null;
   smsEnabled?: boolean | null;
   smsProvider?: string | null;
 }): 'none' | 'email' | 'sms' {
-  if (site.linkApplyContactVerify === 'email' && isMailChannelEnabled(site)) return 'email';
-  if (site.linkApplyContactVerify === 'sms' && isSmsChannelEnabled(site)) return 'sms';
+  if (!requiresContactVerification(site)) return 'none';
+  if (isMailChannelEnabled(site)) return 'email';
+  if (isSmsChannelEnabled(site)) return 'sms';
   return 'none';
+}
+
+/** 是否强制所有申请人填写并验证联系方式（与「申请需要登录」互斥，登录优先） */
+export function requiresContactVerification(site: {
+  linkApplyRequireLogin?: boolean | null;
+  linkApplyRequireContact?: boolean | null;
+}): boolean {
+  return Boolean(site.linkApplyRequireContact) && !site.linkApplyRequireLogin;
 }
 
 /** 访客/后台创建申请：校验 → 去重 → 容量 → 落库 → 通知 */
@@ -65,22 +85,33 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
   // 访客自助提交受独立开关控制；管理员补录不受限
   if (input.source !== 'ADMIN' && !site.linkSelfSubmissionEnabled) return { status: 'DISABLED' };
 
-  const url = normalizeHttpUrl(input.url);
-  if (!url) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
+  // 前台表单字段规则（hidden 不接收 / optional 选填 / required 必填）；管理员补录不做限制
+  const visitor = input.source !== 'ADMIN';
+  const mode = (value: string) => (value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional');
+  const urlMode = mode(site.linkApplyUrlField);
+  const rawUrl = (input.url ?? '').trim();
+  const url = normalizeHttpUrl(rawUrl) ?? '';
+  if (!visitor) {
+    if (!url) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
+  } else if (urlMode === 'required' && !url) {
+    return { status: 'INVALID', message: '请填写站点地址' };
+  } else if (rawUrl && !url) {
+    return { status: 'INVALID', message: '站点地址格式不正确（如 example.com）' };
+  }
+
   const name = shorten(input.name, 100);
   if (!name) return { status: 'INVALID', message: '请填写站点名称' };
   const logo = normalizeHttpUrl(input.logo) ?? null;
   if (input.logo && !logo) return { status: 'INVALID', message: 'Logo 地址格式不正确' };
 
-  // 前台表单字段规则（hidden 不接收 / optional 选填 / required 必填）；管理员补录不做限制
-  const visitor = input.source !== 'ADMIN';
-  const mode = (value: string) => (value === 'required' ? 'required' : value === 'hidden' ? 'hidden' : 'optional');
   const logoMode = mode(site.linkApplyLogoField);
   const emailMode = mode(site.linkApplyEmailField);
   const descriptionMode = mode(site.linkApplyDescriptionField);
   const feedMode = mode(site.linkApplyFeedField);
   // 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码
   const contactVerify = resolveContactVerify(site);
+  // 「申请需要验证联系方式」：强制保留联系方式字段并至少填写一项
+  const requireContact = Boolean(input.requireContact);
   // 短信验证时手机号强制必填（已登录用户免验证，不再强制）
   const phoneMode =
     contactVerify === 'sms' && !input.identityVerified ? 'required' : mode(site.linkApplyPhoneField);
@@ -112,10 +143,14 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       return { status: 'INVALID', message: '请填写站点描述' };
     }
     if (feedMode === 'required' && !feedUrls) return { status: 'INVALID', message: '请填写订阅地址' };
+    if (requireContact && !email && !phone) {
+      return { status: 'INVALID', message: '请填写联系邮箱或手机号' };
+    }
   }
 
-  const key = canonicalUrlKey(url);
-  if (!key) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
+  // 友链地址为空时跳过去重校验（选填 / 不显示模式）
+  const key = url ? canonicalUrlKey(url) : null;
+  if (url && !key) return { status: 'INVALID', message: '请输入合法的站点地址（如 example.com）' };
 
   const [links, pending] = await Promise.all([
     db.link.findMany({ select: { url: true } }),
@@ -124,9 +159,11 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       select: { url: true },
     }),
   ]);
-  const duplicated =
-    links.some((row) => canonicalUrlKey(row.url) === key) ||
-    pending.some((row) => canonicalUrlKey(row.url) === key);
+  const duplicated = Boolean(
+    key &&
+      (links.some((row) => canonicalUrlKey(row.url) === key) ||
+        pending.some((row) => canonicalUrlKey(row.url) === key))
+  );
   if (duplicated) return { status: 'DUPLICATE' };
 
   if (pending.length >= site.linkApplicationCapacity) return { status: 'FULL' };
@@ -137,9 +174,9 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
       url,
       logo: logoMode === 'hidden' ? null : logo,
       description: descriptionMode === 'hidden' ? null : description,
-      email: emailMode === 'hidden' ? null : email,
+      email: emailMode === 'hidden' && !requireContact ? null : email,
       emailVerified: Boolean(input.emailVerified || input.identityVerified),
-      phone: phoneMode === 'hidden' && contactVerify !== 'sms' ? null : phone,
+      phone: phoneMode === 'hidden' && contactVerify !== 'sms' && !requireContact ? null : phone,
       phoneVerified: Boolean(input.phoneVerified || input.identityVerified),
       feedUrls:
         feedMode === 'hidden' || !feedUrls
@@ -151,6 +188,7 @@ export async function createLinkApplication(input: ApplicationInput): Promise<Cr
               return list.length > 0 ? JSON.stringify(list) : null;
             })(),
       source: input.source ?? 'FORM',
+      applicantUserId: input.applicantUserId ?? null,
       ip: shorten(input.ip, 100),
       userAgent: shorten(input.userAgent, 300),
     },
@@ -190,6 +228,94 @@ export interface ApproveOptions {
   description?: string | null;
 }
 
+/** 生成唯一用户名：邮箱前缀 + 随机串 */
+async function generateOwnerUsername(email: string): Promise<string> {
+  const base =
+    (email.split('@')[0] || 'link')
+      .replace(/[^a-zA-Z0-9_]/g, '')
+      .toLowerCase()
+      .slice(0, 12) || 'link';
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = `${base}_${randomBytes(3).toString('hex')}`;
+    if (!(await isUsernameTaken(candidate))) return candidate;
+  }
+  return `link_${randomBytes(6).toString('hex')}`;
+}
+
+/**
+ * 审核通过时为申请人绑定站点账号：
+ * - 已有账号（同邮箱）→ 直接绑定并追加「友链管理」角色
+ * - 没有账号 → 自动建号（访客 + 友链管理），邮件告知账号与初始密码
+ * 仅在开启「申请需要登录」或「申请需要验证联系方式」时生效
+ */
+async function resolveApplicationOwner(
+  application: { name: string; email: string | null; emailVerified: boolean; applicantUserId?: string | null },
+  site: SiteSetting
+): Promise<string | null> {
+  if (!(site.linkApplyRequireLogin || requiresContactVerification(site))) return null;
+
+  // 1) 提交时已登录：以登录身份为准，申请表里填的邮箱不参与归属判断
+  if (application.applicantUserId) {
+    const user = await db.user.findUnique({
+      where: { id: application.applicantUserId },
+      select: { id: true },
+    });
+    if (user) {
+      await grantLinkOwnerRole(user.id);
+      return user.id;
+    }
+  }
+
+  // 2) 未登录提交：按已验证的联系邮箱匹配本地账号，没有则自动建号
+  const email = normalizeEmail(application.email ?? '');
+  if (!email) return null;
+
+  const existingId = await resolveUserIdByEmail(email);
+  if (existingId) {
+    await grantLinkOwnerRole(existingId);
+    return existingId;
+  }
+
+  const username = await generateOwnerUsername(email);
+  const password = randomBytes(9).toString('base64url');
+  try {
+    const user = await db.user.create({
+      data: {
+        username,
+        displayName: shorten(application.name, 50) ?? username,
+        email,
+        emailVerified: application.emailVerified ? new Date() : null,
+        passwordHash: await bcrypt.hash(password, 10),
+        bio: '通过友链申请自动创建的账号',
+      },
+    });
+    const viewer = await db.role.findUnique({ where: { name: 'viewer' }, select: { id: true } });
+    if (viewer) {
+      await db.userRole.upsert({
+        where: { userId_roleId: { userId: user.id, roleId: viewer.id } },
+        update: {},
+        create: { userId: user.id, roleId: viewer.id },
+      });
+    }
+    await grantLinkOwnerRole(user.id);
+
+    // 邮件告知账号与初始密码（未开启邮件通道时静默跳过）
+    if (isMailChannelEnabled(site)) {
+      const siteName = site.title || 'RainyNest';
+      const loginUrl = `${site.url || ''}/signin`;
+      void sendMail(email, {
+        scene: 'link-application-approved',
+        subject: `${siteName}：友链已通过 站点账号已创建`,
+        html: `<p>你的友链「${application.name}」已通过审核。</p><p>已为你创建站点账号：<b>${username}</b>，初始密码：<b>${password}</b></p><p>登录地址：<a href="${loginUrl}">${loginUrl}</a></p><p>登录后可在「个人中心 → 友链管理」维护你的友链信息，建议尽快修改密码。</p>`,
+        text: `你的友链「${application.name}」已通过审核。账号：${username}，初始密码：${password}。登录地址：${loginUrl}。登录后可在个人中心-友链管理维护友链信息。`,
+      }).catch(() => undefined);
+    }
+    return user.id;
+  } catch {
+    return null;
+  }
+}
+
 /** 通过申请：写入正式友链并把申请标记为已通过（重复审批返回已有链接） */
 export async function approveLinkApplication(
   id: string,
@@ -205,6 +331,10 @@ export async function approveLinkApplication(
   if (!url) return { ok: false, message: '申请中的链接地址不合法', code: 400 };
   const name = shorten(options.name, 100) ?? application.name;
   const groupId = options.groupId ?? null;
+
+  const site = await getSiteSetting();
+  // 友链归属：开启「申请需要登录 / 验证联系方式」时，为申请人建立站点账号（访客 + 友链管理）
+  const ownerUserId = await resolveApplicationOwner(application, site);
 
   const maxOrder = await db.link.aggregate({
     where: groupId ? { groupId } : {},
@@ -231,6 +361,9 @@ export async function approveLinkApplication(
         description: shorten(options.description, 500) ?? application.description,
         contact: application.email || application.phone,
         rssUrl: applicationFeed,
+        // 审核通过后用申请人填写的友链地址作为反链检测页 直接进入反链检测队列（待检）
+        backlinkScanUrl: url || null,
+        ownerUserId,
         groupId,
         order: (maxOrder._max.order ?? -1) + 1,
         status: 'PUBLISHED',
@@ -244,7 +377,6 @@ export async function approveLinkApplication(
   });
 
   // 审核通过通知申请人（开关关闭或未留联系方式时跳过，失败不影响审核结果）
-  const site = await getSiteSetting();
   // 注册用户走 notifyUser，尊重其「友链审核结果」渠道偏好；游客走 notifyContact
   void (async () => {
     try {

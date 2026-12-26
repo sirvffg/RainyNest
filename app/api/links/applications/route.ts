@@ -10,7 +10,7 @@ import { isRateLimited } from '@/lib/comment/rate-limit';
 import { CAPTCHA_COOKIE, verifyCaptcha } from '@/lib/captcha';
 import { LINK_EMAIL_COOKIE, verifyEmailCode } from '@/lib/link/email-code';
 import { LINK_SMS_COOKIE, verifySmsCode } from '@/lib/link/sms-code';
-import { createLinkApplication, resolveContactVerify } from '@/lib/link/application';
+import { createLinkApplication, resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
 import { auth } from '@/lib/auth';
 
 // 后台列表：只给拥有审核权限的管理员
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 
 const submitSchema = z.object({
   name: z.string().min(1, '请填写站点名称').max(100),
-  url: z.string().min(1, '请填写链接地址'),
+  url: z.string().max(300).optional().nullable(),
   logo: z.string().max(2048).optional().nullable(),
   description: z.string().max(500).optional().nullable(),
   email: z.string().email('邮箱格式不正确').max(200).optional().nullable().or(z.literal('')),
@@ -82,9 +82,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '请先登录后再提交友链申请' }, { status: 401 });
   }
   const viewer = viewerId
-    ? await db.user.findUnique({ where: { id: viewerId }, select: { email: true, phone: true } })
+    ? await db.user.findUnique({
+        where: { id: viewerId },
+        select: { email: true, phone: true, emailVerified: true, phoneVerified: true },
+      })
     : null;
-  const identityVerified = Boolean(viewerId);
+  const contactVerify = resolveContactVerify(site);
+  const requireContact = requiresContactVerification(site);
+  // 「申请需要验证联系方式」开启时，只有账号里该联系方式尚未验证（后台显示未验证）才需要验证码
+  const contactTrusted =
+    !requireContact ||
+    (contactVerify === 'sms' ? Boolean(viewer?.phoneVerified) : Boolean(viewer?.emailVerified));
+  const identityVerified = Boolean(viewerId) && contactTrusted;
 
   let body: unknown;
   try {
@@ -113,10 +122,14 @@ export async function POST(req: NextRequest) {
   const contactPhone = (parsed.data.phone || viewer?.phone || '').trim();
 
   // 联系方式验证：邮箱验证码 / 短信验证码，由后台设置决定，未通过不允许提交
-  // 已登录用户的身份由服务端确认，免验证码
-  const contactVerify = resolveContactVerify(site);
+  // 登录用户该联系方式已验证过（身份可信）时免验证码，只有账号里未验证的才需要补验证
   let emailVerified = false;
   let phoneVerified = false;
+
+  // 需要验证联系方式但未配置验证通道时，至少要求填写一种联系方式
+  if (requireContact && contactVerify === 'none' && !contactEmail && !contactPhone) {
+    return NextResponse.json({ error: '请填写联系邮箱或手机号' }, { status: 400 });
+  }
 
   if (!identityVerified && contactVerify === 'email') {
     const email = contactEmail;
@@ -156,6 +169,8 @@ export async function POST(req: NextRequest) {
     phone: contactPhone || null,
     phoneVerified,
     identityVerified,
+    requireContact,
+    applicantUserId: viewerId,
     feedUrls: parsed.data.feedUrls,
     source: 'FORM',
     ip,

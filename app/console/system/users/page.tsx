@@ -19,6 +19,7 @@ interface UserItem {
   username: string;
   displayName: string;
   email: string;
+  emailVerified?: string | null;
   phone?: string | null;
   phoneVerified?: string | null;
   status: string;
@@ -466,7 +467,16 @@ function UsersContent() {
                             </div>
                           </div>
                         </td>
-                        <td className="max-w-[220px] truncate px-4 py-3 text-xs text-fg-muted">{user.email || '-'}</td>
+                        <td className="max-w-[220px] px-4 py-3 text-xs text-fg-muted">
+                          <span className="inline-flex items-center gap-1" title={user.emailVerified ? '邮箱已验证' : '邮箱未验证'}>
+                            <span className="truncate">{user.email || '-'}</span>
+                            {user.email ? (
+                              <ShieldCheck
+                                className={`h-3 w-3 shrink-0 ${user.emailVerified ? 'text-emerald-500' : 'text-fg-muted/40'}`}
+                              />
+                            ) : null}
+                          </span>
+                        </td>
                         <td className="px-4 py-3 text-xs text-fg-muted">
                           {user.phone ? (
                             <span className="inline-flex items-center gap-1">
@@ -633,7 +643,10 @@ function UsersContent() {
           <div className="space-y-4">
             <div className="grid gap-2 text-sm sm:grid-cols-2">
               <p><span className="text-fg-muted">用户名：</span>{detailUser.username}</p>
-              <p><span className="text-fg-muted">邮箱：</span>{detailUser.email || '-'}</p>
+              <p>
+                <span className="text-fg-muted">邮箱：</span>
+                {detailUser.email ? `${detailUser.email}${detailUser.emailVerified ? ' 已验证' : ' 未验证'}` : '-'}
+              </p>
               <p>
                 <span className="text-fg-muted">手机号：</span>
                 {detailUser.phone ? `${detailUser.phone}${detailUser.phoneVerified ? ' 已验证' : ' 未验证'}` : '-'}

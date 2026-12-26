@@ -97,12 +97,15 @@ function isActive(pathname: string, href: string) {
 export default function UcShell({
   user,
   canPosts = true,
+  canManageLinks = false,
   pluginNav = [],
   children,
 }: {
   user: UcUser;
   /** 是否有内容创作权限：无权限时隐藏「文章」入口（页面本身也会服务端拦截） */
   canPosts?: boolean;
+  /** 是否有自己的友链管理权限（友链申请通过后自动授予） */
+  canManageLinks?: boolean;
   pluginNav?: UcPluginNavItem[];
   children: React.ReactNode;
 }) {
@@ -113,8 +116,11 @@ export default function UcShell({
   const userMenuRef = useRef<HTMLDivElement>(null);
   // 桌面端侧栏收缩状态
   const [collapsed, setCollapsed] = useState(false);
-  // 访客等无创作权限的角色不显示「文章」导航
-  const navItems = canPosts ? NAV : NAV.filter((item) => item.href !== '/uc/posts');
+  // 访客等无创作权限的角色不显示「文章」导航；友链管理按权限显示
+  const navItems = [
+    ...(canPosts ? NAV : NAV.filter((item) => item.href !== '/uc/posts')),
+    ...(canManageLinks ? [{ href: '/uc/links', label: '友链', icon: Link2 }] : []),
+  ];
 
   // 未读角标：进入页面、切换路由或消息状态变化时刷新
   useEffect(() => {

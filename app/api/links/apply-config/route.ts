@@ -7,7 +7,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import type { ApplyContactVerify, ApplyFieldMode } from '@/components/link/LinkApplyForm';
-import { resolveContactVerify } from '@/lib/link/application';
+import { resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,19 +20,30 @@ export async function GET() {
   const site = await getSiteSetting();
   const verify: ApplyContactVerify = resolveContactVerify(site);
 
-  let viewer: { email: string; phone: string } | null = null;
+  let viewer: {
+    email: string;
+    phone: string;
+    emailVerified: boolean;
+    phoneVerified: boolean;
+  } | null = null;
   const session = await auth();
   if (session?.user?.id) {
     const user = await db.user.findUnique({
       where: { id: session.user.id },
-      select: { email: true, phone: true },
+      select: { email: true, phone: true, emailVerified: true, phoneVerified: true },
     });
-    viewer = { email: user?.email ?? '', phone: user?.phone ?? '' };
+    viewer = {
+      email: user?.email ?? '',
+      phone: user?.phone ?? '',
+      emailVerified: Boolean(user?.emailVerified),
+      phoneVerified: Boolean(user?.phoneVerified),
+    };
   }
 
   return NextResponse.json({
     enabled: site.linkApplicationEnabled && site.linkSelfSubmissionEnabled,
     fields: {
+      url: pickMode(site.linkApplyUrlField),
       logo: pickMode(site.linkApplyLogoField),
       email: pickMode(site.linkApplyEmailField),
       phone: pickMode(site.linkApplyPhoneField),
@@ -41,6 +52,7 @@ export async function GET() {
     },
     verify,
     requireLogin: site.linkApplyRequireLogin,
+    requireContact: requiresContactVerification(site),
     viewer,
   });
 }

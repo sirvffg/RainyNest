@@ -17,13 +17,23 @@ interface Props {
   verify: ApplyContactVerify;
   /** 是否要求先登录才能申请 */
   requireLogin?: boolean;
-  /** 已登录用户信息：登录后免联系方式验证码，邮箱与手机号自动带出 */
-  viewer?: { email: string; phone: string } | null;
+  /** 申请需要验证联系方式：开启后登录用户也要填写并验证联系方式 */
+  requireContact?: boolean;
+  /** 已登录用户信息：邮箱 / 手机号自动带出；已验证过的联系方式免验证码，未验证的才需要验证 */
+  viewer?: {
+    email: string;
+    phone: string;
+    /** 账号邮箱是否已在后台验证过（user.emailVerified 非空） */
+    emailVerified?: boolean;
+    /** 账号手机号是否已验证 */
+    phoneVerified?: boolean;
+  } | null;
 }
 
 export type ApplyFieldMode = 'hidden' | 'optional' | 'required';
 
 export interface LinkApplyFields {
+  url: ApplyFieldMode;
   logo: ApplyFieldMode;
   email: ApplyFieldMode;
   phone: ApplyFieldMode;
@@ -32,6 +42,7 @@ export interface LinkApplyFields {
 }
 
 export const DEFAULT_APPLY_FIELDS: LinkApplyFields = {
+  url: 'required',
   logo: 'optional',
   email: 'optional',
   phone: 'hidden',
@@ -45,9 +56,27 @@ const inputClass =
 const labelText = (text: string, mode: ApplyFieldMode) =>
   mode === 'required' ? `${text} *` : text;
 
-export default function LinkApplyForm({ enabled, fields, verify, requireLogin = false, viewer = null }: Props) {
-  // 登录用户身份已在服务端确认，不再需要邮箱 / 短信验证码
-  const effectiveVerify: ApplyContactVerify = viewer ? 'none' : verify;
+export default function LinkApplyForm({
+  enabled,
+  fields,
+  verify,
+  requireLogin = false,
+  requireContact = false,
+  viewer = null,
+}: Props) {
+  // 登录用户身份已在服务端确认：联系方式直接取账号的，账号里该邮箱 / 手机号已验证过就不再要验证码；
+  // 只有后台显示该邮箱（或手机号）未验证时，才需要补一次验证
+  const emailVerified = Boolean(viewer?.emailVerified);
+  const phoneVerified = Boolean(viewer?.phoneVerified);
+  const contactVerified = !viewer
+    ? false
+    : !requireContact
+      ? true
+      : verify === 'sms'
+        ? phoneVerified
+        : emailVerified;
+  const loginTrusted = Boolean(viewer) && contactVerified;
+  const effectiveVerify: ApplyContactVerify = loginTrusted ? 'none' : verify;
   const [form, setForm] = useState({
     name: '',
     url: '',
@@ -135,12 +164,15 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
   // 前端基础校验，避免未填必填项就弹验证框
   function validateBasics(): string | null {
     if (!form.name.trim()) return '请填写站点名称';
-    if (!form.url.trim()) return '请填写站点地址';
+    if (fields.url === 'required' && !form.url.trim()) return '请填写站点地址';
     if (captchaPayload.enabled && !captchaPayload.code && !captchaPayload.turnstileToken) {
       return '请先完成人机验证';
     }
     if (effectiveVerify === 'email' && !form.email.trim()) return '请填写联系邮箱';
     if (effectiveVerify === 'sms' && !form.phone.trim()) return '请填写手机号';
+    if (requireContact && effectiveVerify === 'none' && !form.email.trim() && !form.phone.trim()) {
+      return '请填写联系邮箱或手机号';
+    }
     return null;
   }
 
@@ -154,10 +186,12 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: form.name,
-          url: form.url,
+          url: fields.url === 'hidden' ? '' : form.url,
           logo: fields.logo === 'hidden' ? null : form.logo,
-          email: fields.email === 'hidden' && effectiveVerify !== 'email' ? null : form.email,
-          phone: fields.phone === 'hidden' && effectiveVerify !== 'sms' ? null : form.phone,
+          email:
+            fields.email === 'hidden' && effectiveVerify !== 'email' && !requireContact ? null : form.email,
+          phone:
+            fields.phone === 'hidden' && effectiveVerify !== 'sms' && !requireContact ? null : form.phone,
           description: fields.description === 'hidden' ? null : form.description,
           feedUrls: fields.feed !== 'hidden' && form.feed.trim() ? [form.feed.trim()] : undefined,
           captcha: captchaPayload.code,
@@ -223,9 +257,13 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
     );
   }
 
-  // 登录用户联系方式直接从账号带入 不再展示联系邮箱输入框
-  const showEmail = !viewer?.email && (fields.email !== 'hidden' || effectiveVerify === 'email');
-  const showPhone = fields.phone !== 'hidden' || effectiveVerify === 'sms';
+  // 登录用户联系方式从账号带入 不再展示输入框；只有后台显示该邮箱 / 手机号未验证时才展示用于接收验证码
+  const showEmail = viewer
+    ? requireContact && !emailVerified
+    : requireContact || fields.email !== 'hidden' || effectiveVerify === 'email';
+  const showPhone = viewer
+    ? requireContact && verify === 'sms' && !phoneVerified
+    : requireContact || fields.phone !== 'hidden' || effectiveVerify === 'sms';
 
   return (
     <section className="anim-fade-in-up mt-10 rounded-lg border border-line bg-bg p-5 sm:p-6">
@@ -235,7 +273,13 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
       </h2>
       <p className="mt-1 text-sm text-fg-muted">先添加本站为友链，再在这里提交 审核通过后展示</p>
       {viewer && (
-        <p className="mt-1 text-xs text-fg-muted">已登录 联系方式已从账号带入 无需验证码</p>
+        <p className="mt-1 text-xs text-fg-muted">
+          {loginTrusted
+            ? '已登录 联系方式已从账号带入 无需验证码'
+            : verify === 'sms' && !phoneVerified
+              ? '已登录 该手机号尚未验证 请完成短信验证码验证'
+              : '已登录 该邮箱尚未验证 请完成邮箱验证码验证'}
+        </p>
       )}
 
       <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -246,12 +290,14 @@ export default function LinkApplyForm({ enabled, fields, verify, requireLogin = 
           className={inputClass}
           maxLength={100}
         />
-        <input
-          value={form.url}
-          onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
-          placeholder="站点地址 如 example.com *"
-          className={inputClass}
-        />
+        {fields.url !== 'hidden' && (
+          <input
+            value={form.url}
+            onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+            placeholder={labelText('站点地址 如 example.com', fields.url)}
+            className={inputClass}
+          />
+        )}
         {fields.logo !== 'hidden' && (
           <input
             value={form.logo}

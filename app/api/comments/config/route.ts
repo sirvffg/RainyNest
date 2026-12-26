@@ -3,14 +3,14 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
-import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
+import { getCommentConfig, buildPublicCommentConfig, isCommentsEnabled } from '@/lib/comment/config';
 
 export async function GET() {
   const session = await auth();
   const config = await getCommentConfig();
   const viewer = session?.user ?? null;
   return NextResponse.json({
-    config: buildPublicCommentConfig(config, viewer),
+    config: buildPublicCommentConfig(config, viewer, await isCommentsEnabled()),
     viewer: {
       loggedIn: Boolean(viewer?.id),
       name: viewer?.name ?? null,

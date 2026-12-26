@@ -47,6 +47,7 @@ const createSchema = z.object({
   groupId: z.string().optional().nullable(),
   order: z.number().int().optional(),
   status: z.enum(['PUBLISHED', 'HIDDEN']).optional(),
+  featured: z.boolean().optional(),
   backlinkScanUrl: z.string().optional().nullable(),
   rssUrl: z.string().optional().nullable(),
 });
@@ -104,6 +105,7 @@ export async function POST(req: NextRequest) {
       groupId,
       order,
       status: parsed.data.status ?? 'PUBLISHED',
+      featured: parsed.data.featured ?? false,
       backlinkScanUrl,
       rssUrl,
     },

@@ -1,7 +1,7 @@
 'use client';
 
 // components/admin/link/LinkBadge.tsx — 友链徽章（仿 Halo 链接卡片：图标 + 名称 + 地址 + 状态行）
-import { Activity, ExternalLink, Globe, Link2, Mail, Pencil, Trash2 } from 'lucide-react';
+import { Activity, ExternalLink, Globe, Link2, Mail, Pencil, Star, Trash2 } from 'lucide-react';
 
 export interface LinkBadgeData {
   id: string;
@@ -16,6 +16,8 @@ export interface LinkBadgeData {
   checkError: string | null;
   backlinkScanUrl: string | null;
   backlinkState: string;
+  /** 精选友链 */
+  featured?: boolean;
 }
 
 interface Props {
@@ -110,6 +112,12 @@ export default function LinkBadge({ link, selectMode, selected, onToggle, onEdit
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-[10px] font-medium">
+        {link.featured && (
+          <span className="inline-flex items-center gap-1 text-amber-600" title="精选友链：前台排序优先">
+            <Star className="h-3 w-3 fill-current opacity-90" />
+            精选
+          </span>
+        )}
         <span className={`inline-flex items-center gap-1 ${access.className}`} title={access.title}>
           <Activity className="h-3 w-3 opacity-80" />
           {access.label}

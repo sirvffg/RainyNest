@@ -20,6 +20,7 @@ const ROLE_LABELS: Record<string, string> = {
   editor: '编辑',
   author: '作者',
   trusted_author: '信任作者',
+  'link-owner': '友链管理',
   viewer: '访客',
 };
 
@@ -49,6 +50,8 @@ export default async function UcLayout({ children }: { children: React.ReactNode
   // 有创作 / 编辑权限才展示「文章」入口
   const canPosts =
     hasPermission(session, 'post:create') || hasPermission(session, 'post:update');
+  // 自己的友链管理（友链申请通过后自动授予）
+  const canManageLinks = hasPermission(session, 'link:self:manage');
 
   // 插件个人中心页面：按权限点过滤导航，直接访问时页面内还会再校验一次
   let pluginNav: UcPluginNavItem[] = [];
@@ -80,6 +83,7 @@ export default async function UcLayout({ children }: { children: React.ReactNode
         canConsole,
       }}
       canPosts={canPosts}
+      canManageLinks={canManageLinks}
       pluginNav={pluginNav}
     >
       {children}

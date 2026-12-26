@@ -38,6 +38,7 @@ const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
   { name: 'link:import', displayName: '批量导入友链', group: '内容' },
   { name: 'link:verify', displayName: '检测友链状态', group: '内容' },
   { name: 'link:application:review', displayName: '审核友链申请', group: '内容' },
+  { name: 'link:self:manage', displayName: '管理自己的友链', group: '内容' },
   { name: 'comment:approve', displayName: '通过评论', group: '内容' },
   { name: 'comment:reject', displayName: '拒绝评论', group: '内容' },
   { name: 'comment:delete', displayName: '删除评论', group: '内容' },
@@ -108,6 +109,8 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'photo:upload',
   ],
   viewer: [],
+  // 友链管理：友链申请审核通过后自动建号时授予，只能维护自己的友链
+  'link-owner': ['link:self:manage'],
 };
 
 async function main() {
@@ -130,6 +133,7 @@ async function main() {
     { name: 'author', displayName: '作者', builtIn: true, forbidConsole: false, description: '投稿需审核，只能管理自己的草稿' },
     { name: 'trusted_author', displayName: '信任作者', builtIn: true, forbidConsole: true, description: '个人中心投稿可直接发布，无需审核' },
     { name: 'viewer', displayName: '访客用户', builtIn: true, forbidConsole: true, description: '注册用户默认角色' },
+    { name: 'link-owner', displayName: '友链管理', builtIn: true, forbidConsole: true, description: '可维护自己提交并通过审核的友链' },
   ];
   const roleMap = new Map<string, string>();
   const createdRoles = new Set<string>();
