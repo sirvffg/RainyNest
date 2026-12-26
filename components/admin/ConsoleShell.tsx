@@ -35,7 +35,6 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
-  ScrollText,
   Search,
   Settings,
   ShieldCheck,
@@ -112,7 +111,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         title: '用户',
         icon: Users,
         children: [
-          { href: '/console/system/users/audit', title: '用户审计', icon: ScrollText },
           { href: '/console/system/roles', title: '角色管理', icon: ShieldCheck },
           { href: '/console/users/auth-providers', title: '身份认证', icon: KeyRound },
         ],

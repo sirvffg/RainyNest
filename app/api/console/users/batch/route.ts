@@ -5,7 +5,6 @@ import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { auditRequestIp, logUserAudit } from '@/lib/user-audit';
 
 const schema = z.object({
   action: z.enum(['delete', 'enable', 'disable']),
@@ -40,7 +39,6 @@ export async function POST(req: NextRequest) {
       where: { id: { in: ids } },
       select: {
         id: true,
-        username: true,
         siteOwner: true,
         roles: { select: { role: { select: { name: true } } } },
       },
@@ -69,13 +67,6 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await db.user.deleteMany({ where: { id: { in: users.map((u) => u.id) } } });
-    await logUserAudit({
-      actorId: session?.user?.id ?? null,
-      actorName: session?.user?.username ?? session?.user?.name ?? null,
-      action: 'batch',
-      detail: `批量删除 ${result.count} 个用户：${users.map((u) => `@${u.username}`).join(' ')}`,
-      ip: auditRequestIp(req),
-    });
     revalidatePath('/', 'layout');
     return NextResponse.json({ ok: true, affected: result.count });
   }
@@ -101,19 +92,6 @@ export async function POST(req: NextRequest) {
     where: { id: { in: ids }, status: { not: target } },
     data: { status: target },
   });
-  if (result.count > 0) {
-    const names = await db.user.findMany({
-      where: { id: { in: ids } },
-      select: { username: true },
-    });
-    await logUserAudit({
-      actorId: session?.user?.id ?? null,
-      actorName: session?.user?.username ?? session?.user?.name ?? null,
-      action: action === 'enable' ? 'enable' : 'disable',
-      detail: `批量${action === 'enable' ? '启用' : '禁用'} ${result.count} 个用户：${names.map((u) => `@${u.username}`).join(' ')}`,
-      ip: auditRequestIp(req),
-    });
-  }
   revalidatePath('/', 'layout');
   return NextResponse.json({ ok: true, affected: result.count, skipped: total - result.count });
 }

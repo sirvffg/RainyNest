@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import Link from 'next/link';
 import {
   AlertTriangle,
   Crown,
@@ -15,7 +14,6 @@ import {
   LogOut,
   Monitor,
   Pencil,
-  ScrollText,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -588,23 +586,14 @@ function UsersContent() {
     <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
       {headerSlot &&
         createPortal(
-          <div className="flex items-center gap-2">
-            <Link
-              href="/console/system/users/audit"
-              className="inline-flex items-center gap-2 rounded border border-line px-3 py-1.5 text-sm text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
-            >
-              <ScrollText className="h-4 w-4" />
-              审计
-            </Link>
-            <button
-              type="button"
-              onClick={openCreate}
-              className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
-            >
-              <UserPlus className="h-4 w-4" />
-              新建用户
-            </button>
-          </div>,
+          <button
+            type="button"
+            onClick={openCreate}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
+          >
+            <UserPlus className="h-4 w-4" />
+            新建用户
+          </button>,
           headerSlot
         )}
 
