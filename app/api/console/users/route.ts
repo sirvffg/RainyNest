@@ -52,12 +52,15 @@ export async function GET() {
     tabs = await collectTabs('userDetailTab', session?.user?.permissions);
   } catch { /* 插件系统未就绪 */ }
 
+  const perms = session?.user?.permissions ?? [];
   return NextResponse.json({
     list,
     roles: allRoles,
     tabs,
     // 站长标识仅超级管理员可设置
     canAssignOwner: Boolean(session?.user?.permissions?.includes('*')),
+    // 详情里的退登设备等写操作需要 user:update
+    canUpdate: perms.includes('*') || perms.includes('user:update'),
   });
 }
 

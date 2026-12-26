@@ -167,7 +167,6 @@ model Identity {
   userId     String
   provider   String           // PASSWORD | EMAIL_CODE | PHONE_CODE | OAUTH2_GITHUB | OAUTH2_GOOGLE | OAUTH2_WECHAT | LDAP
   identifier String
-  credential String?
   authUrl    String?
   // 第三方 / LDAP 登录返回的完整资料快照（JSON：昵称、头像、unionid、性别、地区、原始用户信息等）
   profileData String?
@@ -762,7 +761,6 @@ model SiteSetting {
   commentModeration  Boolean @default(true)
   // 全站评论总开关：关闭后前台只读展示历史评论 发表评论 评论验证码与评论图片上传一律拒绝
   commentsEnabled    Boolean @default(true)
-  enableRss          Boolean @default(true)
   enableSitemap      Boolean @default(true)
 
   // 友链：页面标题、申请、检测、RSS 订阅、评论识别
@@ -842,20 +840,16 @@ model SiteSetting {
   linkCommentsEnabled     Boolean @default(true)   // 友链页是否显示评论区
   // 前台申请表单字段：hidden 不显示 | optional 选填 | required 必填
   linkApplyLogoField        String @default("optional")
-  linkApplyUrlField         String @default("required")  // 旧字段：站点地址已固定必填 保留兼容
   linkApplyBacklinkField    String @default("optional")  // 友链页面（反链页）三态
   linkApplyEmailField       String @default("optional")
-  linkApplyEmailVerify      Boolean @default(false) // 旧字段，保留兼容；联系方式验证现由 linkApplyRequireContact 控制
   linkApplyDescriptionField String @default("optional")
   linkApplyFeedField        String @default("hidden")
   linkApplyPhoneField       String @default("hidden")  // 手机号字段三态
-  linkApplyContactVerify    String @default("none")    // 旧字段，保留兼容；验证方式现由 linkApplyRequireContact 开启后自动选择通道
 
   // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
   usernameHistoryKeepDays Int @default(10)
 
   // Markdown 渲染开关（仅保留渲染内核实际读取的项）
-  codeLanguageBadge      Boolean @default(true)
   enableWikiLink         Boolean @default(false)
   enableEmailProtection  Boolean @default(true)
 
@@ -919,9 +913,8 @@ model SiteSetting {
   blockGmailDotAlias Boolean @default(true)
   // 未完成验证账号限制：none 不限制 | readonly 只读 | blocked 完全禁止
   unverifiedRestriction String @default("none")
-  // 保留用户名 / 保留显示名称（换行或逗号分隔 注册时禁止使用）
+  // 保留用户名（换行或逗号分隔 注册时禁止使用）
   reservedUsernames     String?
-  reservedDisplayNames  String?
   // 注册时默认赋予的角色标识（默认 viewer）
   defaultRegisterRole   String @default("viewer")
   // 注册时所需协议
@@ -943,14 +936,6 @@ model SiteSetting {
   oauthGoogleSecret  String?
   oauthWechatId      String?
   oauthWechatSecret  String?
-  // 通用 OAuth2 登录（留空即关闭）
-  oauth2Name         String?
-  oauth2ClientId     String?
-  oauth2ClientSecret String?
-  oauth2AuthorizeUrl String?
-  oauth2TokenUrl     String?
-  oauth2UserInfoUrl  String?
-  oauth2Scope        String?
   // 微信公众号（网页授权）
   oauthWechatMpId     String?
   oauthWechatMpSecret String?
@@ -1009,7 +994,6 @@ model SiteSetting {
   enableOAuthGithub   Boolean @default(true)
   enableOAuthGoogle   Boolean @default(true)
   enableOAuthWechat   Boolean @default(true)
-  enableOAuth2        Boolean @default(true)
   // 内置社交登录开关（微信公众号 / 企业微信 2 种 / QQ / 钉钉 / 飞书 / 百度 / 微博 / 阿里云）
   enableOAuthWechatMp      Boolean @default(true)
   enableOAuthWecom         Boolean @default(true)

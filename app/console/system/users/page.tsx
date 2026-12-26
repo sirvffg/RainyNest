@@ -2,7 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Crown, Info, Loader2, Lock, Pencil, ShieldAlert, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  Crown,
+  FileText,
+  History,
+  Info,
+  KeyRound,
+  Link2,
+  Loader2,
+  Lock,
+  LogOut,
+  Monitor,
+  Pencil,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
@@ -31,6 +49,129 @@ interface UserItem {
   lastLoginAt?: string | null;
 }
 
+/** 后台用户详情：一次请求返回资料 / 绑定身份 / 登录安全 / 登录设备 */
+interface DetailIdentity {
+  id: string;
+  provider: string;
+  kind: 'password' | 'email' | 'phone' | 'ldap' | 'social' | 'oauth2' | 'plugin';
+  label: string;
+  identifier: string;
+  boundAt: string;
+  lastUsedAt?: string | null;
+  displayName?: string | null;
+  avatar?: string | null;
+}
+
+interface DetailSession {
+  id: string;
+  device?: string | null;
+  ip?: string | null;
+  userAgent?: string | null;
+  loginMethod?: string | null;
+  lastActiveAt: string;
+  expiresAt?: string;
+  createdAt?: string;
+  remainingDays?: number;
+  location?: string | null;
+  current?: boolean;
+}
+
+interface DetailData {
+  user: {
+    id: string;
+    username: string;
+    displayName: string;
+    email: string | null;
+    emailVerified: string | null;
+    phone: string | null;
+    phoneVerified: string | null;
+    avatar: string | null;
+    bio: string | null;
+    description: string | null;
+    status: string;
+    siteOwner: boolean;
+    loginFailCount: number;
+    lockedUntil: string | null;
+    createdAt: string;
+    updatedAt: string;
+    lastLoginAt: string | null;
+    lastLoginIp: string | null;
+    roles: { roleId: string; role: { id: string; name: string; displayName: string; description?: string | null } }[];
+  };
+  stats: { posts: number; pages: number; comments: number; moments: number; links: number; attachments: number };
+  identities: DetailIdentity[];
+  passkeys: {
+    id: string;
+    name: string | null;
+    deviceType: string | null;
+    backedUp: boolean;
+    transports?: string | null;
+    createdAt: string;
+    lastUsedAt: string | null;
+  }[];
+  authenticators: { id: string; name: string; createdAt: string; lastUsedAt: string | null }[];
+  usernameHistory: { username: string; changedAt: string }[];
+  sessions: DetailSession[];
+  lastLoginLocation: string | null;
+}
+
+const DETAIL_TABS = [
+  { key: 'overview', label: '概览', icon: Info },
+  { key: 'bindings', label: '账号绑定', icon: Link2 },
+  { key: 'security', label: '登录安全', icon: ShieldCheck },
+  { key: 'devices', label: '登录设备', icon: Monitor },
+  { key: 'content', label: '内容', icon: FileText },
+  { key: 'history', label: '用户名历史', icon: History },
+] as const;
+
+/** 绑定身份分类文案 */
+const IDENTITY_KIND_LABELS: Record<DetailIdentity['kind'], string> = {
+  password: '密码',
+  email: '邮箱',
+  phone: '手机',
+  ldap: 'LDAP',
+  social: '第三方',
+  oauth2: 'OAuth2',
+  plugin: '插件',
+};
+
+/** 登录方式编码 → 展示文案（与个人中心保持一致） */
+const LOGIN_METHOD_LABELS: Record<string, string> = {
+  password: '密码登录',
+  credentials: '密码登录',
+  ldap: 'LDAP 登录',
+  'email-code': '邮箱验证码',
+  'sms-code': '短信验证码',
+  authenticator: '验证器',
+  passkey: '通行密钥',
+  github: 'GitHub',
+  google: 'Google',
+  wechat: '微信',
+  oauth2: 'OAuth2',
+  'wechat-mp': '微信公众号',
+  wecom: '企业微信',
+  'wecom-third': '企业微信第三方',
+  qq: 'QQ',
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  baidu: '百度',
+  weibo: '微博',
+  aliyun: '阿里云',
+};
+
+const LOGIN_METHOD_2FA: Record<string, string> = {
+  authenticator: '验证器',
+  email: '邮箱验证码',
+  sms: '短信验证码',
+};
+
+function formatLoginMethod(method?: string | null) {
+  if (!method) return '未知方式';
+  const [base, second] = method.split('+');
+  const label = LOGIN_METHOD_LABELS[base] || base;
+  return second && LOGIN_METHOD_2FA[second] ? `${label} + ${LOGIN_METHOD_2FA[second]}` : label;
+}
+
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
@@ -38,6 +179,23 @@ function fmtDateTime(s?: string | null) {
   if (!s) return '从未登录';
   const d = new Date(s);
   return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** 详情里的时间统一展示，缺失时显示占位符 */
+function fmtDate(s?: string | null) {
+  if (!s) return '—';
+  const d = new Date(s);
+  return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** 详情信息行：左标签右内容 */
+function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 border-b border-line/60 py-2 last:border-0">
+      <span className="shrink-0 text-xs text-fg-muted">{label}</span>
+      <span className="min-w-0 break-all text-right text-sm">{children}</span>
+    </div>
+  );
 }
 
 function statusBadge(status: string) {
@@ -85,25 +243,19 @@ function UsersContent() {
   const [deleting, setDeleting] = useState(false);
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
-  const [detailTab, setDetailTab] = useState('');
+  const [detailTab, setDetailTab] = useState('overview');
+  const [detailData, setDetailData] = useState<DetailData | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  // 退登设备：'__all__' 表示全部下线
+  const [revoking, setRevoking] = useState('');
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   // 多选与批量操作
   const [selected, setSelected] = useState<string[]>([]);
   const [batching, setBatching] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
-  const [sessions, setSessions] = useState<
-    {
-      id: string;
-      device?: string | null;
-      ip?: string | null;
-      lastActiveAt: string;
-      expiresAt?: string;
-      /** 会话剩余有效天数（服务端计算，不足一天按一天） */
-      remainingDays?: number;
-      /** 登录 IP 归属地，如「中国 江苏省 苏州市 · 电信」 */
-      location?: string | null;
-    }[]
-  >([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
+  // 是否有权退登设备 / 修改用户
+  const [canUpdate, setCanUpdate] = useState(false);
   const [form, setForm] = useState({
     username: '',
     displayName: '',
@@ -124,6 +276,7 @@ function UsersContent() {
       // 全部角色（含尚未分配给任何用户的内置角色）
       if (Array.isArray(data.roles)) setAllRoles(data.roles);
       setCanAssignOwner(Boolean(data.canAssignOwner));
+      setCanUpdate(Boolean(data.canUpdate));
       setDetailTabs(Array.isArray(data.tabs) ? data.tabs : []);
     } catch {
       toast('加载用户列表失败', 'error');
@@ -286,19 +439,54 @@ function UsersContent() {
   const toggleOne = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
+  /** 拉取用户详情（资料 / 绑定身份 / 登录安全 / 登录设备） */
+  async function fetchDetail(userId: string): Promise<DetailData> {
+    const res = await fetch(`/api/console/users/${userId}/detail`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || '加载用户详情失败');
+    return data as DetailData;
+  }
+
   async function openDetail(user: UserItem) {
     setDetailUser(user);
-    setDetailTab(detailTabs[0]?.key ?? '');
-    setLoadingSessions(true);
+    setDetailTab('overview');
+    setDetailData(null);
+    setDetailError('');
+    setDetailLoading(true);
     try {
-      const res = await fetch(`/api/console/users/${user.id}/sessions`);
-      const d = await res.json();
-      const list = Array.isArray(d?.list) ? d.list : [];
-      setSessions(list);
-    } catch {
-      setSessions([]);
+      setDetailData(await fetchDetail(user.id));
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : '加载用户详情失败');
     }
-    setLoadingSessions(false);
+    setDetailLoading(false);
+  }
+
+  /** 退登设备：传 sessionId 下线单台，不传则下线该用户全部设备 */
+  async function revokeSession(sessionId?: string) {
+    if (!detailUser || revoking) return;
+    const key = sessionId || '__all__';
+    setRevoking(key);
+    try {
+      const res = await fetch(`/api/console/users/${detailUser.id}/sessions`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sessionId ? { sessionId } : {}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '下线失败');
+      const revoked = Number(data?.revoked ?? 0);
+      toast(sessionId ? '该设备已下线' : `已下线 ${revoked} 台设备`);
+      // 下线成功后刷新设备列表（刷新失败保留旧数据 不影响下线结果）
+      try {
+        setDetailData(await fetchDetail(detailUser.id));
+      } catch {
+        /* 忽略刷新失败 */
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '下线失败', 'error');
+    }
+    setRevoking('');
+    setRevokeAllOpen(false);
   }
 
   async function runBatch(action: 'delete' | 'enable' | 'disable') {
@@ -331,6 +519,11 @@ function UsersContent() {
     }
     setBatching(false);
   }
+
+  // 详情头部角色：优先详情接口数据，加载完成前用列表数据兜底
+  const detailRoles = detailData?.user.roles ?? detailUser?.roles ?? [];
+  // 查看自己时当前登录设备不可下线，批量下线也只处理其他设备
+  const hasCurrentSession = Boolean(detailData?.sessions.some((s) => s.current));
 
   return (
     <div className="space-y-6">
@@ -638,98 +831,480 @@ function UsersContent() {
         )}
       </div>
 
-      {/* 用户详情：插件 userDetailTab + 登录设备 */}
+      {/* 用户详情：多标签展示资料 / 绑定身份 / 登录安全 / 登录设备（可退登） */}
       <Modal
         open={!!detailUser}
         onClose={() => setDetailUser(null)}
         title={`用户详情 · ${detailUser?.displayName || detailUser?.username || ''}`}
-        maxWidth="max-w-2xl"
+        maxWidth="max-w-3xl"
       >
         {detailUser && (
           <div className="space-y-4">
-            <div className="grid gap-2 text-sm sm:grid-cols-2">
-              <p><span className="text-fg-muted">用户名：</span>{detailUser.username}</p>
-              <p>
-                <span className="text-fg-muted">邮箱：</span>
-                {detailUser.email ? (
-                  <span className={detailUser.emailVerified ? '' : 'text-red-500'}>
-                    {detailUser.email}
-                    {detailUser.emailVerified ? ' 已验证' : ' 未验证'}
-                  </span>
-                ) : (
-                  '-'
-                )}
-              </p>
-              <p>
-                <span className="text-fg-muted">手机号：</span>
-                {detailUser.phone ? (
-                  <span className={detailUser.phoneVerified ? '' : 'text-red-500'}>
-                    {detailUser.phone}
-                    {detailUser.phoneVerified ? ' 已验证' : ' 未验证'}
-                  </span>
-                ) : (
-                  '-'
-                )}
-              </p>
-              <p><span className="text-fg-muted">状态：</span>{statusBadge(detailUser.status).text}</p>
-              <p>
-                <span className="text-fg-muted">站长：</span>
-                {detailUser.siteOwner ? '是' : '否'}
-              </p>
-              <p><span className="text-fg-muted">最后登录：</span>{fmtDateTime(detailUser.lastLoginAt)}</p>
-            </div>
-
-            {detailTabs.length > 0 && (
-              <div>
-                <div className="mb-2 flex flex-wrap gap-1 border-b border-line pb-2">
-                  {detailTabs.map((t) => (
-                    <button
-                      key={`${t.pluginSlug}:${t.key}`}
-                      type="button"
-                      onClick={() => setDetailTab(t.key)}
-                      className={`rounded px-3 py-1.5 text-sm transition-colors ${
-                        (detailTab || detailTabs[0]?.key) === t.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-                <div
-                  className="text-sm"
-                  dangerouslySetInnerHTML={{
-                    __html: (detailTabs.find((t) => t.key === detailTab) ?? detailTabs[0])?.html ?? '',
-                  }}
+            {/* 头部摘要 */}
+            <div className="anim-fade-in flex items-center gap-3 rounded-lg border border-line bg-bg-secondary/40 p-3">
+              {detailData?.user.avatar ? (
+                <img
+                  src={detailData.user.avatar}
+                  alt=""
+                  className="h-12 w-12 shrink-0 rounded-full object-cover"
                 />
-              </div>
-            )}
-
-            <div>
-              <p className="mb-2 text-sm font-medium">登录设备</p>
-              {loadingSessions ? (
-                <p className="text-xs text-fg-muted"><Loader2 className="mr-1 inline h-3 w-3 animate-spin" />加载中…</p>
-              ) : sessions.length === 0 ? (
-                <p className="text-xs text-fg-muted">暂无活跃会话</p>
               ) : (
-                <ul className="space-y-1.5">
-                  {sessions.map((s) => (
-                    <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2 text-xs">
-                      <span>
-                        {s.device || '未知设备'} · {s.ip || '-'}
-                        {s.location && <span className="text-fg-muted"> · {s.location}</span>}
-                      </span>
-                      <span className="text-fg-muted">
-                        {fmtDateTime(s.lastActiveAt)}
-                        {typeof s.remainingDays === 'number' && ` · 剩余 ${s.remainingDays} 天`}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-lg font-bold text-primary">
+                  {(detailUser.displayName || detailUser.username || '?').slice(0, 1).toUpperCase()}
+                </span>
               )}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="truncate text-sm font-semibold">
+                    {detailData?.user.displayName || detailUser.displayName || detailUser.username}
+                  </span>
+                  <span className="truncate text-xs text-fg-muted">@{detailUser.username}</span>
+                  {detailData?.user.siteOwner && <OwnerBadge />}
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge(detailData?.user.status ?? detailUser.status).cls}`}>
+                    {statusBadge(detailData?.user.status ?? detailUser.status).text}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {detailRoles.length === 0 ? (
+                    <span className="text-xs text-fg-muted/60">无角色</span>
+                  ) : (
+                    detailRoles.map((r) => (
+                      <span key={r.roleId} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                        <ShieldCheck className="h-3 w-3" />
+                        {r.role.displayName || r.role.name}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
+
+            {detailLoading && !detailData ? (
+              <div className="space-y-2">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="skeleton h-10 w-full" />
+                ))}
+              </div>
+            ) : detailError ? (
+              <div className="flex items-center gap-2 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-500">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {detailError}
+              </div>
+            ) : detailData ? (
+              <>
+                {/* 标签栏：系统标签 + 插件 userDetailTab */}
+                <div className="flex flex-wrap gap-1 border-b border-line pb-2">
+                  {DETAIL_TABS.map((t) => {
+                    const count =
+                      t.key === 'bindings'
+                        ? detailData.identities.length
+                        : t.key === 'devices'
+                          ? detailData.sessions.length
+                          : t.key === 'history'
+                            ? detailData.usernameHistory.length
+                            : 0;
+                    return (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => setDetailTab(t.key)}
+                        className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
+                          detailTab === t.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                        }`}
+                      >
+                        <t.icon className="h-3.5 w-3.5" />
+                        {t.label}
+                        {count > 0 && <span className="text-[10px] opacity-70">{count}</span>}
+                      </button>
+                    );
+                  })}
+                  {detailTabs.map((t) => {
+                    const key = `plugin:${t.pluginSlug}:${t.key}`;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setDetailTab(key)}
+                        className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
+                          detailTab === key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div key={detailTab} className="anim-fade-in">
+                  {/* 概览 */}
+                  {detailTab === 'overview' && (
+                    <div className="space-y-3">
+                      <div className="grid gap-x-6 sm:grid-cols-2">
+                        <InfoRow label="用户名">@{detailData.user.username}</InfoRow>
+                        <InfoRow label="显示名称">{detailData.user.displayName || '—'}</InfoRow>
+                        <InfoRow label="邮箱">
+                          {detailData.user.email ? (
+                            <span className={detailData.user.emailVerified ? '' : 'text-red-500'}>
+                              {detailData.user.email}
+                              {detailData.user.emailVerified ? ' 已验证' : ' 未验证'}
+                            </span>
+                          ) : (
+                            '未绑定'
+                          )}
+                        </InfoRow>
+                        <InfoRow label="手机号">
+                          {detailData.user.phone ? (
+                            <span className={detailData.user.phoneVerified ? '' : 'text-red-500'}>
+                              {detailData.user.phone}
+                              {detailData.user.phoneVerified ? ' 已验证' : ' 未验证'}
+                            </span>
+                          ) : (
+                            '未绑定'
+                          )}
+                        </InfoRow>
+                        <InfoRow label="注册时间">{fmtDate(detailData.user.createdAt)}</InfoRow>
+                        <InfoRow label="资料更新">{fmtDate(detailData.user.updatedAt)}</InfoRow>
+                        <InfoRow label="最后登录">{fmtDateTime(detailData.user.lastLoginAt)}</InfoRow>
+                        <InfoRow label="最后登录 IP">
+                          {detailData.user.lastLoginIp ? (
+                            <span className="text-xs">
+                              {detailData.user.lastLoginIp}
+                              {detailData.lastLoginLocation ? (
+                                <span className="text-fg-muted"> · {detailData.lastLoginLocation}</span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </InfoRow>
+                        <InfoRow label="登录失败次数">
+                          {detailData.user.loginFailCount > 0 ? (
+                            <span className="text-red-500">{detailData.user.loginFailCount} 次</span>
+                          ) : (
+                            '0 次'
+                          )}
+                        </InfoRow>
+                        <InfoRow label="锁定至">
+                          {detailData.user.lockedUntil ? (
+                            <span className={new Date(detailData.user.lockedUntil).getTime() > Date.now() ? 'text-red-500' : ''}>
+                              {fmtDate(detailData.user.lockedUntil)}
+                            </span>
+                          ) : (
+                            '未锁定'
+                          )}
+                        </InfoRow>
+                        <InfoRow label="内容">
+                          <span className="text-xs text-fg-muted">
+                            文章 {detailData.stats.posts} · 评论 {detailData.stats.comments} · 说说 {detailData.stats.moments}
+                          </span>
+                        </InfoRow>
+                        <InfoRow label="用户 ID">
+                          <span className="text-xs text-fg-muted">{detailData.user.id}</span>
+                        </InfoRow>
+                      </div>
+                      {(detailData.user.bio || detailData.user.description) && (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {detailData.user.bio && (
+                            <div className="rounded border border-line px-3 py-2">
+                              <p className="mb-0.5 text-xs text-fg-muted">个人简介</p>
+                              <p className="whitespace-pre-wrap break-words text-sm">{detailData.user.bio}</p>
+                            </div>
+                          )}
+                          {detailData.user.description && (
+                            <div className="rounded border border-line px-3 py-2">
+                              <p className="mb-0.5 text-xs text-fg-muted">个人描述</p>
+                              <p className="whitespace-pre-wrap break-words text-sm">{detailData.user.description}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 账号绑定：邮箱 / 手机号 / 密码 / LDAP / 第三方 / 插件登录方式 */}
+                  {detailTab === 'bindings' && (
+                    <div className="space-y-3">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <div className="rounded border border-line px-3 py-2">
+                          <p className="text-xs text-fg-muted">邮箱</p>
+                          <p className="mt-1 break-all text-sm">{detailData.user.email || '未绑定'}</p>
+                          <p className="mt-0.5 text-xs">
+                            {detailData.user.email ? (
+                              detailData.user.emailVerified ? (
+                                <span className="text-emerald-600">已验证</span>
+                              ) : (
+                                <span className="text-red-500">未验证</span>
+                              )
+                            ) : (
+                              <span className="text-fg-muted">—</span>
+                            )}
+                          </p>
+                        </div>
+                        <div className="rounded border border-line px-3 py-2">
+                          <p className="text-xs text-fg-muted">手机号</p>
+                          <p className="mt-1 break-all text-sm">{detailData.user.phone || '未绑定'}</p>
+                          <p className="mt-0.5 text-xs">
+                            {detailData.user.phone ? (
+                              detailData.user.phoneVerified ? (
+                                <span className="text-emerald-600">已验证</span>
+                              ) : (
+                                <span className="text-red-500">未验证</span>
+                              )
+                            ) : (
+                              <span className="text-fg-muted">—</span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="mb-2 text-sm font-medium">
+                          已绑定身份
+                          <span className="ml-1.5 text-xs text-fg-muted">{detailData.identities.length} 项</span>
+                        </p>
+                        {detailData.identities.length === 0 ? (
+                          <p className="rounded border border-dashed border-line px-4 py-3 text-center text-xs text-fg-muted">
+                            暂无第三方 / LDAP / 插件登录方式绑定
+                          </p>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {detailData.identities.map((it) => (
+                              <li key={it.id} className="flex flex-wrap items-center gap-2.5 rounded border border-line px-3 py-2">
+                                {it.avatar ? (
+                                  <img src={it.avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" />
+                                ) : (
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-fg-muted">
+                                    <Link2 className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm">{it.label}</span>
+                                    <span className="rounded-full bg-bg-secondary px-1.5 py-0.5 text-[10px] text-fg-muted">
+                                      {IDENTITY_KIND_LABELS[it.kind]}
+                                    </span>
+                                    {it.displayName && (
+                                      <span className="text-xs text-fg-muted">{it.displayName}</span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 break-all text-xs text-fg-muted">标识 {it.identifier}</p>
+                                </div>
+                                <div className="text-right text-xs text-fg-muted">
+                                  <p>绑定 {fmtDate(it.boundAt)}</p>
+                                  <p>最近使用 {fmtDate(it.lastUsedAt)}</p>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 登录安全：通行密钥 + Authenticator 验证器 */}
+                  {detailTab === 'security' && (
+                    <div className="space-y-4">
+                      <div>
+                        <p className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+                          <KeyRound className="h-3.5 w-3.5 text-fg-muted" />
+                          通行密钥
+                          <span className="text-xs text-fg-muted">{detailData.passkeys.length} 个</span>
+                        </p>
+                        {detailData.passkeys.length === 0 ? (
+                          <p className="rounded border border-dashed border-line px-4 py-3 text-center text-xs text-fg-muted">
+                            未绑定通行密钥
+                          </p>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {detailData.passkeys.map((p) => (
+                              <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm">{p.name || '通行密钥'}</p>
+                                  <p className="mt-0.5 text-xs text-fg-muted">
+                                    {p.deviceType === 'multiDevice' ? '可同步设备' : p.deviceType === 'singleDevice' ? '单设备' : '设备类型未知'}
+                                    {p.backedUp ? ' · 已云备份' : ''}
+                                  </p>
+                                </div>
+                                <div className="text-right text-xs text-fg-muted">
+                                  <p>添加 {fmtDate(p.createdAt)}</p>
+                                  <p>最近使用 {fmtDate(p.lastUsedAt)}</p>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div>
+                        <p className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+                          <ShieldCheck className="h-3.5 w-3.5 text-fg-muted" />
+                          Authenticator 验证器
+                          <span className="text-xs text-fg-muted">{detailData.authenticators.length} 个</span>
+                        </p>
+                        {detailData.authenticators.length === 0 ? (
+                          <p className="rounded border border-dashed border-line px-4 py-3 text-center text-xs text-fg-muted">
+                            未绑定验证器
+                          </p>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {detailData.authenticators.map((a) => (
+                              <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2">
+                                <p className="text-sm">{a.name}</p>
+                                <div className="text-right text-xs text-fg-muted">
+                                  <p>绑定 {fmtDate(a.createdAt)}</p>
+                                  <p>最近使用 {fmtDate(a.lastUsedAt)}</p>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 登录设备：可单台下线 / 全部下线 */}
+                  {detailTab === 'devices' && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-fg-muted">共 {detailData.sessions.length} 台在线设备</p>
+                        {canUpdate && detailData.sessions.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setRevokeAllOpen(true)}
+                            disabled={!!revoking}
+                            className="inline-flex items-center gap-1.5 rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95 disabled:opacity-60"
+                          >
+                            <LogOut className="h-3.5 w-3.5" />
+                            {hasCurrentSession ? '下线其他设备' : '全部下线'}
+                          </button>
+                        )}
+                      </div>
+                      {detailData.sessions.length === 0 ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          暂无活跃会话
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {detailData.sessions.map((s) => (
+                            <li key={s.id} className="flex flex-wrap items-center gap-2.5 rounded border border-line px-3 py-2">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-fg-muted">
+                                <Monitor className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm">{s.device || '未知设备'}</span>
+                                  <span className="rounded-full bg-bg-secondary px-1.5 py-0.5 text-[10px] text-fg-muted">
+                                    {formatLoginMethod(s.loginMethod)}
+                                  </span>
+                                  {s.current && (
+                                    <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-600">当前</span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 break-all text-xs text-fg-muted">
+                                  {s.ip || '-'}
+                                  {s.location ? ` · ${s.location}` : ''}
+                                </p>
+                                <p className="text-xs text-fg-muted">
+                                  最近活跃 {fmtDate(s.lastActiveAt)}
+                                  {typeof s.remainingDays === 'number' ? ` · 剩余 ${s.remainingDays} 天` : ''}
+                                </p>
+                              </div>
+                              {canUpdate && (
+                                <button
+                                  type="button"
+                                  onClick={() => revokeSession(s.id)}
+                                  disabled={!!revoking || s.current}
+                                  title={s.current ? '当前登录设备不可下线' : '下线该设备'}
+                                  className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:border-red-300 hover:bg-red-50 hover:text-red-500 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  {revoking === s.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <LogOut className="h-3.5 w-3.5" />
+                                  )}
+                                  下线
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {!canUpdate && (
+                        <p className="text-xs text-fg-muted">当前账号没有「更新用户」权限 无法下线设备</p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 内容统计 */}
+                  {detailTab === 'content' && (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {[
+                        { label: '文章', value: detailData.stats.posts },
+                        { label: '页面', value: detailData.stats.pages },
+                        { label: '评论', value: detailData.stats.comments },
+                        { label: '说说', value: detailData.stats.moments },
+                        { label: '友链', value: detailData.stats.links },
+                        { label: '附件', value: detailData.stats.attachments },
+                      ].map((item) => (
+                        <div key={item.label} className="rounded border border-line px-3 py-3 text-center">
+                          <p className="text-lg font-semibold">{item.value}</p>
+                          <p className="mt-0.5 text-xs text-fg-muted">{item.label}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 用户名历史 */}
+                  {detailTab === 'history' && (
+                    <div>
+                      {detailData.usernameHistory.length === 0 ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          没有改名记录
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {detailData.usernameHistory.map((h) => (
+                            <li key={`${h.username}-${h.changedAt}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2">
+                              <span className="text-sm">@{h.username}</span>
+                              <span className="text-xs text-fg-muted">{fmtDate(h.changedAt)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 插件提供的详情标签 */}
+                  {DETAIL_TABS.every((t) => t.key !== detailTab) && (
+                    <div
+                      className="text-sm"
+                      dangerouslySetInnerHTML={{
+                        __html:
+                          detailTabs.find((t) => `plugin:${t.pluginSlug}:${t.key}` === detailTab)?.html ?? '',
+                      }}
+                    />
+                  )}
+                </div>
+              </>
+            ) : null}
           </div>
         )}
       </Modal>
+
+      {/* 全部设备下线确认（查看自己时保留当前登录设备） */}
+      <ConfirmDialog
+        open={revokeAllOpen}
+        title={hasCurrentSession ? '下线其他设备' : '下线全部设备'}
+        message={
+          hasCurrentSession
+            ? '确定下线除当前登录设备外的全部设备吗 其他设备上的登录会立即失效'
+            : `确定让「${detailUser?.displayName || detailUser?.username || ''}」的全部登录设备下线吗 该用户需要重新登录`
+        }
+        confirmText={hasCurrentSession ? '下线其他设备' : '全部下线'}
+        loading={revoking === '__all__'}
+        onCancel={() => setRevokeAllOpen(false)}
+        onConfirm={() => revokeSession()}
+      />
 
       {/* 新建/编辑模态 */}
       <Modal

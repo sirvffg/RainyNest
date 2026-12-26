@@ -2097,7 +2097,6 @@ function SettingsContent() {
           {activeTab === 'security' && (
             <>
               <p className="text-sm font-medium">运维</p>
-              {toggleRow('enableRss', '启用 RSS', '提供订阅源输出')}
               {toggleRow('enableSitemap', '启用 Sitemap', '生成站点地图供搜索引擎抓取')}
               {selectField(
                 'ipSource',

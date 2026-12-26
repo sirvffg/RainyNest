@@ -1703,8 +1703,10 @@ const nextAuth = NextAuth(async () => {
           const ttlMs = rememberMe ? rememberMeTtlMs(site.rememberMeDays) : NON_REMEMBER_SESSION_TTL_MS;
 
           // ⭐ 仅登录时写一次 Session 表，后续请求不再写库
+          let loginIp: string | null = null;
           try {
             const meta = await readRequestMeta();
+            loginIp = meta.ip ?? null;
             const created = await createSession({
               userId: authUser.id,
               userAgent: meta.userAgent,
@@ -1716,6 +1718,13 @@ const nextAuth = NextAuth(async () => {
           } catch {
             /* 会话记录失败不影响登录 */
           }
+          // 最后登录时间与 IP 统一在这里落库（所有登录方式都会经过这里）
+          void db.user
+            .update({
+              where: { id: authUser.id },
+              data: { lastLoginAt: new Date(), ...(loginIp ? { lastLoginIp: loginIp } : {}) },
+            })
+            .catch(() => {});
           // 登录成功清空失败计数与限速
           await clearUserLoginFailures(authUser.id);
         } else if (token.sub) {
