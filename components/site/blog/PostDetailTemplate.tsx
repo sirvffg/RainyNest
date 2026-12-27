@@ -1,7 +1,7 @@
 // components/site/blog/PostDetailTemplate.tsx — 文章详情页内置模板
 // 主题可通过 scripts/themes/<slug>/templates/post-detail.tsx 覆盖本组件，
 // Props 契约见 lib/theme/templates.ts（PostDetailTemplateProps）
-import { Eye, Clock, FolderOpen, Tag as TagIcon, MessageSquare } from 'lucide-react';
+import { Eye, Clock, FolderOpen, Tag as TagIcon, MessageSquare, BookOpen } from 'lucide-react';
 import type { PostDetailTemplateProps } from '@/lib/theme/templates';
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
 
@@ -28,6 +28,10 @@ export default function PostDetailTemplate({ post, html, commentsCount, slots }:
               <span className="inline-flex items-center gap-1">
                 <Eye className="w-3.5 h-3.5" />
                 {post.views} 次浏览
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <BookOpen className="w-3.5 h-3.5" />
+                约 {post.readingMinutes} 分钟 · {post.wordCount} 字
               </span>
               {post.category && (
                 <span className="inline-flex items-center gap-1 text-primary">
@@ -56,8 +60,11 @@ export default function PostDetailTemplate({ post, html, commentsCount, slots }:
             // 动画延迟由容器类统一控制
           />
 
-          {/* 插件扩展点：injectPostContent 文末追加块（相关文章/打赏/版权等） */}
+          {/* 插件扩展点：injectPostContent 文末追加块（版权 / 打赏等） */}
           {slots.contentBlocks}
+
+          {/* 系统内置：相关文章（共享标签 / 同分类推荐） */}
+          {slots.related}
         </article>
 
         {/* 评论区（宿主已处理第三方评论替换 / 关闭评论；全站评论关闭时插槽为空 整块隐藏） */}

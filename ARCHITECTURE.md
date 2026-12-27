@@ -2901,8 +2901,6 @@ export async function reloadPlugins() {
 | `rss-feed`        | RSS/Atom 双格式输出               | customApi + customFrontendRoutes                 | ✅  |
 | `sitemap-enhance` | sitemap.xml 额外规则             | customApi                                        | ❌  |
 | `comment-filter`  | 垃圾评论自动审核（关键词/IP）             | beforeCommentApprove                             | ❌  |
-| `reading-time`    | 文章阅读时间显示                     | onRenderMarkdown                                 | ✅  |
-| `related-posts`   | 相关文章推荐小部件                    | injectSidebarWidget                              | ❌  |
 
 > 注：`page-views` 插件已移除——路径级 PV 统计已合并进系统统计页（`/console/tools/stats`，直接聚合 analytics 库 PageView 表）。`onPageView` 扩展点保留，供社区插件做旁路增强。
 
@@ -5697,9 +5695,9 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 - 文章详情：`injectSinglePageContent`（`collectPostContentHtml`）、第三方评论组件替换（`getCommentWidgetHtml`）、`injectCommentField`（`CommentForm` 动态字段）
 - `components/markdown/MermaidRenderer.tsx`：按需加载 Mermaid ESM
 
-### 15.5 内置插件（8 个）
+### 15.5 内置插件（6 个）
 
-`announcement-bar`（新增，演示 `injectHeaderAction`/`dashboardQuickAction`/`injectFooter`/`apiMiddleware`/`notifier`）、`code-highlight`、`comment-filter`、`default-seo`、`reading-time`、`related-posts`、`rss-feed`、`sitemap-enhance`。
+`announcement-bar`（新增，演示 `injectHeaderAction`/`dashboardQuickAction`/`injectFooter`/`apiMiddleware`/`notifier`）、`code-highlight`、`comment-filter`、`default-seo`、`rss-feed`、`sitemap-enhance`。阅读时间与相关文章已固化为宿主能力（`lib/markdown/reading-time.ts`、`lib/post/related.ts`），不再以插件形式提供。
 
 ### 15.6 部署文件
 

@@ -9,6 +9,9 @@ import { firstWins } from '@/lib/plugin/engine';
 import { collectPostContentHtml, getCommentWidgetHtml, collectCommentFields, getCommentEditorComponent, getCommentContentRenderer, renderPluginComponentHtml } from '@/lib/plugin/ui';
 import type { CommentContentProps } from '@/lib/plugin/ui';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { estimateReadingStats } from '@/lib/markdown/reading-time';
+import { getRelatedPosts, type RelatedPostItem } from '@/lib/post/related';
+import RelatedPosts from '@/components/site/blog/RelatedPosts';
 import { decodeRouteSlug } from '@/lib/slug';
 import { resolveSystemTemplate, type PostDetailTemplateProps, type PostDetailTemplate as PostDetailTemplateComp } from '@/lib/theme/templates';
 import PostDetailTemplate from '@/components/site/blog/PostDetailTemplate';
@@ -121,6 +124,12 @@ export default async function BlogPostPage({ params }: Props) {
   const site = await getSiteSetting();
   // 服务端 unified 管线渲染（插件预处理 + Expressive Code 异步高亮）
   const html = await renderMarkdown(post.content);
+  const reading = estimateReadingStats(post.content);
+  // 相关文章：宿主统一推荐，查询失败不影响正文渲染
+  let related: RelatedPostItem[] = [];
+  try {
+    related = await getRelatedPosts(post.slug, 5);
+  } catch { /* 推荐失败忽略 */ }
   const date = post.publishedAt || post.createdAt;
 
   // 评论区：首屏只取公开评论（SEO），登录态与私密评论由客户端再次拉取
@@ -209,6 +218,8 @@ export default async function BlogPostPage({ params }: Props) {
       author: post.author.displayName,
       date,
       views: post.views,
+      readingMinutes: reading.minutes,
+      wordCount: reading.words,
       category: post.category,
       tags: post.tags.map(({ tag }) => ({ name: tag.name, slug: tag.slug })),
       coverImage: post.coverImage,
@@ -248,6 +259,7 @@ export default async function BlogPostPage({ params }: Props) {
             ))}
           </div>
         ) : null,
+      related: related.length > 0 ? <RelatedPosts items={related} /> : null,
     },
   };
 

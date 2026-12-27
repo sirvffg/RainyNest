@@ -111,5 +111,5 @@ export async function renderMarkdown(content: string): Promise<string> {
 }
 
 // 阅读时间与评论渲染分别位于独立模块，这里统一导出方便调用方使用
-export { estimateReadingTime } from './reading-time';
+export { estimateReadingTime, estimateReadingStats } from './reading-time';
 export { renderCommentMarkdown } from './comment';

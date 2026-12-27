@@ -113,6 +113,10 @@ export interface PostDetailTemplateProps {
     date: Date;
     /** 浏览量 */
     views: number;
+    /** 预计阅读时间（分钟，宿主统一估算，至少 1） */
+    readingMinutes: number;
+    /** 正文字数（中日韩按字计，英文按词计） */
+    wordCount: number;
     /** 分类（可能为 null） */
     category: { name: string; slug: string } | null;
     /** 标签列表 */
@@ -134,8 +138,10 @@ export interface PostDetailTemplateProps {
     tocDesktop: ReactNode;
     /** 完整评论区（含表单 / 列表 / 第三方评论，已处理 allowComment 与插件替换） */
     comments: ReactNode;
-    /** 插件文末追加块（相关文章 / 版权等，空则不渲染） */
+    /** 插件文末追加块（版权 / 打赏等，空则不渲染） */
     contentBlocks: ReactNode;
+    /** 相关文章（宿主按共享标签与分类推荐，空则不渲染） */
+    related: ReactNode;
   };
 }
 

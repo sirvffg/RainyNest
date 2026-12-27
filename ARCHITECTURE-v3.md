@@ -367,8 +367,6 @@ if (blocked) return blocked;
 | `code-highlight`   | 代码高亮增强                         |
 | `comment-filter`   | 评论敏感词/频率过滤                     |
 | `default-seo`      | 默认 SEO metadata 补全             |
-| `reading-time`     | 阅读时间注入                         |
-| `related-posts`    | 相关文章 + 主题模板示例                  |
 | `rss-feed`         | `/rss.xml`、`/atom.xml`         |
 | `sitemap-enhance`  | sitemap 增强                     |
 

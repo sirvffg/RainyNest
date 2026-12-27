@@ -603,6 +603,8 @@ export default function ThemeLayout({ site, header, sidebar, footer, footerNodes
 |------|------|------|
 | `post.title / author / views / allowComment` | 基础字段 | 文章信息 |
 | `post.date` | `Date` | 发布时间（无则创建时间） |
+| `post.readingMinutes` | `number` | 预计阅读时间（分钟，宿主统一估算，至少 1） |
+| `post.wordCount` | `number` | 正文字数（中日韩按字计，英文按词计） |
 | `post.category` | `{name, slug} \| null` | 分类 |
 | `post.tags` | `{name, slug}[]` | 标签 |
 | `post.coverImage` | `string \| null` | 封面 |
@@ -611,6 +613,7 @@ export default function ThemeLayout({ site, header, sidebar, footer, footerNodes
 | `slots.tocMobile / tocDesktop` | `ReactNode` | 移动/桌面端目录 |
 | `slots.comments` | `ReactNode` | 评论区（已处理关闭评论与插件替换） |
 | `slots.contentBlocks` | `ReactNode \| null` | 插件文末追加块 |
+| `slots.related` | `ReactNode \| null` | 相关文章（宿主按共享标签/分类推荐，空则 null） |
 
 主题模板中的 Tailwind class 由 `tailwind.config.ts` 的 `./scripts/themes/**/templates/**` 扫描生成，自定义新 class 后需重启 dev/build 一次。在线预览走 `/preview?theme=<slug>`，若目标主题提供 `home.tsx` 会直接渲染该模板。
 
@@ -629,7 +632,7 @@ scripts/plugins/<pluginSlug>/templates/<name>.tsx
 
 ```ts
 import { resolvePluginTemplate } from '@/lib/plugin/theme-integration';
-const mod = await resolvePluginTemplate('related-posts', 'stats-card');
+const mod = await resolvePluginTemplate('code-highlight', 'stats-card');
 // 主题覆盖存在 → 返回主题的 tsx 模块
 // 否则 → 返回插件自带的 tsx 模块
 // 都没有 → 返回 null
@@ -643,7 +646,7 @@ const mod = await resolvePluginTemplate('related-posts', 'stats-card');
 │                                                       │
 │  getActiveTheme() → cssVars → 注入 <html style>       │
 │  collectInjectFooter() → 插件结果 → 注入页面底部       │
-│  resolvePluginTemplate('related-posts', 'card')       │
+│  resolvePluginTemplate('code-highlight', 'card')      │
 │    → 主题覆盖存在? ── YES ── import 主题模板          │
 │    →                 NO  ── import 插件自带模板        │
 └─────────────────────────────────────────────────────┘
