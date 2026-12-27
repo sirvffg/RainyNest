@@ -1,33 +1,15 @@
-// app/api/analytics/online/route.ts — 实时在线人数（SSE）
-// 每 5 秒推送最近 5 分钟内的去重会话数；单连接最长 30 分钟
+// app/api/analytics/online/route.ts — 实时在线访客（SSE）
+// 每 5 秒推送一次在线快照（在线数 + 最近访客列表），与 /api/console/analytics/online 同源；
+// 单连接最长 30 分钟，客户端 EventSource 会自动重连
 import { NextResponse } from 'next/server';
 import { requireSession } from '@/lib/api-auth';
-import { analytics } from '@/lib/analytics';
+import { getOnlineOverview } from '@/lib/analytics/online-overview';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const WINDOW_MS = 5 * 60 * 1000;
 const INTERVAL_MS = 5 * 1000;
 const MAX_DURATION_MS = 30 * 60 * 1000;
-
-// 统计窗口内去重 sessionId；数据库异常返回 null（连接保持，不发数据）
-async function countOnline(): Promise<number | null> {
-  try {
-    const rows = await analytics.pageView.findMany({
-      where: {
-        createdAt: { gte: new Date(Date.now() - WINDOW_MS) },
-        sessionId: { not: null },
-      },
-      select: { sessionId: true },
-      distinct: ['sessionId'],
-    });
-    return rows.filter((r) => r.sessionId).length;
-  } catch (err) {
-    console.error('[api/analytics/online] count failed:', err);
-    return null;
-  }
-}
 
 export async function GET(req: Request) {
   const session = await requireSession();
@@ -65,13 +47,13 @@ export async function GET(req: Request) {
       };
 
       const tick = async () => {
-        const n = await countOnline();
-        if (n === null) {
+        try {
+          const snapshot = await getOnlineOverview();
+          send(`data: ${JSON.stringify(snapshot)}\n\n`);
+        } catch {
           // 统计库异常时发送注释心跳，保持连接不中断
           send(': heartbeat\n\n');
-          return;
         }
-        send(`data: ${JSON.stringify({ online: n })}\n\n`);
       };
 
       req.signal?.addEventListener('abort', cleanup);

@@ -620,7 +620,9 @@ remark-parse
 ### 12.2 聚合与在线人数
 
 - `startAnalyticsScheduler()`：每分钟执行增量聚合（水位线去重），每 30 分钟对两个库执行 WAL checkpoint，进程退出前再合并一次
-- 在线人数 SSE：`/api/analytics/online`，需登录，每 5 秒推送最近 5 分钟去重 session 数，单连接最长 30 分钟
+- 在线人数 SSE：`/api/analytics/online`，需登录，每 5 秒推送最近 5 分钟活跃的 `OnlineVisitor` 数（与后台概览同口径），单连接最长 30 分钟
+- 在线判定：`AnalyticsBeacon` 页面可见时每 45 秒发一次心跳，心跳只刷新 `OnlineVisitor.lastSeen` 不产生 PV；页面隐藏即停止，5 分钟后自然离线；`OnlineVisitor` 每小时级清理 24 小时前的记录
+- PV 防刷：`/api/analytics/pv` 按 IP 限流（每分钟 300 次）；同会话同路径 60 秒内只计一次 PV；后台/个人中心/预览/登录注册页不上报，服务端再按 `lib/analytics/scope.ts` 校验一次，非前台路径的上报（含心跳）直接丢弃——在线表与 PV 只含前台数据；bot/脚本流量照常计入，在线卡片按 UA 标记 BOT
 - GeoIP：`lib/analytics/geo.ts` 优先读 `CF-IPCountry` / `X-Vercel-IP-Country` / `X-Country-Code`；可选动态加载 `geoip-lite`；内网 IP 跳过
 - 访客 IP 来源由 `ipSource` 控制（auto/direct/custom）
 

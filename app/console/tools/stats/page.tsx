@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Eye, FileText, Route, TrendingUp } from 'lucide-react';
+import { BarChart3, Eye, FileText, LogIn, Route, TrendingUp } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 
 interface TrendPoint {
@@ -35,6 +35,22 @@ interface DetailedStats {
   totalPvAllTime: number;
 }
 
+interface LoginLogItem {
+  id: string;
+  username: string;
+  method: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  success: boolean;
+  reason: string | null;
+  createdAt: string;
+}
+
+interface LoginLogsData {
+  list: LoginLogItem[];
+  today: { success: number; fail: number };
+}
+
 export default function StatsPage() {
   return (
     <ToastProvider>
@@ -46,14 +62,18 @@ export default function StatsPage() {
 function StatsContent() {
   const toast = useToast();
   const [stats, setStats] = useState<DetailedStats | null>(null);
+  const [loginLogs, setLoginLogs] = useState<LoginLogsData | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/console/stats/detailed');
-      const data = await res.json();
-      setStats(data ?? {});
+      const [res, logsRes] = await Promise.all([
+        fetch('/api/console/stats/detailed'),
+        fetch('/api/console/login-logs?limit=20', { cache: 'no-store' }),
+      ]);
+      setStats((await res.json()) ?? {});
+      if (logsRes.ok) setLoginLogs(await logsRes.json());
     } catch {
       toast('加载统计数据失败', 'error');
     }
@@ -90,6 +110,8 @@ function StatsContent() {
       </div>
 
       <PathsSection paths={stats?.topPaths ?? []} totalPv={stats?.totalPvAllTime ?? 0} />
+
+      <LoginLogsSection data={loginLogs} />
     </div>
   );
 }
@@ -338,6 +360,118 @@ function SourcesSection({ sources }: { sources: SourceItem[] }) {
     </div>
   );
 }
+
+/* ═══════════ 登录记录 ═══════════ */
+
+const LOGIN_METHOD_LABELS: Record<string, string> = {
+  password: '密码',
+  'email-code': '邮箱验证码',
+  'sms-code': '短信验证码',
+  ldap: 'LDAP',
+  passkey: '通行密钥',
+  authenticator: '验证器',
+  github: 'GitHub',
+  google: 'Google',
+  wechat: '微信',
+  'wechat-mp': '微信公众号',
+  wecom: '企业微信',
+  'wecom-third': '企业微信扫码',
+  qq: 'QQ',
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  baidu: '百度',
+  weibo: '微博',
+  aliyun: '阿里云',
+};
+
+function loginMethodLabel(method: string | null): string {
+  if (!method) return '未知方式';
+  const [base, extra] = method.split('+');
+  const label = LOGIN_METHOD_LABELS[base] ?? base;
+  return extra === 'authenticator' ? `${label} + 动态码` : label;
+}
+
+function loginReasonLabel(reason: string | null): string {
+  if (!reason) return '';
+  if (reason === 'AUTH_FAILED') return '凭证校验失败';
+  if (reason === 'LOCKED') return '失败次数过多已锁定';
+  return reason;
+}
+
+function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
+  const list = data?.list ?? [];
+  return (
+    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.25s' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <LogIn className="h-4 w-4 text-primary" />
+          登录记录
+        </h2>
+        <div className="flex items-center gap-2 text-xs">
+          <span className="rounded bg-emerald-50 px-2 py-1 font-medium text-emerald-600">
+            今日成功 {data ? data.today.success.toLocaleString('zh-CN') : '--'}
+          </span>
+          <span className="rounded bg-red-50 px-2 py-1 font-medium text-red-500">
+            今日失败 {data ? data.today.fail.toLocaleString('zh-CN') : '--'}
+          </span>
+        </div>
+      </div>
+
+      {list.length === 0 ? (
+        <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          {data ? '暂无登录记录' : '正在加载登录记录...'}
+        </p>
+      ) : (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs text-fg-muted">
+              <tr className="border-b border-line">
+                <th className="px-2 py-2 font-medium">状态</th>
+                <th className="px-2 py-2 font-medium">账号</th>
+                <th className="hidden px-2 py-2 font-medium sm:table-cell">方式</th>
+                <th className="px-2 py-2 font-medium">IP</th>
+                <th className="px-2 py-2 font-medium">时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((log) => (
+                <tr
+                  key={log.id}
+                  className="border-b border-line/60 transition-colors last:border-0 hover:bg-bg-secondary/50"
+                >
+                  <td className="px-2 py-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] ${
+                        log.success ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'
+                      }`}
+                      title={log.success ? '' : loginReasonLabel(log.reason)}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${log.success ? 'bg-emerald-500' : 'bg-red-400'}`}
+                      />
+                      {log.success ? '成功' : '失败'}
+                    </span>
+                  </td>
+                  <td className="max-w-[12rem] truncate px-2 py-2" title={log.username}>
+                    {log.username || '-'}
+                  </td>
+                  <td className="hidden px-2 py-2 text-xs text-fg-muted sm:table-cell">
+                    {loginMethodLabel(log.method)}
+                  </td>
+                  <td className="px-2 py-2 font-mono text-xs text-fg-muted">{log.ip || '-'}</td>
+                  <td className="whitespace-nowrap px-2 py-2 text-xs text-fg-muted">
+                    {new Date(log.createdAt).toLocaleString('zh-CN')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 
 /* ═══════════ 路径浏览排行（原 page-views 插件能力） ═══════════ */
 

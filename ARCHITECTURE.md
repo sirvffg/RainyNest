@@ -5674,7 +5674,7 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 
 - 备份/恢复：`app/api/console/backup`、`backup/restore`；定时策略读 `autoBackupCron/autoBackupKeep`
 - 缓存工具（重置浏览量 / 重建 FTS5 / 刷新 ISR）：`app/api/console/cache` + `app/console/tools/cache/page.tsx`
-- 实时在线人数 SSE：`app/api/analytics/online`（5 秒推送、30 分钟重连，需登录）
+- 实时在线人数 SSE：`app/api/analytics/online`（5 秒推送、30 分钟重连，需登录；在线数取自 `OnlineVisitor.lastSeen`，页面可见时 45 秒心跳刷新）
 - GeoIP：`lib/analytics/geo.ts`（优先 CDN 请求头，可选动态加载 `geoip-lite`，内网跳过）
 - 定时发布/聚合：`app/api/cron/publish`、`app/api/cron/analytics`
 

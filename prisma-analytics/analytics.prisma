@@ -40,11 +40,30 @@ model PageView {
 model OnlineVisitor {
   id        String   @id @default(cuid())
   sessionId String   @unique
+  // 已登录访客的主库 User.id（匿名访客为空），仅用于在后台显示身份
+  userId    String?
   ip        String?
   path      String?
   userAgent String?
   firstSeen DateTime @default(now())
   lastSeen  DateTime @default(now())
+}
+
+// ========== 登录记录（后台「访问统计 → 登录记录」）==========
+// 只读展示用，与访问日志同库；userId 可为空（失败时按标识记录）
+model LoginLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  username  String
+  method    String?
+  ip        String?
+  userAgent String?
+  success   Boolean  @default(true)
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId])
 }
 
 // ========== 日统计聚合 ==========

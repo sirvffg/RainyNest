@@ -3,6 +3,7 @@
 // 2) 不存在的标识：按用户名/邮箱在内存中限速，避免无限撞库
 import 'server-only';
 import { db } from './prisma';
+import { analytics } from './analytics';
 
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -68,7 +69,23 @@ export function clearLoginThrottle(identifier: string): void {
   throttleMap.delete(throttleKey(identifier));
 }
 
-/** 记录本地用户一次登录失败；达到阈值后按 lockMs 锁定账号 */
+/** 读取当前请求的 IP / UA（写登录日志用，失败不影响登录流程） */
+async function readLoginRequestMeta(): Promise<{ ip?: string; userAgent?: string }> {
+  try {
+    const { headers } = await import('next/headers');
+    const h = await headers();
+    const ip =
+      h.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      h.get('x-real-ip') ||
+      h.get('cf-connecting-ip') ||
+      undefined;
+    return { ip, userAgent: h.get('user-agent') || undefined };
+  } catch {
+    return {};
+  }
+}
+
+/** 记录本地用户一次登录失败；达到阈值后按 lockMs 锁定账号，并写入一条失败登录日志 */
 export async function recordUserLoginFailure(
   userId: string,
   lockMs: number = LOGIN_LOCK_MS
@@ -76,23 +93,34 @@ export async function recordUserLoginFailure(
   try {
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { loginFailCount: true, lockedUntil: true },
+      select: { username: true, loginFailCount: true, lockedUntil: true },
     });
     if (!user) return;
     const now = Date.now();
     if (user.lockedUntil && user.lockedUntil.getTime() > now) return;
     const base = user.lockedUntil ? 0 : user.loginFailCount;
     const nextCount = base + 1;
+    const locked = nextCount >= LOGIN_MAX_FAILURES;
     await db.user.update({
       where: { id: userId },
       data: {
         loginFailCount: nextCount,
-        lockedUntil:
-          nextCount >= LOGIN_MAX_FAILURES
-            ? new Date(now + (lockMs > 0 ? lockMs : LOGIN_LOCK_MS))
-            : null,
+        lockedUntil: locked ? new Date(now + (lockMs > 0 ? lockMs : LOGIN_LOCK_MS)) : null,
       },
     });
+    const meta = await readLoginRequestMeta();
+    void analytics.loginLog
+      .create({
+        data: {
+          userId,
+          username: user.username,
+          ip: meta.ip ?? null,
+          userAgent: meta.userAgent ?? null,
+          success: false,
+          reason: locked ? 'LOCKED' : 'AUTH_FAILED',
+        },
+      })
+      .catch(() => {});
   } catch {
     /* 失败计数写入失败不阻断登录流程 */
   }

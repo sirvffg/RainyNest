@@ -1,19 +1,58 @@
-// app/api/analytics/pv/route.ts — PV 上报入口（立即响应，不碰 SQLite）
-import { enqueuePageView } from '@/lib/analytics/queue';
+// app/api/analytics/pv/route.ts — 访问上报入口（页面访问 PV + 在线心跳）
+// 允许匿名：访客统计必须能收集未登录访问，否则 PV/在线数没有意义；
+// 只记录 path / UA / IP / 会话标识；已登录访客额外带上 User.id，用于「实时在线」显示身份，
+// 读侧 /api/analytics/online 与 /api/console/analytics/online 需要登录。
+// 立即响应，不碰 SQLite：入队后由 lib/analytics/queue.ts 异步批量落库。
+import { auth } from '@/lib/auth';
+import { enqueueHeartbeat, enqueuePageView } from '@/lib/analytics/queue';
+import { isFrontendPath } from '@/lib/analytics/scope';
 import { resolveCountry } from '@/lib/analytics/geo';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { getSiteSetting } from '@/lib/site';
 
 export const runtime = 'nodejs'; // 必须 Node Runtime（进程内队列需要常驻）
 
+// 简易防刷：单 IP 每分钟最多 300 次上报（心跳 45 秒一次，正常浏览远低于该值）
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX = 300;
+const g = globalThis as unknown as {
+  __rnPvRate?: Map<string, { count: number; resetAt: number }>;
+};
+const rateMap: Map<string, { count: number; resetAt: number }> = (g.__rnPvRate ??= new Map());
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const entry = rateMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    if (rateMap.size > 10000) rateMap.clear();
+    rateMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > RATE_MAX;
+}
+
 export async function POST(req: Request) {
   try {
     const data = await req.json();
+    const kind = data?.type === 'heartbeat' ? 'heartbeat' : 'page';
 
-    // 简易防滥用：path 必填，长度限制
-    if (!data?.path || typeof data.path !== 'string' || data.path.length > 500) {
+    // 页面访问必须有合法 path；心跳只依赖 sessionId
+    if (kind === 'page' && (!data?.path || typeof data.path !== 'string' || data.path.length > 500)) {
       return Response.json({ ok: false }, { status: 400 });
     }
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId.slice(0, 100) : '';
+    if (!sessionId) {
+      return Response.json({ ok: false }, { status: 400 });
+    }
+
+    // 只统计前台页面：后台、个人中心、预览与登录注册页即使被直接调用上报也丢弃
+    const path = typeof data.path === 'string' ? data.path : '';
+    if (!isFrontendPath(path.split('?')[0])) {
+      return Response.json({ ok: true, skipped: 'non-frontend' });
+    }
+
+    const userAgent = req.headers.get('user-agent') || (typeof data.ua === 'string' ? data.ua : '');
 
     // 按「系统设置 → 访客 IP 获取方式」决定从哪个头取 IP（后台可配，避免代码硬判断）
     const site = await getSiteSetting();
@@ -47,8 +86,9 @@ export async function POST(req: Request) {
       }
     })();
 
-    const path = data.path as string;
-    const sessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
+    if (isRateLimited(ip)) {
+      return Response.json({ ok: false, skipped: 'rate-limit' }, { status: 429 });
+    }
 
     // 国家/地区：请求头优先，其次可选的 geoip-lite；失败时静默降级为 null
     let country: string | null = null;
@@ -56,20 +96,33 @@ export async function POST(req: Request) {
       country = await resolveCountry(ip, req.headers);
     } catch { /* 解析失败不影响上报 */ }
 
-    // 入队 → 立即返回（不 await 任何 DB 操作，响应 < 5ms）
-    enqueuePageView({
+    // 当前登录用户：匿名访客为空，登录访客用来在后台「实时在线」显示身份
+    let userId: string | null = null;
+    try {
+      const session = await auth();
+      userId = typeof session?.user?.id === 'string' ? session.user.id : null;
+    } catch { /* 匿名访客不返回会话即可 */ }
+
+    const visit = {
       path,
       postSlug: typeof data.postSlug === 'string' ? data.postSlug : null,
       sessionId,
+      userId,
       ip,
       country,
-      userAgent: req.headers.get('user-agent') || data.ua || '',
+      userAgent,
       referer: typeof data.referer === 'string' ? data.referer : '',
       createdAt: new Date(),
-    });
+    };
 
-    // 插件扩展点：onPageView（异步执行，不阻塞响应、不中断上报）
-    void fireExtensionPoint('onPageView', { path, ip, sessionId }).catch(() => {});
+    // 入队 → 立即返回（不 await 任何 DB 操作）
+    if (kind === 'heartbeat') {
+      enqueueHeartbeat(visit);
+    } else {
+      enqueuePageView(visit);
+      // 插件扩展点：onPageView（只对真实页面访问触发，心跳不触发）
+      void fireExtensionPoint('onPageView', { path, ip, sessionId }).catch(() => {});
+    }
 
     return Response.json({ ok: true });
   } catch {

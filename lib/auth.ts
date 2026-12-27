@@ -10,6 +10,7 @@ import Google from 'next-auth/providers/google';
 import WeChat from 'next-auth/providers/wechat';
 import bcrypt from 'bcryptjs';
 import { db } from './prisma';
+import { analytics } from './analytics';
 import { authConfig } from './auth.config';
 import { getSiteSetting } from './site';
 import { sendVerificationCode, verifyCode } from './verification';
@@ -1703,9 +1704,9 @@ const nextAuth = NextAuth(async () => {
           const ttlMs = rememberMe ? rememberMeTtlMs(site.rememberMeDays) : NON_REMEMBER_SESSION_TTL_MS;
 
           // ⭐ 仅登录时写一次 Session 表，后续请求不再写库
+          const meta = await readRequestMeta();
           let loginIp: string | null = null;
           try {
-            const meta = await readRequestMeta();
             loginIp = meta.ip ?? null;
             const created = await createSession({
               userId: authUser.id,
@@ -1718,6 +1719,19 @@ const nextAuth = NextAuth(async () => {
           } catch {
             /* 会话记录失败不影响登录 */
           }
+          // 登录日志：写访问库（与 PV / 在线访客同库），所有登录方式都在这里落一条成功记录
+          void analytics.loginLog
+            .create({
+              data: {
+                userId: authUser.id,
+                username: authUser.username ?? '',
+                method: loginMethod ?? null,
+                ip: meta.ip ?? null,
+                userAgent: meta.userAgent ?? null,
+                success: true,
+              },
+            })
+            .catch(() => {});
           // 最后登录时间与 IP 统一在这里落库（所有登录方式都会经过这里）
           void db.user
             .update({
