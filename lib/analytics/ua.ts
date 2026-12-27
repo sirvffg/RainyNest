@@ -39,3 +39,11 @@ export function botName(ua: string | null | undefined): string {
   }
   return '其他爬虫';
 }
+
+/** 设备类型：日聚合与临时兜底统计共用同一套判断 */
+export function deviceKind(ua: string | null | undefined): 'mobile' | 'desktop' | 'tablet' {
+  const s = (ua || '').toLowerCase();
+  if (s.includes('ipad') || s.includes('tablet')) return 'tablet';
+  if (/mobile|android|iphone/.test(s)) return 'mobile';
+  return 'desktop';
+}

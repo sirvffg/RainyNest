@@ -516,7 +516,7 @@ function DevicesSection({ devices }: { devices: DeviceStats | null }) {
         {total > 0 && (
           <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
             累计 <span className="font-semibold tabular-nums text-fg">{total.toLocaleString('zh-CN')}</span> 次访问
-            {devices?.days ? ` · ${devices.days} 天` : ''}
+            {devices?.days ? ` · ${devices.days} 天` : ' · 明细现场统计'}
           </span>
         )}
       </div>

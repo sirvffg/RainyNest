@@ -5,7 +5,7 @@
 // ⭐ 统计口径：一律只算前台（scope=frontend）且非机器人（isBot=false）的访问
 import { db } from '../prisma';
 import { analytics } from '../analytics';
-import { isBotUserAgent } from './ua';
+import { deviceKind, isBotUserAgent } from './ua';
 import { refererHost } from './referer';
 import { getSiteSetting } from '../site';
 
@@ -208,10 +208,7 @@ export async function runDailyAggregation(dayStartInput?: Date) {
   // 设备分布（UA 判断；机器人已在 where 里排除）
   const devices = { mobile: 0, desktop: 0, tablet: 0 };
   for (const ua of uas) {
-    const s = (ua.userAgent || '').toLowerCase();
-    if (s.includes('ipad') || s.includes('tablet')) devices.tablet += ua._count.userAgent;
-    else if (/mobile|android|iphone/.test(s)) devices.mobile += ua._count.userAgent;
-    else devices.desktop += ua._count.userAgent;
+    devices[deviceKind(ua.userAgent)] += ua._count.userAgent;
   }
 
   // 来源分布：只按域名归并，站内跳转不计
