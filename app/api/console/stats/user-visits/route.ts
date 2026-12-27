@@ -35,13 +35,36 @@ export async function GET(req: Request) {
   const anonymous = url.searchParams.get('anonymous') === '1';
   // 访问范围：frontend = 前台页面，console = 后台 / 个人中心等
   const scope = url.searchParams.get('scope') === 'console' ? 'console' : 'frontend';
+  // 访客清单检索：按用户名 / 昵称反查 userId（用户多时用来定位某个人）
+  const q = (url.searchParams.get('q') || '').trim().slice(0, 50);
   const since = new Date(Date.now() - DAYS * DAY_MS);
+
+  let userFilter: { userId: { in: string[] } } | Record<string, never> = {};
+  if (q && !userId && !anonymous) {
+    const matched = await db.user
+      .findMany({
+        where: { OR: [{ username: { contains: q } }, { displayName: { contains: q } }] },
+        select: { id: true },
+        take: 500,
+      })
+      .catch(() => [] as { id: string }[]);
+    if (matched.length === 0) {
+      return NextResponse.json({
+        days: DAYS,
+        scope,
+        visitors: [],
+        totals: { pv: 0, visitors: 0, anonymousPv: 0 },
+        visitorTotal: 0,
+      });
+    }
+    userFilter = { userId: { in: matched.map((u) => u.id) } };
+  }
 
   // 一次按「用户 + 路径」分组，既能算每人的总量，也能直接给出某人的路径明细
   // 前台读 PageView，后台读 ConsoleView（两张表分开存，互不掺杂）
   const filter = {
     createdAt: { gte: since },
-    ...(userId ? { userId } : anonymous ? { userId: null } : {}),
+    ...(userId ? { userId } : anonymous ? { userId: null } : userFilter),
   };
   const grouped =
     scope === 'console'
@@ -135,6 +158,8 @@ export async function GET(req: Request) {
       visitors: ids.length,
       anonymousPv: anonymousRow?.pv ?? 0,
     },
+    // visitorTotal 是命中的真实人数，visitors 只返回访问量最高的前 MAX_VISITORS 个
+    visitorTotal: map.size,
     visitors,
   });
 }

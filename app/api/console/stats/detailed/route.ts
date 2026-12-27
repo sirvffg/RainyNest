@@ -6,10 +6,11 @@ import { getDetailedStats } from '@/lib/analytics/detailed-stats';
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: Request) {
   const session = await requireSession();
   if (!session?.user) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
   }
-  return NextResponse.json(await getDetailedStats());
+  const days = Number(new URL(req.url).searchParams.get('days') || 30);
+  return NextResponse.json(await getDetailedStats(false, days));
 }

@@ -1,8 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Eye, FileText, LogIn, MonitorSmartphone, Route, Search, TrendingUp, Users } from 'lucide-react';
+import Link from 'next/link';
+import { Activity, BarChart3, Bot, Eye, FileText, LogIn, MonitorSmartphone, RefreshCw, Route, Search, TrendingUp, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
+import Select from '@/components/admin/Select';
 import { decodeRouteSlug } from '@/lib/slug';
 
 interface TrendPoint {
@@ -79,17 +81,19 @@ function StatsContent() {
   const toast = useToast();
   const [stats, setStats] = useState<DetailedStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [days, setDays] = useState(30);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/console/stats/detailed');
+      const res = await fetch(`/api/console/stats/detailed?days=${days}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('请求失败');
       setStats((await res.json()) ?? {});
     } catch {
       toast('加载统计数据失败', 'error');
     }
     setLoading(false);
-  }, [toast]);
+  }, [days, toast]);
 
   useEffect(() => {
     load();
@@ -101,8 +105,10 @@ function StatsContent() {
     () => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.loginUv || 0), 0),
     [stats]
   );
+  const averagePv = stats?.pvTrend.length ? Math.round(totalPv / stats.pvTrend.length) : 0;
+  const peakDay = useMemo(() => [...(stats?.pvTrend ?? [])].sort((a, b) => b.pv - a.pv)[0], [stats]);
 
-  if (loading) {
+  if (loading && !stats) {
     return (
       <div className="space-y-6">
         <div className="skeleton h-9 w-40" />
@@ -116,7 +122,36 @@ function StatsContent() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7 pb-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.16em] text-primary">
+            <Activity className="h-3.5 w-3.5" /> 数据中心
+          </div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">访问统计</h1>
+          <p className="mt-1 text-sm text-fg-muted">了解站点流量、内容表现与访客行为</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Select
+            value={String(days)}
+            onChange={(value) => setDays(Number(value))}
+            options={[7, 30, 90, 365].map((value) => ({ value: String(value), label: `近 ${value} 天` }))}
+            ariaLabel="统计周期"
+            className="w-[7.5rem]"
+          />
+          <button type="button" onClick={load} disabled={loading} aria-label="刷新统计" className="rounded-lg border border-line bg-bg p-2.5 text-fg-muted transition hover:text-primary disabled:opacity-50">
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </header>
+
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard label={`${days} 天浏览量`} value={totalPv} icon={Eye} hint="PV · 页面浏览总次数" />
+        <MetricCard label={`${days} 天访客`} value={totalUv} icon={Users} hint="UV · 按匿名会话去重" />
+        <MetricCard label="日均浏览量" value={averagePv} icon={TrendingUp} hint="所选周期的每日平均 PV" />
+        <MetricCard label="历史累计浏览" value={stats?.totalPvAllTime ?? 0} icon={BarChart3} hint={peakDay ? `周期峰值 ${peakDay.date} · ${peakDay.pv.toLocaleString('zh-CN')} PV` : '全站前台累计 PV'} />
+      </section>
+
       <TrendChartSection
         data={stats?.pvTrend ?? []}
         totalPv={totalPv}
@@ -124,22 +159,38 @@ function StatsContent() {
         totalLoginUv={totalLoginUv}
       />
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-2">
         <TopPostsSection posts={stats?.topPosts ?? []} />
         <SourcesSection sources={stats?.sources ?? []} />
       </div>
 
-      <PathsSection paths={stats?.topPaths ?? []} totalPv={stats?.totalPvAllTime ?? 0} />
+      <div className="grid gap-4 xl:grid-cols-2">
+        <DevicesSection devices={stats?.devices ?? null} />
+        <PathsSection paths={stats?.topPaths ?? []} totalPv={stats?.totalPvAllTime ?? 0} />
+      </div>
 
-      <VisitorsSection />
+      <BotsSection days={days} />
 
-      <VisitLogsSection />
+      <section className="space-y-3">
+        <div><h2 className="text-lg font-semibold">访客行为</h2><p className="text-sm text-fg-muted">查看访客和具体页面访问记录</p></div>
+        <VisitorsSection />
+        <VisitLogsSection />
+      </section>
 
-      <DevicesSection devices={stats?.devices ?? null} />
-
-      <LoginLogsSection />
+      <section className="space-y-3">
+        <div><h2 className="text-lg font-semibold">安全与登录</h2><p className="text-sm text-fg-muted">最近的登录尝试和验证方式</p></div>
+        <LoginLogsSection />
+      </section>
     </div>
   );
+}
+
+function MetricCard({ label, value, icon: Icon, hint }: { label: string; value: number; icon: typeof Eye; hint: string }) {
+  return <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5">
+    <div className="flex items-center justify-between"><p className="text-sm text-fg-muted">{label}</p><span className="rounded-lg bg-primary/10 p-2 text-primary"><Icon className="h-4 w-4" /></span></div>
+    <p className="mt-3 text-3xl font-semibold tracking-tight tabular-nums">{value.toLocaleString('zh-CN')}</p>
+    <p className="mt-1 truncate text-xs text-fg-muted">{hint}</p>
+  </div>;
 }
 
 /* ═══════════ 折线图（纯 SVG） ═══════════ */
@@ -198,7 +249,7 @@ function TrendChartSection({
   }
 
   return (
-    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.05s' }}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <BarChart3 className="h-4 w-4 text-primary" />
@@ -220,7 +271,7 @@ function TrendChartSection({
         </div>
       </div>
       <p className="mt-2 text-[11px] text-fg-muted">
-        近 30 天，只统计前台页面且已排除爬虫；PV 为浏览量，UV 按匿名会话去重，登录访客为按账号去重的天数累计
+        所选日期范围内的前台页面数据，已排除爬虫。PV 为浏览量，UV 按匿名会话去重，登录访客按账号和日期去重
       </p>
 
       <div className="relative mt-4">
@@ -332,10 +383,10 @@ function TrendChartSection({
 function TopPostsSection({ posts }: { posts: TopPost[] }) {
   const maxViews = Math.max(1, ...posts.map((p) => p.views || 0));
   return (
-    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.1s' }}>
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.1s' }}>
       <h2 className="flex items-center gap-2 text-sm font-semibold">
         <FileText className="h-4 w-4 text-primary" />
-        近 30 天热门文章 Top 10
+        所选周期热门文章 Top 10
       </h2>
       {posts.length === 0 ? (
         <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">暂无文章访问数据</p>
@@ -377,7 +428,7 @@ function SourcesSection({ sources }: { sources: SourceItem[] }) {
   const total = sources.reduce((sum, s) => sum + (s.count || 0), 0) || 1;
   const maxCount = Math.max(1, ...sources.map((s) => s.count || 0));
   return (
-    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.15s' }}>
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.15s' }}>
       <h2 className="flex items-center gap-2 text-sm font-semibold">
         <TrendingUp className="h-4 w-4 text-primary" />
         来源分布
@@ -456,7 +507,7 @@ function DevicesSection({ devices }: { devices: DeviceStats | null }) {
   const total = devices?.total ?? 0;
 
   return (
-    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.22s' }}>
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.22s' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <MonitorSmartphone className="h-4 w-4 text-primary" />
@@ -692,7 +743,7 @@ function LoginLogsSection() {
 function PathsSection({ paths, totalPv }: { paths: TopPathItem[]; totalPv: number }) {
   const maxCount = Math.max(1, ...paths.map((p) => p.count || 0));
   return (
-    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.2s' }}>
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.2s' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <Route className="h-4 w-4 text-primary" />
@@ -764,6 +815,8 @@ interface UserVisitsData {
   days: number;
   scope?: 'frontend' | 'console';
   totals: { pv: number; visitors: number; anonymousPv: number };
+  /** 命中的访客总数（visitors 只含访问量前 100 个） */
+  visitorTotal?: number;
   visitors: VisitorItem[];
 }
 
@@ -781,9 +834,17 @@ function VisitorsSection() {
   const [loading, setLoading] = useState(true);
   // 访问范围：前台页面 / 后台页面（含个人中心、登录注册等）
   const [scope, setScope] = useState<'frontend' | 'console'>('frontend');
+  const [keyword, setKeyword] = useState('');
+  const [term, setTerm] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [paths, setPaths] = useState<VisitorPath[]>([]);
   const [pathsLoading, setPathsLoading] = useState(false);
+
+  // 访客检索防抖：用户多时用来按昵称 / 用户名定位
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(keyword.trim()), 350);
+    return () => clearTimeout(timer);
+  }, [keyword]);
 
   useEffect(() => {
     let alive = true;
@@ -792,7 +853,9 @@ function VisitorsSection() {
     setPaths([]);
     (async () => {
       try {
-        const res = await fetch(`/api/console/stats/user-visits?scope=${scope}`);
+        const res = await fetch(
+          `/api/console/stats/user-visits?scope=${scope}&q=${encodeURIComponent(term)}`
+        );
         const json = (await res.json()) as UserVisitsData;
         if (!alive) return;
         setData(json);
@@ -804,7 +867,7 @@ function VisitorsSection() {
     return () => {
       alive = false;
     };
-  }, [scope]);
+  }, [scope, term]);
 
   // 选中访客后取他的路径明细
   useEffect(() => {
@@ -859,6 +922,15 @@ function VisitorsSection() {
               </button>
             ))}
           </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜昵称 / 用户名"
+              className="w-40 rounded border border-line bg-bg py-1.5 pl-8 pr-2 text-xs outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
           <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
             近 {data?.days ?? 30} 天 · 已排除机器人
           </span>
@@ -872,12 +944,24 @@ function VisitorsSection() {
         </div>
       ) : visitors.length === 0 ? (
         <p className="mt-4 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
-          近 {data?.days ?? 30} 天还没有{scope === 'console' ? '后台' : '前台'}访问记录
+          {term
+            ? `没有匹配「${term}」的访客`
+            : `近 ${data?.days ?? 30} 天还没有${scope === 'console' ? '后台' : '前台'}访问记录`}
         </p>
       ) : (
         <div className="mt-4 grid gap-4 lg:grid-cols-[17rem_1fr]">
           {/* 访客列表：登录用户 + 匿名访客 */}
-          <ul className="max-h-80 space-y-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
+          <div className="min-w-0">
+            <p className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-fg-muted">
+              <span>
+                共 {(data?.visitorTotal ?? visitors.length).toLocaleString('zh-CN')} 人
+                {term ? '（搜索结果）' : ''}
+              </span>
+              {(data?.visitorTotal ?? 0) > visitors.length && (
+                <span title="按访问量倒序，只展示前 100 人">显示前 {visitors.length} 人</span>
+              )}
+            </p>
+            <ul className="max-h-80 space-y-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
             {visitors.map((v) => {
               const key = v.userId ?? ANONYMOUS_KEY;
               const on = key === selected;
@@ -910,7 +994,8 @@ function VisitorsSection() {
                 </li>
               );
             })}
-          </ul>
+            </ul>
+          </div>
 
           {/* 选中访客的访问路径 */}
           <div className="min-w-0">
@@ -1104,15 +1189,16 @@ function VisitLogsSection() {
         </p>
       ) : (
         <>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-sm">
+          <div className="mt-3 overflow-x-auto [scrollbar-width:thin]">
+            <table className="w-full min-w-[56rem] text-sm">
               <thead className="text-left text-xs text-fg-muted">
                 <tr className="border-b border-line">
                   <th className="whitespace-nowrap px-2 py-2 font-medium">时间</th>
-                  <th className="px-2 py-2 font-medium">路径</th>
-                  <th className="px-2 py-2 font-medium">访客</th>
-                  <th className="hidden px-2 py-2 font-medium md:table-cell">IP · 归属地</th>
-                  <th className="hidden px-2 py-2 font-medium lg:table-cell">UA</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">路径</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">访客</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">IP · 归属地</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">来源</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">UA</th>
                 </tr>
               </thead>
               <tbody>
@@ -1124,25 +1210,33 @@ function VisitLogsSection() {
                     <td className="whitespace-nowrap px-2 py-2 text-xs text-fg-muted">
                       {new Date(row.createdAt).toLocaleString('zh-CN')}
                     </td>
-                    <td className="max-w-[14rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(row.path)}>
+                    <td className="max-w-[22rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(row.path)}>
                       {decodeRouteSlug(row.path) || '/'}
                     </td>
-                    <td className="max-w-[10rem] truncate px-2 py-2 text-xs">
+                    <td className="max-w-[12rem] truncate px-2 py-2 text-xs" title={row.username ? `@${row.username}` : ''}>
                       {row.displayName || row.username || '匿名访客'}
+                      {row.displayName && row.username && row.userId && (
+                        <Link
+                          href={`/console/system/users?user=${row.userId}`}
+                          className="ml-1 text-[11px] text-fg-muted underline-offset-2 transition-colors duration-200 hover:text-primary hover:underline"
+                        >
+                          @{row.username}
+                        </Link>
+                      )}
                       {row.isBot && (
                         <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">
                           机器人
                         </span>
                       )}
                     </td>
-                    <td className="hidden max-w-[12rem] truncate px-2 py-2 text-xs text-fg-muted md:table-cell">
+                    <td className="max-w-[14rem] truncate px-2 py-2 text-xs text-fg-muted">
                       {row.ip || '-'}
                       {row.location ? ` · ${row.location}` : ''}
                     </td>
-                    <td
-                      className="hidden max-w-[16rem] truncate px-2 py-2 text-[11px] text-fg-muted lg:table-cell"
-                      title={row.userAgent || ''}
-                    >
+                    <td className="whitespace-nowrap px-2 py-2 text-xs text-fg-muted">
+                      {row.referer ? row.referer.replace(/^https?:\/\//, '') : '直接访问'}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-[11px] text-fg-muted">
                       {row.userAgent || '-'}
                     </td>
                   </tr>
@@ -1172,6 +1266,141 @@ function VisitLogsSection() {
               >
                 下一页
               </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════ 机器人访问：爬虫总量、种类与抓取页面 ═══════════ */
+
+interface BotSpecies {
+  name: string;
+  pv: number;
+  uaCount: number;
+}
+
+interface BotData {
+  days: number;
+  botPv: number;
+  humanPv: number;
+  botRate: number;
+  lastSeen: string | null;
+  species: BotSpecies[];
+  paths: { path: string; pv: number }[];
+}
+
+function BotsSection({ days }: { days: number }) {
+  const [data, setData] = useState<BotData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(`/api/console/stats/bots?days=${days}`);
+        const json = (await res.json()) as BotData;
+        if (alive) setData(json);
+      } catch {
+        if (alive) setData(null);
+      }
+      if (alive) setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [days]);
+
+  const species = data?.species ?? [];
+  const paths = data?.paths ?? [];
+  const maxSpecies = Math.max(1, ...species.map((s) => s.pv));
+
+  return (
+    <div className="rounded-xl border border-line bg-bg p-4 shadow-sm anim-fade-in-up sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <Bot className="h-4 w-4 text-primary" />
+          机器人访问
+        </h2>
+        <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
+          近 {days} 天 · 仅前台 · 不计入 PV / UV
+        </span>
+      </div>
+
+      {loading ? (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="skeleton h-20 w-full" />
+          ))}
+        </div>
+      ) : !data || data.botPv === 0 ? (
+        <p className="mt-4 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          近 {days} 天没有机器人访问
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-lg border border-line bg-bg-secondary/40 p-3">
+              <p className="text-xs text-fg-muted">机器人 PV</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{data.botPv.toLocaleString('zh-CN')}</p>
+            </div>
+            <div className="rounded-lg border border-line bg-bg-secondary/40 p-3">
+              <p className="text-xs text-fg-muted">占全部访问</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{(data.botRate * 100).toFixed(1)}%</p>
+            </div>
+            <div className="rounded-lg border border-line bg-bg-secondary/40 p-3">
+              <p className="text-xs text-fg-muted">爬虫种类</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{species.length}</p>
+            </div>
+            <div className="rounded-lg border border-line bg-bg-secondary/40 p-3">
+              <p className="text-xs text-fg-muted">最近抓取</p>
+              <p className="mt-1 text-sm font-medium">
+                {data.lastSeen ? new Date(data.lastSeen).toLocaleString('zh-CN') : '-'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 xl:grid-cols-2">
+            <div>
+              <p className="mb-2 text-xs font-medium text-fg-muted">爬虫排行</p>
+              <ul className="space-y-1.5">
+                {species.map((s) => (
+                  <li key={s.name} className="flex items-center gap-2 text-sm">
+                    <span className="w-24 shrink-0 truncate" title={s.name}>
+                      {s.name}
+                    </span>
+                    <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-bg-secondary">
+                      <span
+                        className="block h-full rounded-full bg-primary/70"
+                        style={{ width: `${Math.max(4, (s.pv / maxSpecies) * 100)}%` }}
+                      />
+                    </span>
+                    <span className="w-14 shrink-0 text-right text-xs tabular-nums text-fg-muted">
+                      {s.pv.toLocaleString('zh-CN')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-medium text-fg-muted">抓取最多的页面</p>
+              <ul className="space-y-1">
+                {paths.map((p) => (
+                  <li
+                    key={p.path || 'root'}
+                    className="flex items-center justify-between gap-3 rounded border border-line/60 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate font-mono" title={decodeRouteSlug(p.path)}>
+                      {decodeRouteSlug(p.path) || '/'}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-fg-muted">{p.pv}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
         </>

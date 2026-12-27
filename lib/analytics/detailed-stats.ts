@@ -11,7 +11,6 @@ import { getDeviceStats, type DeviceStats } from './device-stats';
 import { refererHost } from './referer';
 import { getSiteSetting } from '@/lib/site';
 
-const DAYS = 30;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -53,7 +52,7 @@ export interface DetailedStats {
   devices: DeviceStats;
 }
 
-const g = globalThis as unknown as { __rnDetailedStats?: { data: DetailedStats; at: number } };
+const g = globalThis as unknown as { __rnDetailedStats?: { data: DetailedStats; at: number; days: number } };
 
 function fmtDate(d: Date): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -66,10 +65,10 @@ function dayStart(base: Date): Date {
 }
 
 /** 近 30 天趋势：日聚合表打底，缺失日期（含今天）用明细补算 */
-async function buildTrend(since: Date): Promise<TrendPoint[]> {
+async function buildTrend(since: Date, dayCount: number): Promise<TrendPoint[]> {
   const buckets = new Map<string, { pv: number; uv: number; loginUv: number; sessions: Set<string>; users: Set<string> }>();
   const days: Date[] = [];
-  for (let i = 0; i < DAYS; i++) {
+  for (let i = 0; i < dayCount; i++) {
     const d = dayStart(new Date(since.getTime() + i * DAY_MS));
     days.push(d);
     buckets.set(fmtDate(d), { pv: 0, uv: 0, loginUv: 0, sessions: new Set(), users: new Set() });
@@ -124,12 +123,12 @@ async function buildTrend(since: Date): Promise<TrendPoint[]> {
   });
 }
 
-async function build(): Promise<DetailedStats> {
-  const since = dayStart(new Date(Date.now() - (DAYS - 1) * DAY_MS));
+async function build(days: number): Promise<DetailedStats> {
+  const since = dayStart(new Date(Date.now() - (days - 1) * DAY_MS));
 
   let pvTrend: TrendPoint[] = [];
   try {
-    pvTrend = await buildTrend(since);
+    pvTrend = await buildTrend(since, days);
   } catch (err) {
     console.error('[analytics/detailed-stats] pvTrend failed:', err);
   }
@@ -228,10 +227,11 @@ async function build(): Promise<DetailedStats> {
 }
 
 /** 读取详细统计：5 分钟内复用缓存；force 为 true 时强制重算（定时任务预热用） */
-export async function getDetailedStats(force = false): Promise<DetailedStats> {
+export async function getDetailedStats(force = false, requestedDays = 30): Promise<DetailedStats> {
+  const days = Math.min(365, Math.max(7, Math.floor(requestedDays) || 30));
   const cached = g.__rnDetailedStats;
-  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
-  const data = await build();
-  g.__rnDetailedStats = { data, at: Date.now() };
+  if (!force && cached && cached.days === days && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+  const data = await build(days);
+  g.__rnDetailedStats = { data, at: Date.now(), days };
   return data;
 }

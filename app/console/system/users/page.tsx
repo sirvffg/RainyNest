@@ -573,8 +573,33 @@ function UsersContent() {
     setDetailLoading(false);
   }
 
-  /** 退登设备：传 sessionId 下线单台，不传则下线该用户全部设备 */
-  async function revokeSession(sessionId?: string) {
+  // 其它页面跳转过来（?user=<id>）直接打开该用户详情，打开后清掉参数避免刷新重复弹出
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('user');
+    if (!id) return;
+    let alive = true;
+    (async () => {
+      try {
+        const data = await fetchDetail(id);
+        if (!alive) return;
+        setDetailUser({
+          ...data.user,
+          // 详情接口的角色行不带 userId，列表态需要，这里补齐
+          roles: data.user.roles.map((r) => ({ userId: data.user.id, roleId: r.roleId, role: r.role })),
+        });
+        setDetailTab('overview');
+        setDetailError('');
+        setDetailData(data);
+      } catch { /* 用户不存在或无权查看，忽略 */ }
+      window.history.replaceState(null, '', '/console/system/users');
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 退登设备：传 sessionId 下线单台，不传则下线该用户全部设备 */  async function revokeSession(sessionId?: string) {
     if (!detailUser || revoking) return;
     const key = sessionId || '__all__';
     setRevoking(key);
