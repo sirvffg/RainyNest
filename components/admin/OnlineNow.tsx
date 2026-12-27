@@ -4,12 +4,12 @@
 // 通过 SSE /api/analytics/online 每 5 秒接收一次快照；手动刷新则调用 JSON 接口（两个接口同源）
 import { useEffect, useState } from 'react';
 import { Globe2, Laptop, MapPin, RefreshCw, UserRound, Users } from 'lucide-react';
+import { decodeRouteSlug } from '@/lib/slug';
 
 interface Visitor {
   id: string;
   ip: string | null;
   location: string | null;
-  country: string | null;
   path: string | null;
   userAgent: string | null;
   lastSeen: string;
@@ -203,9 +203,9 @@ export default function OnlineNow() {
                     target="_blank"
                     rel="noreferrer"
                     className="truncate text-fg-muted transition-colors duration-200 hover:text-primary"
-                    title={visitor.path}
+                    title={decodeRouteSlug(visitor.path)}
                   >
-                    {visitor.path.split('?')[0]}
+                    {decodeRouteSlug(visitor.path.split('?')[0])}
                   </a>
                 </div>
               )}

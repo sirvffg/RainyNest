@@ -1,13 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Eye, FileText, LogIn, Route, TrendingUp } from 'lucide-react';
+import { BarChart3, Eye, FileText, LogIn, MonitorSmartphone, Route, Search, TrendingUp, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
+import { decodeRouteSlug } from '@/lib/slug';
 
 interface TrendPoint {
   date: string;
   pv: number;
   uv: number;
+  /** 去重登录用户数（uv 是会话数，含匿名访客） */
+  loginUv: number;
 }
 
 interface TopPost {
@@ -27,12 +30,21 @@ interface TopPathItem {
   lastViewedAt: string | null;
 }
 
+interface DeviceStats {
+  mobile: number;
+  desktop: number;
+  tablet: number;
+  total: number;
+  days: number;
+}
+
 interface DetailedStats {
   pvTrend: TrendPoint[];
   topPosts: TopPost[];
   sources: SourceItem[];
   topPaths: TopPathItem[];
   totalPvAllTime: number;
+  devices: DeviceStats;
 }
 
 interface LoginLogItem {
@@ -40,6 +52,7 @@ interface LoginLogItem {
   username: string;
   method: string | null;
   ip: string | null;
+  ipLocation: string | null;
   userAgent: string | null;
   success: boolean;
   reason: string | null;
@@ -48,6 +61,9 @@ interface LoginLogItem {
 
 interface LoginLogsData {
   list: LoginLogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
   today: { success: number; fail: number };
 }
 
@@ -62,18 +78,13 @@ export default function StatsPage() {
 function StatsContent() {
   const toast = useToast();
   const [stats, setStats] = useState<DetailedStats | null>(null);
-  const [loginLogs, setLoginLogs] = useState<LoginLogsData | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, logsRes] = await Promise.all([
-        fetch('/api/console/stats/detailed'),
-        fetch('/api/console/login-logs?limit=20', { cache: 'no-store' }),
-      ]);
+      const res = await fetch('/api/console/stats/detailed');
       setStats((await res.json()) ?? {});
-      if (logsRes.ok) setLoginLogs(await logsRes.json());
     } catch {
       toast('加载统计数据失败', 'error');
     }
@@ -86,6 +97,10 @@ function StatsContent() {
 
   const totalPv = useMemo(() => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.pv || 0), 0), [stats]);
   const totalUv = useMemo(() => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.uv || 0), 0), [stats]);
+  const totalLoginUv = useMemo(
+    () => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.loginUv || 0), 0),
+    [stats]
+  );
 
   if (loading) {
     return (
@@ -102,7 +117,12 @@ function StatsContent() {
 
   return (
     <div className="space-y-6">
-      <TrendChartSection data={stats?.pvTrend ?? []} totalPv={totalPv} totalUv={totalUv} />
+      <TrendChartSection
+        data={stats?.pvTrend ?? []}
+        totalPv={totalPv}
+        totalUv={totalUv}
+        totalLoginUv={totalLoginUv}
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <TopPostsSection posts={stats?.topPosts ?? []} />
@@ -111,14 +131,30 @@ function StatsContent() {
 
       <PathsSection paths={stats?.topPaths ?? []} totalPv={stats?.totalPvAllTime ?? 0} />
 
-      <LoginLogsSection data={loginLogs} />
+      <VisitorsSection />
+
+      <VisitLogsSection />
+
+      <DevicesSection devices={stats?.devices ?? null} />
+
+      <LoginLogsSection />
     </div>
   );
 }
 
 /* ═══════════ 折线图（纯 SVG） ═══════════ */
 
-function TrendChartSection({ data, totalPv, totalUv }: { data: TrendPoint[]; totalPv: number; totalUv: number }) {
+function TrendChartSection({
+  data,
+  totalPv,
+  totalUv,
+  totalLoginUv,
+}: {
+  data: TrendPoint[];
+  totalPv: number;
+  totalUv: number;
+  totalLoginUv: number;
+}) {
   const [hover, setHover] = useState<number | null>(null);
 
   const W = 800;
@@ -177,8 +213,15 @@ function TrendChartSection({ data, totalPv, totalUv }: { data: TrendPoint[]; tot
             <span className="h-2.5 w-2.5 rounded-full bg-fg" />
             UV 合计 {totalUv.toLocaleString('zh-CN')}
           </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full border border-fg-muted" />
+            登录访客 {totalLoginUv.toLocaleString('zh-CN')}
+          </span>
         </div>
       </div>
+      <p className="mt-2 text-[11px] text-fg-muted">
+        近 30 天，只统计前台页面且已排除爬虫；PV 为浏览量，UV 按匿名会话去重，登录访客为按账号去重的天数累计
+      </p>
 
       <div className="relative mt-4">
         <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" preserveAspectRatio="xMidYMid meet" role="img" aria-label="近 30 天 PV UV 趋势图">
@@ -273,6 +316,10 @@ function TrendChartSection({ data, totalPv, totalUv }: { data: TrendPoint[]; tot
               <span className="h-2 w-2 rounded-full bg-fg" />
               UV {Number(hovered.uv || 0).toLocaleString('zh-CN')}
             </p>
+            <p className="mt-0.5 flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full border border-fg-muted" />
+              登录访客 {Number(hovered.loginUv || 0).toLocaleString('zh-CN')}
+            </p>
           </div>
         )}
       </div>
@@ -288,7 +335,7 @@ function TopPostsSection({ posts }: { posts: TopPost[] }) {
     <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.1s' }}>
       <h2 className="flex items-center gap-2 text-sm font-semibold">
         <FileText className="h-4 w-4 text-primary" />
-        热门文章 Top 10
+        近 30 天热门文章 Top 10
       </h2>
       {posts.length === 0 ? (
         <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">暂无文章访问数据</p>
@@ -398,8 +445,101 @@ function loginReasonLabel(reason: string | null): string {
   return reason;
 }
 
-function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
+/* ═══════════ 设备分布（全时段累计，凌晨任务统计） ═══════════ */
+
+function DevicesSection({ devices }: { devices: DeviceStats | null }) {
+  const items = [
+    { key: 'mobile', label: '手机', color: 'bg-primary' },
+    { key: 'desktop', label: '电脑', color: 'bg-sky-500' },
+    { key: 'tablet', label: '平板', color: 'bg-violet-400' },
+  ] as const;
+  const total = devices?.total ?? 0;
+
+  return (
+    <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.22s' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <MonitorSmartphone className="h-4 w-4 text-primary" />
+          设备分布
+        </h2>
+        {total > 0 && (
+          <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
+            累计 <span className="font-semibold tabular-nums text-fg">{total.toLocaleString('zh-CN')}</span> 次访问
+            {devices?.days ? ` · ${devices.days} 天` : ''}
+          </span>
+        )}
+      </div>
+      {total === 0 ? (
+        <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          暂无设备数据
+        </p>
+      ) : (
+        <div className="mt-4 space-y-3">
+          {items.map((item) => {
+            const value = devices?.[item.key] ?? 0;
+            const pct = total > 0 ? (value / total) * 100 : 0;
+            return (
+              <div key={item.key} className="flex items-center gap-3 text-xs">
+                <span className="w-8 shrink-0 text-fg-muted">{item.label}</span>
+                <span className="h-2 flex-1 overflow-hidden rounded-full bg-bg-secondary">
+                  <span
+                    className={`block h-full rounded-full transition-[width] duration-700 ease-out ${item.color}`}
+                    style={{ width: `${Math.max(pct, value > 0 ? 2 : 0)}%` }}
+                  />
+                </span>
+                <span className="w-28 shrink-0 text-right tabular-nums text-fg-muted">
+                  {value.toLocaleString('zh-CN')} · {pct.toFixed(1)}%
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LoginLogsSection() {
+  const [data, setData] = useState<LoginLogsData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [username, setUsername] = useState('');
+  const [ip, setIp] = useState('');
+  const [query, setQuery] = useState({ username: '', ip: '' });
+  const [page, setPage] = useState(1);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const params = new URLSearchParams({ page: String(page), pageSize: '20' });
+    if (query.username) params.set('username', query.username);
+    if (query.ip) params.set('ip', query.ip);
+    try {
+      const res = await fetch(`/api/console/login-logs?${params.toString()}`, { cache: 'no-store' });
+      if (res.ok) setData((await res.json()) as LoginLogsData);
+    } catch {
+      /* 查询失败保留上一次结果 */
+    }
+    setLoading(false);
+  }, [page, query]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const search = () => {
+    setPage(1);
+    setQuery({ username: username.trim(), ip: ip.trim() });
+  };
+  const reset = () => {
+    setUsername('');
+    setIp('');
+    setPage(1);
+    setQuery({ username: '', ip: '' });
+  };
+
   const list = data?.list ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / (data?.pageSize ?? 20)));
+
   return (
     <div className="rounded-lg border border-line bg-bg p-4 sm:p-5 anim-fade-in-up" style={{ animationDelay: '0.25s' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -417,9 +557,52 @@ function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
         </div>
       </div>
 
-      {list.length === 0 ? (
+      {/* 检索：按用户名 / IP 查全部历史 */}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && search()}
+          placeholder="按用户名查询"
+          className="h-8 w-40 rounded border border-line bg-bg px-2.5 text-xs outline-none transition-colors duration-200 focus:border-primary"
+        />
+        <input
+          value={ip}
+          onChange={(e) => setIp(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && search()}
+          placeholder="按 IP 查询"
+          className="h-8 w-40 rounded border border-line bg-bg px-2.5 text-xs outline-none transition-colors duration-200 focus:border-primary"
+        />
+        <button
+          type="button"
+          onClick={search}
+          className="h-8 rounded border border-primary bg-primary px-3 text-xs text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
+        >
+          查询
+        </button>
+        <button
+          type="button"
+          onClick={reset}
+          className="h-8 rounded border border-line px-3 text-xs text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+        >
+          重置
+        </button>
+        {query.username || query.ip ? (
+          <span className="text-[11px] text-fg-muted">
+            检索条件：
+            {query.username ? ` 用户名以「${query.username}」开头` : ''}
+            {query.ip ? ` IP 以「${query.ip}」开头` : ''}
+          </span>
+        ) : null}
+      </div>
+
+      {loading && !data ? (
         <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
-          {data ? '暂无登录记录' : '正在加载登录记录...'}
+          正在加载登录记录...
+        </p>
+      ) : list.length === 0 ? (
+        <p className="mt-6 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          {query.username || query.ip ? '没有符合条件的登录记录' : '暂无登录记录'}
         </p>
       ) : (
         <div className="mt-4 overflow-x-auto">
@@ -430,6 +613,7 @@ function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
                 <th className="px-2 py-2 font-medium">账号</th>
                 <th className="hidden px-2 py-2 font-medium sm:table-cell">方式</th>
                 <th className="px-2 py-2 font-medium">IP</th>
+                <th className="hidden px-2 py-2 font-medium md:table-cell">归属地</th>
                 <th className="px-2 py-2 font-medium">时间</th>
               </tr>
             </thead>
@@ -458,7 +642,12 @@ function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
                   <td className="hidden px-2 py-2 text-xs text-fg-muted sm:table-cell">
                     {loginMethodLabel(log.method)}
                   </td>
-                  <td className="px-2 py-2 font-mono text-xs text-fg-muted">{log.ip || '-'}</td>
+                  <td className="px-2 py-2 font-mono text-xs text-fg-muted" title={log.userAgent || ''}>
+                    {log.ip || '-'}
+                  </td>
+                  <td className="hidden px-2 py-2 text-xs text-fg-muted md:table-cell">
+                    {log.ipLocation || '-'}
+                  </td>
                   <td className="whitespace-nowrap px-2 py-2 text-xs text-fg-muted">
                     {new Date(log.createdAt).toLocaleString('zh-CN')}
                   </td>
@@ -468,6 +657,31 @@ function LoginLogsSection({ data }: { data: LoginLogsData | null }) {
           </table>
         </div>
       )}
+
+      {/* 分页 */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+        <span>
+          共 <span className="tabular-nums text-fg">{total.toLocaleString('zh-CN')}</span> 条 · 第 {page}/{totalPages} 页
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1 || loading}
+            className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={page >= totalPages || loading}
+            className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            下一页
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -482,7 +696,7 @@ function PathsSection({ paths, totalPv }: { paths: TopPathItem[]; totalPv: numbe
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <Route className="h-4 w-4 text-primary" />
-          路径浏览排行 Top 20
+          全站累计路径排行 Top 20
         </h2>
         {totalPv > 0 && (
           <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
@@ -505,8 +719,8 @@ function PathsSection({ paths, totalPv }: { paths: TopPathItem[]; totalPv: numbe
             <tbody>
               {paths.map((p) => (
                 <tr key={p.path || 'root'} className="border-b border-line/60 transition-colors last:border-0 hover:bg-bg-secondary/50">
-                  <td className="max-w-[18rem] truncate px-2 py-2 font-mono text-xs" title={p.path}>
-                    {p.path || '/'}
+                  <td className="max-w-[18rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(p.path)}>
+                    {decodeRouteSlug(p.path) || '/'}
                   </td>
                   <td className="px-2 py-2 tabular-nums">
                     <div className="flex items-center gap-2">
@@ -527,6 +741,440 @@ function PathsSection({ paths, totalPv }: { paths: TopPathItem[]; totalPv: numbe
             </tbody>
           </table>
         </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════ 用户访问明细：谁访问了什么 ═══════════ */
+
+interface VisitorItem {
+  userId: string | null;
+  username: string | null;
+  displayName: string | null;
+  avatar: string | null;
+  pv: number;
+  pathCount: number;
+  lastSeen: string | null;
+  topPath: string;
+  topPathPv: number;
+}
+
+interface UserVisitsData {
+  days: number;
+  scope?: 'frontend' | 'console';
+  totals: { pv: number; visitors: number; anonymousPv: number };
+  visitors: VisitorItem[];
+}
+
+interface VisitorPath {
+  path: string;
+  count: number;
+  lastSeen: string | null;
+}
+
+/** 匿名访客在列表里的 key */
+const ANONYMOUS_KEY = '__anonymous__';
+
+function VisitorsSection() {
+  const [data, setData] = useState<UserVisitsData | null>(null);
+  const [loading, setLoading] = useState(true);
+  // 访问范围：前台页面 / 后台页面（含个人中心、登录注册等）
+  const [scope, setScope] = useState<'frontend' | 'console'>('frontend');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [paths, setPaths] = useState<VisitorPath[]>([]);
+  const [pathsLoading, setPathsLoading] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setSelected(null);
+    setPaths([]);
+    (async () => {
+      try {
+        const res = await fetch(`/api/console/stats/user-visits?scope=${scope}`);
+        const json = (await res.json()) as UserVisitsData;
+        if (!alive) return;
+        setData(json);
+        const first = json.visitors?.[0];
+        if (first) setSelected(first.userId ?? ANONYMOUS_KEY);
+      } catch { /* 保持空态 */ }
+      if (alive) setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [scope]);
+
+  // 选中访客后取他的路径明细
+  useEffect(() => {
+    if (!selected) return;
+    let alive = true;
+    setPathsLoading(true);
+    const who = selected === ANONYMOUS_KEY ? 'anonymous=1' : `userId=${encodeURIComponent(selected)}`;
+    fetch(`/api/console/stats/user-visits?${who}&scope=${scope}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (alive) setPaths(json.paths ?? []);
+      })
+      .catch(() => {
+        if (alive) setPaths([]);
+      })
+      .finally(() => {
+        if (alive) setPathsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selected, scope]);
+
+  const visitors = data?.visitors ?? [];
+  const active = visitors.find((v) => (v.userId ?? ANONYMOUS_KEY) === selected) ?? null;
+  const maxCount = Math.max(1, ...paths.map((p) => p.count));
+
+  return (
+    <div className="rounded-lg border border-line bg-bg p-4 anim-fade-in-up sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <Users className="h-4 w-4 text-primary" />
+          用户访问明细
+        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1 rounded border border-line p-0.5">
+            {(
+              [
+                { key: 'frontend', label: '前台页面' },
+                { key: 'console', label: '后台页面' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setScope(item.key)}
+                className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                  scope === item.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <span className="rounded bg-bg-secondary px-2 py-1 text-xs text-fg-muted">
+            近 {data?.days ?? 30} 天 · 已排除机器人
+          </span>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="mt-4 grid gap-3 lg:grid-cols-[17rem_1fr]">
+          <div className="skeleton h-64 w-full" />
+          <div className="skeleton h-64 w-full" />
+        </div>
+      ) : visitors.length === 0 ? (
+        <p className="mt-4 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          近 {data?.days ?? 30} 天还没有{scope === 'console' ? '后台' : '前台'}访问记录
+        </p>
+      ) : (
+        <div className="mt-4 grid gap-4 lg:grid-cols-[17rem_1fr]">
+          {/* 访客列表：登录用户 + 匿名访客 */}
+          <ul className="max-h-80 space-y-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
+            {visitors.map((v) => {
+              const key = v.userId ?? ANONYMOUS_KEY;
+              const on = key === selected;
+              return (
+                <li key={key}>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(key)}
+                    className={`flex w-full items-center gap-2 rounded border px-2.5 py-2 text-left transition-all duration-200 active:scale-[0.99] ${
+                      on
+                        ? 'border-primary/40 bg-primary/5'
+                        : 'border-line hover:border-primary/30 hover:bg-bg-secondary/50'
+                    }`}
+                  >
+                    {v.avatar ? (
+                      <img src={v.avatar} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" />
+                    ) : (
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-[11px] font-semibold text-fg-muted">
+                        {(v.displayName || v.username || '匿').slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{v.displayName || v.username || '匿名访客'}</span>
+                      <span className="block truncate text-[11px] text-fg-muted">
+                        {v.userId ? `@${v.username ?? '已删除用户'}` : '未登录访客'} · {v.pathCount} 个页面
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-xs tabular-nums text-fg-muted">{v.pv}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+
+          {/* 选中访客的访问路径 */}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+              <p className="truncate text-sm">
+                {active ? active.displayName || active.username || '匿名访客' : '-'}
+                <span className="ml-1.5 text-xs text-fg-muted">
+                  {active ? `${active.pathCount} 个页面 · ${active.pv} 次访问` : ''}
+                </span>
+              </p>
+              {active?.lastSeen && (
+                <span className="text-xs text-fg-muted">最近 {new Date(active.lastSeen).toLocaleString('zh-CN')}</span>
+              )}
+            </div>
+
+            {pathsLoading ? (
+              <div className="mt-3 space-y-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="skeleton h-8 w-full" />
+                ))}
+              </div>
+            ) : paths.length === 0 ? (
+              <p className="mt-6 rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                没有可展示的访问路径
+              </p>
+            ) : (
+              <div className="mt-2 max-h-72 overflow-auto [scrollbar-width:thin]">
+                <table className="w-full text-sm">
+                  <thead className="text-left text-xs text-fg-muted">
+                    <tr className="border-b border-line">
+                      <th className="px-2 py-2 font-medium">访问路径</th>
+                      <th className="px-2 py-2 font-medium">次数</th>
+                      <th className="hidden px-2 py-2 font-medium sm:table-cell">最近</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paths.map((p) => (
+                      <tr
+                        key={p.path || 'root'}
+                        className="border-b border-line/60 transition-colors last:border-0 hover:bg-bg-secondary/50"
+                      >
+                        <td className="max-w-[16rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(p.path)}>
+                          {decodeRouteSlug(p.path) || '/'}
+                        </td>
+                        <td className="px-2 py-2 tabular-nums">
+                          <div className="flex items-center gap-2">
+                            <span className="w-10 text-right font-medium">{p.count}</span>
+                            <span className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-bg-secondary md:block">
+                              <span
+                                className="block h-full rounded-full bg-primary/70"
+                                style={{ width: `${Math.max(4, (p.count / maxCount) * 100)}%` }}
+                              />
+                            </span>
+                          </div>
+                        </td>
+                        <td className="hidden px-2 py-2 text-xs text-fg-muted sm:table-cell">
+                          {p.lastSeen ? new Date(p.lastSeen).toLocaleString('zh-CN') : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════ 所有访问记录：原始明细，全字段搜索 ═══════════ */
+
+interface VisitRow {
+  id: string;
+  path: string;
+  userId: string | null;
+  username: string | null;
+  displayName: string | null;
+  avatar: string | null;
+  ip: string | null;
+  location: string | null;
+  userAgent: string | null;
+  referer: string | null;
+  isBot: boolean;
+  createdAt: string;
+}
+
+interface VisitLogsData {
+  scope: string;
+  total: number;
+  page: number;
+  pageSize: number;
+  list: VisitRow[];
+}
+
+const VISIT_PAGE_SIZE = 20;
+
+function VisitLogsSection() {
+  const [scope, setScope] = useState<'frontend' | 'console'>('frontend');
+  const [keyword, setKeyword] = useState('');
+  const [term, setTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<VisitLogsData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // 输入防抖：停止输入 350ms 后才检索
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setTerm(keyword.trim());
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [keyword]);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/console/stats/visits?scope=${scope}&q=${encodeURIComponent(term)}&page=${page}&pageSize=${VISIT_PAGE_SIZE}`
+        );
+        const json = (await res.json()) as VisitLogsData;
+        if (alive) setData(json);
+      } catch {
+        if (alive) setData(null);
+      }
+      if (alive) setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [scope, term, page]);
+
+  const list = data?.list ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / VISIT_PAGE_SIZE));
+
+  return (
+    <div className="rounded-lg border border-line bg-bg p-4 anim-fade-in-up sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <FileText className="h-4 w-4 text-primary" />
+          所有访问记录
+        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1 rounded border border-line p-0.5">
+            {(
+              [
+                { key: 'frontend', label: '前台' },
+                { key: 'console', label: '后台' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setScope(item.key);
+                  setPage(1);
+                }}
+                className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                  scope === item.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜路径 / 用户 / IP / 归属地 / UA / 来源"
+              className="w-56 rounded border border-line bg-bg py-1.5 pl-8 pr-2 text-xs outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20 sm:w-72"
+            />
+          </div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="mt-4 space-y-2">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="skeleton h-9 w-full" />
+          ))}
+        </div>
+      ) : list.length === 0 ? (
+        <p className="mt-4 rounded border border-dashed border-line px-4 py-8 text-center text-sm text-fg-muted">
+          {term ? `没有匹配「${term}」的记录` : '暂无访问记录'}
+        </p>
+      ) : (
+        <>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-fg-muted">
+                <tr className="border-b border-line">
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">时间</th>
+                  <th className="px-2 py-2 font-medium">路径</th>
+                  <th className="px-2 py-2 font-medium">访客</th>
+                  <th className="hidden px-2 py-2 font-medium md:table-cell">IP · 归属地</th>
+                  <th className="hidden px-2 py-2 font-medium lg:table-cell">UA</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((row) => (
+                  <tr
+                    key={row.id}
+                    className="border-b border-line/60 transition-colors last:border-0 hover:bg-bg-secondary/50"
+                  >
+                    <td className="whitespace-nowrap px-2 py-2 text-xs text-fg-muted">
+                      {new Date(row.createdAt).toLocaleString('zh-CN')}
+                    </td>
+                    <td className="max-w-[14rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(row.path)}>
+                      {decodeRouteSlug(row.path) || '/'}
+                    </td>
+                    <td className="max-w-[10rem] truncate px-2 py-2 text-xs">
+                      {row.displayName || row.username || '匿名访客'}
+                      {row.isBot && (
+                        <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">
+                          机器人
+                        </span>
+                      )}
+                    </td>
+                    <td className="hidden max-w-[12rem] truncate px-2 py-2 text-xs text-fg-muted md:table-cell">
+                      {row.ip || '-'}
+                      {row.location ? ` · ${row.location}` : ''}
+                    </td>
+                    <td
+                      className="hidden max-w-[16rem] truncate px-2 py-2 text-[11px] text-fg-muted lg:table-cell"
+                      title={row.userAgent || ''}
+                    >
+                      {row.userAgent || '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+            <span>
+              共 {total.toLocaleString('zh-CN')} 条 · 第 {page}/{totalPages} 页
+            </span>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:bg-bg-secondary active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:bg-bg-secondary active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

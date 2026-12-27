@@ -220,19 +220,26 @@ model Session {
   @@index([token])
 }
 
-// IP 归属地缓存：本地 ip2region 查询结果落库，同一 IP 不再重复解析
-model IpLocation {
-  ip        String   @id
-  country   String?
-  region    String?
-  city      String?
-  isp       String?
-  location  String?
-  internal  Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+// 登录记录（主库）：只保留会话仍有效的成功登录，供个人中心「登录设备 / 登录记录」查看
+// 完整历史（所有用户、成功与失败）存在访问库 LoginLog，永久保留
+// 两张表字段保持一致，区别只是主库只存有效会话
+model LoginLog {
+  id           String   @id @default(cuid())
+  userId       String
+  username     String
+  method       String?
+  ip           String?
+  ipLocation   String?
+  userAgent    String?
+  // 对应 Session.token：会话下线 / 过期后由定时任务清理该记录
+  sessionToken String
+  success      Boolean  @default(true)
+  reason       String?
+  createdAt    DateTime @default(now())
 
-  @@index([updatedAt])
+  @@index([userId])
+  @@index([sessionToken])
+  @@index([createdAt])
 }
 
 // 邮箱/手机验证码（登录、注册、重置密码共用）
@@ -925,6 +932,8 @@ model SiteSetting {
   // 运维：定时备份
   autoBackupCron  String?  // 标准 5 段 cron；为空则关闭
   autoBackupKeep  Int      @default(7)
+  // 夜间统计维护任务的高峰阈值：最近 15 分钟前台 PV 超过该值时跳过任务（后台「设置 → 运维」可改）
+  analyticsBusyPvThreshold Int @default(50)
 
   // 主题 Git 安装开关
   allowThemeGitInstall Boolean @default(true)

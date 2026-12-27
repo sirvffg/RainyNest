@@ -2119,6 +2119,11 @@ function SettingsContent() {
                 {text('autoBackupCron', '自动备份 Cron', '如 0 3 * * *（留空关闭）')}
                 {number('autoBackupKeep', '备份保留份数')}
               </div>
+              <p className="pt-2 text-sm font-medium">访问统计维护</p>
+              {number('analyticsBusyPvThreshold', '夜间任务高峰阈值（15 分钟 PV）')}
+              <p className="text-xs text-fg-muted">
+                凌晨 2–4 点的统计维护任务执行前会检查最近 15 分钟的前台访问量，超过该值视为高峰，跳过本轮等下一次检查。
+              </p>
             </>
           )}
 

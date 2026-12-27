@@ -4,6 +4,7 @@
 import 'server-only';
 import { db } from './prisma';
 import { analytics } from './analytics';
+import { lookupIp } from './geo/ip';
 
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -109,12 +110,18 @@ export async function recordUserLoginFailure(
       },
     });
     const meta = await readLoginRequestMeta();
+    const ipLocation = meta.ip
+      ? await lookupIp(meta.ip)
+          .then((geo) => (geo.internal ? '内网' : geo.location))
+          .catch(() => null)
+      : null;
     void analytics.loginLog
       .create({
         data: {
           userId,
           username: user.username,
           ip: meta.ip ?? null,
+          ipLocation,
           userAgent: meta.userAgent ?? null,
           success: false,
           reason: locked ? 'LOCKED' : 'AUTH_FAILED',

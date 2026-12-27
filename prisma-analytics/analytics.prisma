@@ -12,20 +12,28 @@ datasource analytics {
 }
 
 // ========== 原始访问日志（高频写入）==========
+// 只记录前台页面访问（PV / 在线访客 / 趋势 / 路径排行都基于本表）
+// 后台、个人中心、登录注册等访问写 ConsoleView，与站内访问量彻底分开
 model PageView {
   id        String   @id @default(cuid())
 
   path      String
   postId    String?
+  // 历史字段：分表前用于区分前台与后台，现在恒为 frontend，仅兼容旧数据
+  scope     String   @default("frontend")
+  // 登录访客的主库 User.id，匿名访客为空
+  userId    String?
   referer   String?
   userAgent String?
   ip        String?
   country   String?
-  device    String?
-  duration  Int?
+  // IP 归属地（写入时解析一次，内网记「内网地址」）
+  location  String?
 
   sessionId String?
-  uniqueKey String?
+
+  // UA 命中机器人 / 脚本特征：明细照常保留，PV / UV / 聚合统计一律排除
+  isBot     Boolean  @default(false)
 
   createdAt DateTime @default(now())
 
@@ -33,7 +41,29 @@ model PageView {
   @@index([postId])
   @@index([createdAt])
   @@index([sessionId])
-  @@unique([uniqueKey])
+  @@index([scope, isBot, createdAt])
+}
+
+// ========== 后台访问明细（/console、个人中心、登录注册等）==========
+// 体量远小于前台，只供后台「用户访问明细 → 后台页面」读取，留 90 天
+model ConsoleView {
+  id        String   @id @default(cuid())
+
+  path      String
+  // 访问者的主库 User.id，未登录（登录页等）为空
+  userId    String?
+  sessionId String?
+  referer   String?
+  userAgent String?
+  ip        String?
+  // IP 归属地（写入时解析一次，内网记「内网地址」）
+  location  String?
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([path])
 }
 
 // ========== 实时在线访客 ==========
@@ -43,6 +73,8 @@ model OnlineVisitor {
   // 已登录访客的主库 User.id（匿名访客为空），仅用于在后台显示身份
   userId    String?
   ip        String?
+  // IP 归属地（上报时解析一次并入库，列表直接读，不再逐条查询）
+  location  String?
   path      String?
   userAgent String?
   firstSeen DateTime @default(now())
@@ -57,13 +89,35 @@ model LoginLog {
   username  String
   method    String?
   ip        String?
+  // IP 归属地（登录时解析一次写入）
+  ipLocation String?
   userAgent String?
+  // 对应主库 Session.token（成功登录才有，失败为 null）
+  sessionToken String?
   success   Boolean  @default(true)
   reason    String?
   createdAt DateTime @default(now())
 
   @@index([createdAt])
   @@index([userId])
+  // 后台按用户名 / IP 检索走前缀匹配，需要各自的索引
+  @@index([username])
+  @@index([ip])
+}
+
+// ========== IP 归属地缓存（登录设备 / 评论 / 访问日志共用，放访问库）==========
+model IpLocation {
+  ip        String   @id
+  country   String?
+  region    String?
+  city      String?
+  isp       String?
+  location  String?
+  internal  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
 }
 
 // ========== 日统计聚合 ==========
@@ -73,6 +127,8 @@ model DailyStat {
 
   pv          Int      @default(0)
   uv          Int      @default(0)
+  // 登录访客数：当天去重登录用户数（uv 是按会话去重，含匿名访客）
+  loginUv     Int      @default(0)
   newVisitors Int      @default(0)
   avgDuration Float    @default(0)
 
@@ -110,4 +166,22 @@ model PostDailyView {
   @@unique([postId, date])
   @@index([postId])
   @@index([date])
+}
+
+// ========== 全站累计路径统计 ==========
+// 原始 PageView 只保留 30 天，路径排行需要全时段累计 → 聚合时增量累加到本表
+model PathStat {
+  id           String    @id @default(cuid())
+  path         String    @unique
+  pv           Int       @default(0)
+  lastViewedAt DateTime?
+  updatedAt    DateTime  @updatedAt
+}
+
+// ========== 聚合游标 ==========
+// 增量聚合处理到的时间点。存在库里，进程重启后接着上次的位置跑，不重不漏
+model AggregateCursor {
+  id        String   @id
+  value     DateTime
+  updatedAt DateTime @updatedAt
 }

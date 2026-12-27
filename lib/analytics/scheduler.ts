@@ -3,9 +3,124 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { dbDir } from '@/lib/paths';
 import { registerTask } from '../scheduler';
+import { analytics } from '../analytics';
+import { db } from '../prisma';
 import { runMinuteAggregation } from './aggregator';
+import { backfillIpLocations } from './ip-backfill';
+import { getSiteSetting } from '../site';
+import { getDetailedStats } from './detailed-stats';
+import { getDeviceStats } from './device-stats';
 
-const g = globalThis as unknown as { __rnSchedulerStarted?: boolean };
+const g = globalThis as unknown as {
+  __rnSchedulerStarted?: boolean;
+  __rnIpRefreshDay?: string;
+  __rnDeviceStatsDay?: string;
+  __rnStatsWarmDay?: string;
+};
+
+/** 访问库登录失败记录只保留 10 天（成功记录永久保留） */
+const LOGIN_FAIL_RETENTION_MS = 10 * 24 * 3600 * 1000;
+
+// 凌晨低峰维护：三个任务错开到不同整点，保证不会并行执行
+const IP_REFRESH_HOUR = 2; // 02:00 IP 归属地缓存刷新
+const DEVICE_STATS_HOUR = 3; // 03:00 全时段设备分布统计
+const STATS_WARM_HOUR = 4; // 04:00 详细统计缓存预热
+
+/** 最近 15 分钟前台 PV 超过后台设置值即视为访问高峰，夜间维护任务跳过本轮 */
+const BUSY_WINDOW_MS = 15 * 60 * 1000;
+const BUSY_PV_DEFAULT = 50;
+
+async function isBusyNow(): Promise<boolean> {
+  try {
+    const [setting, pv] = await Promise.all([
+      getSiteSetting(),
+      analytics.pageView.count({
+        where: { scope: 'frontend', isBot: false, createdAt: { gte: new Date(Date.now() - BUSY_WINDOW_MS) } },
+      }),
+    ]);
+    const threshold = Number(setting.analyticsBusyPvThreshold) || BUSY_PV_DEFAULT;
+    return pv > threshold;
+  } catch {
+    // 查询失败按空闲处理，不影响任务执行
+    return false;
+  }
+}
+
+function shanghaiDayHour(): { day: string; hour: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return { day: `${pick('year')}-${pick('month')}-${pick('day')}`, hour: Number(pick('hour')) };
+}
+
+/** 凌晨 4 点预计算详细统计（趋势 / 排行 / 全时段总量 / 设备分布），写入缓存 */
+async function warmDetailedStats() {
+  const { day, hour } = shanghaiDayHour();
+  if (hour !== STATS_WARM_HOUR || g.__rnStatsWarmDay === day) return;
+  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  g.__rnStatsWarmDay = day;
+  try {
+    await getDetailedStats(true);
+  } catch (err) {
+    console.error('[Analytics] 统计缓存预热失败:', err);
+  }
+}
+
+/** 凌晨 3 点累加日聚合表，统计全时段设备分布（页面读取缓存，不重复计算） */
+async function refreshDeviceStats() {
+  const { day, hour } = shanghaiDayHour();
+  if (hour !== DEVICE_STATS_HOUR || g.__rnDeviceStatsDay === day) return;
+  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  g.__rnDeviceStatsDay = day;
+  try {
+    await getDeviceStats(true);
+    console.log('[Analytics] 全时段设备分布已统计');
+  } catch (err) {
+    console.error('[Analytics] 设备分布统计失败:', err);
+  }
+}
+
+async function refreshIpLocations() {
+  const { day, hour } = shanghaiDayHour();
+  if (hour !== IP_REFRESH_HOUR || g.__rnIpRefreshDay === day) return;
+  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  g.__rnIpRefreshDay = day;
+  try {
+    const res = await analytics.ipLocation.deleteMany({
+      where: { updatedAt: { lt: new Date(Date.now() - 24 * 3600 * 1000) } },
+    });
+    if (res.count > 0) console.log(`[Analytics] 凌晨刷新 IP 归属地缓存：${res.count} 个`);
+  } catch (err) {
+    console.error('[Analytics] IP 归属地缓存刷新失败:', err);
+  }
+}
+
+/** 主库登录记录只保留会话仍有效的记录：会话下线 / 过期后随即清理；访问库失败记录保留 10 天 */
+async function cleanupUserLoginLogs() {
+  try {
+    const res = await db.$executeRawUnsafe(
+      'DELETE FROM "LoginLog" WHERE "sessionToken" NOT IN (SELECT "token" FROM "Session" WHERE "expiresAt" > ?)',
+      Date.now()
+    );
+    if (res > 0) console.log(`[Auth] 已清理 ${res} 条失效会话的登录记录`);
+  } catch (err) {
+    console.error('[Auth] 登录记录清理失败:', err);
+  }
+  try {
+    const failRes = await analytics.loginLog.deleteMany({
+      where: { success: false, createdAt: { lt: new Date(Date.now() - LOGIN_FAIL_RETENTION_MS) } },
+    });
+    if (failRes.count > 0) console.log(`[Auth] 已清理 ${failRes.count} 条 10 天前的登录失败记录`);
+  } catch (err) {
+    console.error('[Auth] 登录失败记录清理失败:', err);
+  }
+}
 
 // 定期把 WAL 日志合并回主库并截断（防止 -wal / -shm 文件无限增长）
 // TRUNCATE 模式：合并成功后 -wal 文件清零，主库文件保持自包含，便于备份
@@ -57,6 +172,57 @@ export function startAnalyticsScheduler() {
     handler: runMinuteAggregation,
   });
 
+  // 每 10 分钟清理已下线 / 过期会话对应的主库登录记录
+  registerTask({
+    id: 'system:login-log-cleanup',
+    name: '登录记录清理',
+    description:
+      '主库：删除已下线 / 过期会话的登录记录（只保留有效会话）；访问库：删除 10 天前的登录失败记录（成功记录永久保留）',
+    intervalSeconds: 600,
+    source: 'system',
+    handler: cleanupUserLoginLogs,
+  });
+
+  // 每 30 分钟补全访问日志里缺失的 IP 归属地（结果落库到访问库 IpLocation）
+  registerTask({
+    id: 'system:ip-location-backfill',
+    name: 'IP 归属地补全',
+    description: '为访问日志中出现过的 IP 查询归属地并缓存到数据库',
+    intervalSeconds: 1800,
+    source: 'system',
+    handler: backfillIpLocations,
+  });
+
+  // 每 30 分钟检查：凌晨 2 点清理一天前的归属地缓存，访问时自动重新解析
+  registerTask({
+    id: 'system:ip-location-refresh',
+    name: 'IP 归属地每日刷新',
+    description: '每天凌晨 2 点清理一天前的归属地缓存，这些 IP 下次访问时用离线库重新解析并落库',
+    intervalSeconds: 1800,
+    source: 'system',
+    handler: refreshIpLocations,
+  });
+
+  // 每 30 分钟检查：凌晨 3 点统计全时段设备分布，页面读取缓存
+  registerTask({
+    id: 'system:device-stats-refresh',
+    name: '设备分布统计',
+    description: '每天凌晨 3 点累加日聚合表，统计全时段手机 / 电脑 / 平板的访问占比',
+    intervalSeconds: 1800,
+    source: 'system',
+    handler: refreshDeviceStats,
+  });
+
+  // 每 30 分钟检查：凌晨 4 点预计算详细统计缓存
+  registerTask({
+    id: 'system:analytics-stats-warm',
+    name: '统计缓存预热',
+    description: '每天凌晨 4 点预计算访问统计（趋势 / 排行 / 全时段总量 / 设备分布），写入缓存',
+    intervalSeconds: 1800,
+    source: 'system',
+    handler: warmDetailedStats,
+  });
+
   // 每 30 分钟合并一次 WAL（两个库）
   registerTask({
     id: 'system:wal-checkpoint',
@@ -76,5 +242,7 @@ export function startAnalyticsScheduler() {
   // 任务全部注册成功后才落标记：注册过程中抛错时下次调用仍能重新注册
   g.__rnSchedulerStarted = true;
 
-  console.log('[Analytics] Scheduler started (aggregate 60s, WAL checkpoint 30min)');
+  console.log(
+    '[Analytics] Scheduler started (aggregate 60s, login-log cleanup 10min, ip backfill 30min, nightly: ip refresh 2:00 / device stats 3:00 / stats warm 4:00, WAL checkpoint 30min)'
+  );
 }

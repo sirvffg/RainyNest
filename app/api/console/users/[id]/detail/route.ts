@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
+import { analytics } from '@/lib/analytics';
 import { listSessions } from '@/lib/session-store';
 import { isPlaceholderEmail } from '@/lib/user-lookup';
 import { lookupIp } from '@/lib/geo/ip';
@@ -30,6 +31,26 @@ const BUILTIN_PROVIDER_LABELS: Record<string, string> = {
 
 /** 归属分类：用于前端分组展示与图标 */
 type DetailKind = 'password' | 'email' | 'phone' | 'ldap' | 'social' | 'oauth2' | 'plugin';
+
+/** 身份提供方 → 平台图标键（对应 app/console/users/auth-providers/icons 的 ProviderKey） */
+const IDENTITY_ICON_KEYS: Record<string, string> = {
+  PASSWORD: 'password',
+  EMAIL_CODE: 'email-code',
+  PHONE_CODE: 'sms-code',
+  LDAP: 'ldap',
+  OAUTH2_GITHUB: 'github',
+  OAUTH2_GOOGLE: 'google',
+  OAUTH2_WECHAT: 'wechat',
+  OAUTH2_WECHAT_MP: 'wechat-mp',
+  OAUTH2_WECOM: 'wecom',
+  OAUTH2_WECOM_THIRD: 'wecom-third',
+  OAUTH2_QQ: 'qq',
+  OAUTH2_DINGTALK: 'dingtalk',
+  OAUTH2_FEISHU: 'feishu',
+  OAUTH2_BAIDU: 'baidu',
+  OAUTH2_WEIBO: 'weibo',
+  OAUTH2_ALIYUN: 'aliyun',
+};
 
 function providerKind(provider: string): DetailKind {
   if (provider === 'PASSWORD') return 'password';
@@ -139,6 +160,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     momentCount,
     linkCount,
     attachmentCount,
+    loginLogs,
   ] = await Promise.all([
     db.identity.findMany({
       where: { userId: id },
@@ -185,6 +207,25 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     db.moment.count({ where: { userId: id } }),
     db.link.count({ where: { ownerUserId: id } }),
     db.attachment.count({ where: { uploaderId: id } }),
+    // 登录记录：访问库 LoginLog 保留全量历史（含失败），主库只留有效会话
+    analytics.loginLog
+      .findMany({
+        where: { userId: id },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          username: true,
+          method: true,
+          ip: true,
+          ipLocation: true,
+          userAgent: true,
+          success: true,
+          reason: true,
+          createdAt: true,
+        },
+      })
+      .catch(() => []),
   ]);
 
   // 会话补充 IP 归属地（本地 ip2region 库，进程内有缓存）
@@ -233,6 +274,9 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
       lastUsedAt: item.lastUsedAt,
       displayName: summary?.name ?? null,
       avatar: summary?.avatar ?? null,
+      authUrl: item.authUrl,
+      rawProfile: item.profileData,
+      iconKey: IDENTITY_ICON_KEYS[item.provider] ?? null,
     };
   });
 
@@ -256,6 +300,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     authenticators,
     usernameHistory,
     sessions: sessionsWithLocation,
+    loginLogs,
     lastLoginLocation,
   });
 }

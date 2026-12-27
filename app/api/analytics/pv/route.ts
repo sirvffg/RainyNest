@@ -1,12 +1,13 @@
 // app/api/analytics/pv/route.ts — 访问上报入口（页面访问 PV + 在线心跳）
 // 允许匿名：访客统计必须能收集未登录访问，否则 PV/在线数没有意义；
-// 只记录 path / UA / IP / 会话标识；已登录访客额外带上 User.id，用于「实时在线」显示身份，
-// 读侧 /api/analytics/online 与 /api/console/analytics/online 需要登录。
+// 前台与后台页面统一走这一个接口上报，服务端按路径标记 scope：
+//   frontend = 前台页面（计入 PV / 实时在线）；console = 后台、个人中心、登录注册等（只记录不统计）
+// 已登录访客额外带上 User.id，用于区分「访客 / 登录用户」。
 // 立即响应，不碰 SQLite：入队后由 lib/analytics/queue.ts 异步批量落库。
 import { auth } from '@/lib/auth';
 import { enqueueHeartbeat, enqueuePageView } from '@/lib/analytics/queue';
 import { isFrontendPath } from '@/lib/analytics/scope';
-import { resolveCountry } from '@/lib/analytics/geo';
+import { lookupIp } from '@/lib/geo/ip';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { getSiteSetting } from '@/lib/site';
 
@@ -46,10 +47,12 @@ export async function POST(req: Request) {
       return Response.json({ ok: false }, { status: 400 });
     }
 
-    // 只统计前台页面：后台、个人中心、预览与登录注册页即使被直接调用上报也丢弃
+    // 前台与后台统一记录，只有前台计入 PV 与实时在线
     const path = typeof data.path === 'string' ? data.path : '';
-    if (!isFrontendPath(path.split('?')[0])) {
-      return Response.json({ ok: true, skipped: 'non-frontend' });
+    const scope: 'frontend' | 'console' = isFrontendPath(path.split('?')[0]) ? 'frontend' : 'console';
+    // 后台页面不发心跳，避免后台停留被算成在前台在线
+    if (kind === 'heartbeat' && scope !== 'frontend') {
+      return Response.json({ ok: true, skipped: 'console-heartbeat' });
     }
 
     const userAgent = req.headers.get('user-agent') || (typeof data.ua === 'string' ? data.ua : '');
@@ -90,10 +93,13 @@ export async function POST(req: Request) {
       return Response.json({ ok: false, skipped: 'rate-limit' }, { status: 429 });
     }
 
-    // 国家/地区：请求头优先，其次可选的 geoip-lite；失败时静默降级为 null
+    // IP 归属地：本地 ip2region 解析，结果随访问日志一起入库（不建缓存表）
     let country: string | null = null;
+    let location: string | null = null;
     try {
-      country = await resolveCountry(ip, req.headers);
+      const geo = await lookupIp(ip);
+      country = geo.country;
+      location = geo.internal ? '内网' : geo.location;
     } catch { /* 解析失败不影响上报 */ }
 
     // 当前登录用户：匿名访客为空，登录访客用来在后台「实时在线」显示身份
@@ -105,11 +111,13 @@ export async function POST(req: Request) {
 
     const visit = {
       path,
+      scope,
       postSlug: typeof data.postSlug === 'string' ? data.postSlug : null,
       sessionId,
       userId,
       ip,
       country,
+      location,
       userAgent,
       referer: typeof data.referer === 'string' ? data.referer : '',
       createdAt: new Date(),

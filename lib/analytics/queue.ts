@@ -3,19 +3,27 @@
 // 访问统计完全不阻塞前台：API route 入队后立即 return，SQLite 写入由本模块异步批量完成
 import { analytics } from '../analytics';
 import { db } from '../prisma';
+import { isBotUserAgent } from './ua';
+import { decodeRouteSlug } from '../slug';
 
 /** page = 页面访问（计入 PV）；heartbeat = 在线心跳（只刷新 OnlineVisitor） */
 export type VisitKind = 'page' | 'heartbeat';
 
+/** frontend = 前台页面（计入 PV / 在线）；console = 后台等其它页面（只记录） */
+export type VisitScope = 'frontend' | 'console';
+
 export interface PendingVisit {
   kind: VisitKind;
   path: string;
+  scope: VisitScope;
   postSlug: string | null;
   sessionId: string;
   /** 已登录访客的主库 User.id，匿名访客为 null */
   userId: string | null;
   ip: string;
   country: string | null;
+  /** IP 归属地，上报时解析一次随记录入库 */
+  location: string | null;
   userAgent: string;
   referer: string;
   createdAt: Date;
@@ -73,13 +81,15 @@ function scheduleFlush(delay: number) {
 }
 
 // slug → postId 映射（主库读取，内存缓存）
+// usePathname 给的是百分号编码的 pathname，中文 / 带空格 slug 必须先解码再查库
 const slugCache = new Map<string, string>();
 async function getPostIdBySlug(slug: string): Promise<string | null> {
-  if (slugCache.has(slug)) return slugCache.get(slug)!;
+  const key = decodeRouteSlug(slug);
+  if (slugCache.has(key)) return slugCache.get(key)!;
   try {
-    const post = await db.post.findUnique({ where: { slug }, select: { id: true } });
+    const post = await db.post.findUnique({ where: { slug: key }, select: { id: true } });
     if (post) {
-      slugCache.set(slug, post.id);
+      slugCache.set(key, post.id);
       return post.id;
     }
   } catch { /* 主库不可用 */ }
@@ -121,28 +131,50 @@ async function flush() {
   const now = Date.now();
 
   try {
-    // ① 页面访问写 PageView（同会话同路径 60 秒去重）
+    // ① 页面访问落库（同会话同路径 60 秒去重）
+    // 前台写 PageView，后台 / 个人中心 / 登录注册等写 ConsoleView，两张表互不掺杂
     const pageBatch = batch.filter((v) => v.kind === 'page' && shouldCountPv(v, now));
-    if (pageBatch.length > 0) {
+    const frontBatch = pageBatch.filter((v) => v.scope === 'frontend');
+    const consoleBatch = pageBatch.filter((v) => v.scope !== 'frontend');
+    if (frontBatch.length > 0) {
       const rows = await Promise.all(
-        pageBatch.map(async (pv) => ({
+        frontBatch.map(async (pv) => ({
           path: pv.path.slice(0, 500),
+          userId: pv.userId,
           postId: pv.postSlug ? await getPostIdBySlug(pv.postSlug) : null,
           sessionId: pv.sessionId || null,
           ip: pv.ip,
           country: pv.country,
+          location: pv.location,
           userAgent: (pv.userAgent || '').slice(0, 500),
+          // 机器人标记落库：明细保留，统计时按 isBot 过滤
+          isBot: isBotUserAgent(pv.userAgent),
           referer: (pv.referer || '').slice(0, 500),
           createdAt: pv.createdAt,
         }))
       );
       await analytics.pageView.createMany({ data: rows });
     }
+    if (consoleBatch.length > 0) {
+      await analytics.consoleView.createMany({
+        data: consoleBatch.map((pv) => ({
+          path: pv.path.slice(0, 500),
+          userId: pv.userId,
+          sessionId: pv.sessionId || null,
+          referer: (pv.referer || '').slice(0, 500),
+          userAgent: (pv.userAgent || '').slice(0, 500),
+          ip: pv.ip,
+          location: pv.location,
+          createdAt: pv.createdAt,
+        })),
+      });
+    }
 
     // ② 页面访问与心跳都刷新在线状态（按 sessionId 去重，取批内最后一条）
+    // 只有前台页面进入在线访客，后台访问只留在 ConsoleView 明细里
     const lastBySession = new Map<string, PendingVisit>();
     for (const visit of batch) {
-      if (visit.sessionId) lastBySession.set(visit.sessionId, visit);
+      if (visit.sessionId && visit.scope === 'frontend') lastBySession.set(visit.sessionId, visit);
     }
     if (lastBySession.size > 0) {
       await analytics.$transaction(
@@ -154,11 +186,13 @@ async function flush() {
               path: visit.path,
               // 登录状态下刷新身份，退出登录后保留最后一次已知身份
               ...(visit.userId ? { userId: visit.userId } : {}),
+              ...(visit.location ? { location: visit.location } : {}),
             },
             create: {
               sessionId: visit.sessionId,
               userId: visit.userId,
               ip: visit.ip,
+              location: visit.location,
               path: visit.path,
               userAgent: (visit.userAgent || '').slice(0, 500),
               lastSeen: visit.createdAt,
@@ -172,7 +206,7 @@ async function flush() {
     await cleanOnlineVisitors(now);
 
     console.log(
-      `[Analytics] ✓ Flushed ${pageBatch.length} PV / ${lastBySession.size} sessions (${Date.now() - startedAt}ms)`
+      `[Analytics] ✓ Flushed ${frontBatch.length} PV / ${consoleBatch.length} console / ${lastBySession.size} sessions (${Date.now() - startedAt}ms)`
     );
   } catch (err) {
     console.error(`[Analytics] ✗ Flush failed (${batch.length} items):`, err);

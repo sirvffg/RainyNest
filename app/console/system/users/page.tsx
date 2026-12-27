@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  LogIn,
   LogOut,
   Monitor,
   Pencil,
@@ -26,6 +27,8 @@ import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
 import FullscreenLoading from '@/components/admin/FullscreenLoading';
+import { ProviderIcon } from '@/app/console/users/auth-providers/icons';
+import type { ProviderKey } from '@/app/console/users/auth-providers/meta';
 
 interface RoleInfo {
   id: string;
@@ -62,6 +65,12 @@ interface DetailIdentity {
   lastUsedAt?: string | null;
   displayName?: string | null;
   avatar?: string | null;
+  /** 授权地址（OAuth2 / LDAP 才有） */
+  authUrl?: string | null;
+  /** 原始资料快照 JSON，弹窗里完整展示 */
+  rawProfile?: string | null;
+  /** 平台图标键，与认证方式图标表对应，自定义 / 插件为空 */
+  iconKey?: string | null;
 }
 
 interface DetailSession {
@@ -78,8 +87,20 @@ interface DetailSession {
   current?: boolean;
 }
 
-interface DetailData {
-  user: {
+/** 登录记录：来自访问库 LoginLog（含失败），与「登录设备」的活跃会话区分开 */
+interface DetailLoginLog {
+  id: string;
+  username: string;
+  method: string | null;
+  ip: string | null;
+  ipLocation: string | null;
+  userAgent: string | null;
+  success: boolean;
+  reason: string | null;
+  createdAt: string;
+}
+
+interface DetailData {  user: {
     id: string;
     username: string;
     displayName: string;
@@ -114,6 +135,8 @@ interface DetailData {
   authenticators: { id: string; name: string; createdAt: string; lastUsedAt: string | null }[];
   usernameHistory: { username: string; changedAt: string }[];
   sessions: DetailSession[];
+  /** 登录记录（访问库全量历史，含失败），最多 100 条 */
+  loginLogs: DetailLoginLog[];
   lastLoginLocation: string | null;
 }
 
@@ -122,6 +145,7 @@ const DETAIL_TABS = [
   { key: 'bindings', label: '账号绑定', icon: Link2 },
   { key: 'security', label: '登录安全', icon: ShieldCheck },
   { key: 'devices', label: '登录设备', icon: Monitor },
+  { key: 'logins', label: '用户登录记录', icon: LogIn },
   { key: 'content', label: '内容', icon: FileText },
   { key: 'history', label: '用户名历史', icon: History },
 ] as const;
@@ -190,6 +214,16 @@ function fmtDate(s?: string | null) {
   return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** 资料快照格式化：能解析就缩进输出，否则原样展示 */
+function prettyJson(raw?: string | null) {
+  if (!raw) return '无';
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
 /** 详情信息行：左标签右内容 */
 function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -246,9 +280,30 @@ function UsersContent() {
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
   const [detailTab, setDetailTab] = useState('overview');
+  // 账号绑定：点某条身份弹出它的完整资料快照
+  const [identityDetail, setIdentityDetail] = useState<DetailIdentity | null>(null);
   const [detailData, setDetailData] = useState<DetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+
+  // 详情页签栏：鼠标拖动 / 滚轮横向滑动
+  const detailTabBarRef = useRef<HTMLDivElement | null>(null);
+  const detailTabDragRef = useRef<{ startX: number; startLeft: number; moved: boolean } | null>(null);
+  const suppressTabClickRef = useRef(false);
+
+  useEffect(() => {
+    const el = detailTabBarRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
+      el.scrollLeft += delta;
+      event.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [detailData]);
   // 退登设备：'__all__' 表示全部下线
   const [revoking, setRevoking] = useState('');
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
@@ -980,22 +1035,58 @@ function UsersContent() {
             ) : detailData ? (
               <>
                 {/* 标签栏：系统标签 + 插件 userDetailTab */}
-                <div className="flex flex-wrap gap-1 border-b border-line pb-2">
+                <div
+                  ref={detailTabBarRef}
+                  onPointerDown={(e) => {
+                    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+                    suppressTabClickRef.current = false;
+                    detailTabDragRef.current = { startX: e.clientX, startLeft: e.currentTarget.scrollLeft, moved: false };
+                  }}
+                  onPointerMove={(e) => {
+                    const drag = detailTabDragRef.current;
+                    if (!drag) return;
+                    const dx = e.clientX - drag.startX;
+                    if (Math.abs(dx) > 3) drag.moved = true;
+                    e.currentTarget.scrollLeft = drag.startLeft - dx;
+                  }}
+                  onPointerUp={() => {
+                    const drag = detailTabDragRef.current;
+                    if (!drag) return;
+                    suppressTabClickRef.current = drag.moved;
+                    detailTabDragRef.current = null;
+                  }}
+                  onPointerLeave={() => {
+                    detailTabDragRef.current = null;
+                  }}
+                  onPointerCancel={() => {
+                    detailTabDragRef.current = null;
+                  }}
+                  className="flex cursor-grab select-none gap-1 overflow-x-auto border-b border-line pb-2 active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                >
                   {DETAIL_TABS.map((t) => {
                     const count =
                       t.key === 'bindings'
                         ? detailData.identities.length
                         : t.key === 'devices'
                           ? detailData.sessions.length
-                          : t.key === 'history'
-                            ? detailData.usernameHistory.length
-                            : 0;
+                          : t.key === 'logins'
+                            ? detailData.loginLogs.length
+                            : t.key === 'history'
+                              ? detailData.usernameHistory.length
+                              : 0;
                     return (
                       <button
                         key={t.key}
                         type="button"
-                        onClick={() => setDetailTab(t.key)}
-                        className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
+                        onClick={(e) => {
+                          if (suppressTabClickRef.current) {
+                            suppressTabClickRef.current = false;
+                            e.preventDefault();
+                            return;
+                          }
+                          setDetailTab(t.key);
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
                           detailTab === t.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
                         }`}
                       >
@@ -1011,8 +1102,15 @@ function UsersContent() {
                       <button
                         key={key}
                         type="button"
-                        onClick={() => setDetailTab(key)}
-                        className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
+                        onClick={(e) => {
+                          if (suppressTabClickRef.current) {
+                            suppressTabClickRef.current = false;
+                            e.preventDefault();
+                            return;
+                          }
+                          setDetailTab(key);
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-95 ${
                           detailTab === key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary hover:text-fg'
                         }`}
                       >
@@ -1156,12 +1254,25 @@ function UsersContent() {
                         ) : (
                           <ul className="space-y-1.5">
                             {detailData.identities.map((it) => (
-                              <li key={it.id} className="flex flex-wrap items-center gap-2.5 rounded border border-line px-3 py-2">
+                              <li
+                                key={it.id}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setIdentityDetail(it)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') setIdentityDetail(it);
+                                }}
+                                className="flex cursor-pointer flex-wrap items-center gap-2.5 rounded border border-line px-3 py-2 transition-all duration-200 hover:border-primary/40 hover:bg-bg-secondary/40 active:scale-[0.99]"
+                              >
                                 {it.avatar ? (
                                   <img src={it.avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" />
                                 ) : (
                                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-secondary text-fg-muted">
-                                    <Link2 className="h-3.5 w-3.5" />
+                                    {it.iconKey ? (
+                                      <ProviderIcon providerKey={it.iconKey as ProviderKey} className="h-4 w-4" />
+                                    ) : (
+                                      <Link2 className="h-3.5 w-3.5" />
+                                    )}
                                   </span>
                                 )}
                                 <div className="min-w-0 flex-1">
@@ -1291,6 +1402,9 @@ function UsersContent() {
                                   {s.ip || '-'}
                                   {s.location ? ` · ${s.location}` : ''}
                                 </p>
+                                <p className="mt-0.5 truncate text-[11px] text-fg-muted" title={s.userAgent || ''}>
+                                  UA {s.userAgent || '未记录'}
+                                </p>
                                 <p className="text-xs text-fg-muted">
                                   最近活跃 {fmtDate(s.lastActiveAt)}
                                   {typeof s.remainingDays === 'number' ? ` · 剩余 ${s.remainingDays} 天` : ''}
@@ -1341,6 +1455,52 @@ function UsersContent() {
                     </div>
                   )}
 
+                  {/* 用户登录记录：访问库全量历史（含失败），最近 100 条 */}
+                  {detailTab === 'logins' && (
+                    <div>
+                      {detailData.loginLogs.length === 0 ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          没有登录记录
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {detailData.loginLogs.map((log) => (
+                            <li key={log.id} className="rounded border border-line px-3 py-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                                    log.success ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'
+                                  }`}
+                                  title={log.reason || ''}
+                                >
+                                  {log.success ? '成功' : '失败'}
+                                </span>
+                                <span className="text-sm">{formatLoginMethod(log.method)}</span>
+                                <span className="ml-auto text-xs text-fg-muted">{fmtDate(log.createdAt)}</span>
+                              </div>
+                              <p className="mt-0.5 break-all text-xs text-fg-muted">
+                                {log.ip || '-'}
+                                {log.ipLocation ? ` · ${log.ipLocation}` : ''}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-fg-muted" title={log.userAgent || ''}>
+                                UA {log.userAgent || '未记录'}
+                              </p>
+                              {!log.success && log.reason && (
+                                <p className="mt-0.5 text-[11px] text-red-500">
+                                  {log.reason === 'AUTH_FAILED'
+                                    ? '凭证校验失败'
+                                    : log.reason === 'LOCKED'
+                                      ? '失败次数过多已锁定'
+                                      : log.reason}
+                                </p>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
                   {/* 用户名历史 */}
                   {detailTab === 'history' && (
                     <div>
@@ -1374,6 +1534,53 @@ function UsersContent() {
                 </div>
               </>
             ) : null}
+          </div>
+        )}
+      </Modal>
+
+      {/* 账号绑定详情：展示该认证方式绑定的全部数据 */}
+      <Modal
+        open={!!identityDetail}
+        onClose={() => setIdentityDetail(null)}
+        title={`绑定详情 · ${identityDetail?.label ?? ''}`}
+        maxWidth="max-w-xl"
+      >
+        {identityDetail && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-3 rounded-lg border border-line bg-bg-secondary/40 p-3">
+              {identityDetail.avatar ? (
+                <img src={identityDetail.avatar} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover" />
+              ) : (
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-bg text-fg-muted">
+                  {identityDetail.iconKey ? (
+                    <ProviderIcon providerKey={identityDetail.iconKey as ProviderKey} className="h-5 w-5" />
+                  ) : (
+                    <Link2 className="h-4 w-4" />
+                  )}
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{identityDetail.label}</p>
+                <p className="truncate text-xs text-fg-muted">
+                  {IDENTITY_KIND_LABELS[identityDetail.kind]} · {identityDetail.provider}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <InfoRow label="标识">{identityDetail.identifier}</InfoRow>
+              {identityDetail.displayName && <InfoRow label="昵称">{identityDetail.displayName}</InfoRow>}
+              <InfoRow label="绑定时间">{fmtDate(identityDetail.boundAt)}</InfoRow>
+              <InfoRow label="最近使用">{fmtDate(identityDetail.lastUsedAt)}</InfoRow>
+              {identityDetail.authUrl && <InfoRow label="授权地址">{identityDetail.authUrl}</InfoRow>}
+            </div>
+
+            <div>
+              <p className="mb-1 text-xs text-fg-muted">资料快照</p>
+              <pre className="max-h-72 overflow-auto rounded border border-line bg-bg-secondary/40 p-3 text-[11px] leading-relaxed [scrollbar-width:thin]">
+                {prettyJson(identityDetail.rawProfile)}
+              </pre>
+            </div>
           </div>
         )}
       </Modal>

@@ -165,6 +165,8 @@ const settingSchema = z
     turnstileSecretKey: z.string().max(300).optional().nullable(),
     // 附件设置：上传大小上限 / 自定义扩展名 / 秒传去重 / 回收站与孤儿附件保留时长
     uploadMaxSizeMb: z.number().int().min(1).max(512).optional(),
+    // 夜间统计维护任务的高峰阈值（最近 15 分钟前台 PV）
+    analyticsBusyPvThreshold: z.number().int().min(1).max(1000).optional(),
     // 自定义扩展名（逗号/空格分隔，只校验后缀不做内容检测）
     uploadExtraExts: z.string().max(500).optional().nullable(),
     // 秒传范围：all 跨后端复用 | policy 仅同一后端

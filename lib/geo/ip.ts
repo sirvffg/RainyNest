@@ -1,10 +1,10 @@
 // lib/geo/ip.ts — 系统统一的 IP 归属地服务（纯本地数据，不依赖第三方接口）
 // 数据源：ip2region 离线库（node_modules/ip2region-ts/data/ip2region.xdb），
-// 整库读入内存后查询，微秒级返回；查询结果做进程内缓存并落库（IpLocation 表），
+// 整库读入内存后查询，微秒级返回；结果做进程内缓存并落库（访问库 analytics.db 的 IpLocation 表），
 // 同一个 IP 只解析一次，之后直接读数据库。
 import 'server-only';
 import * as Searcher from 'ip2region-ts';
-import { db } from '@/lib/prisma';
+import { analytics } from '@/lib/analytics';
 
 export interface IpLocation {
   ip: string;
@@ -25,8 +25,8 @@ export interface IpLocation {
 const CACHE_TTL_MS = 24 * 3600 * 1000;
 const CACHE_LIMIT = 1000;
 const cache = new Map<string, { value: IpLocation; at: number }>();
-// 数据库缓存的刷新周期：归属地极少变化，30 天后允许重新解析一次
-const DB_TTL_MS = 30 * 24 * 3600 * 1000;
+// 数据库缓存的刷新周期：每天凌晨任务会清理旧行，这里兜底 2 天
+const DB_TTL_MS = 2 * 24 * 3600 * 1000;
 
 let engineFailed = false;
 
@@ -126,7 +126,7 @@ export async function lookupIp(rawIp: string): Promise<IpLocation> {
 
   // 先查数据库缓存：已经查过的 IP 不再重复解析 ip2region
   try {
-    const row = await db.ipLocation.findUnique({ where: { ip } });
+    const row = await analytics.ipLocation.findUnique({ where: { ip } });
     if (row && Date.now() - row.updatedAt.getTime() < DB_TTL_MS) {
       const value: IpLocation = {
         ip: row.ip,
@@ -157,7 +157,7 @@ export async function lookupIp(rawIp: string): Promise<IpLocation> {
 
   // 解析结果落库，供后续请求直接读取
   try {
-    await db.ipLocation.upsert({
+    await analytics.ipLocation.upsert({
       where: { ip },
       update: {
         country: result.country,

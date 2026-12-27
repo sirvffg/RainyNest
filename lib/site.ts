@@ -155,6 +155,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   registerAgreementContent: null,
   autoBackupCron: null,
   autoBackupKeep: 7,
+  analyticsBusyPvThreshold: 50,
   allowThemeGitInstall: true,
   oauthGithubId: null,
   oauthGithubSecret: null,

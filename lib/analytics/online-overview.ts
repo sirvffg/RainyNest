@@ -4,19 +4,20 @@ import 'server-only';
 import { analytics } from '@/lib/analytics';
 import { db } from '@/lib/prisma';
 import { isBotUserAgent } from '@/lib/analytics/ua';
-import { lookupIp } from '@/lib/geo/ip';
 
 /** 在线窗口：与概览卡片、SSE 推送保持一致 */
 export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 /** 列表保留最近 24 小时内的访客，超出在线窗口的显示为离线 */
 const KEEP_MS = 24 * 60 * 60 * 1000;
-const MAX_ROWS = 24;
+/** 在线访客全部返回（上限仅防御异常数据），离线访客补最近 24 条 */
+const ONLINE_MAX_ROWS = 300;
+const OFFLINE_MAX_ROWS = 24;
 
 export interface OnlineVisitorItem {
   id: string;
   ip: string | null;
+  /** IP 归属地（上报时已解析入库） */
   location: string | null;
-  country: string | null;
   path: string | null;
   userAgent: string | null;
   lastSeen: string;
@@ -42,15 +43,33 @@ export async function getOnlineOverview(): Promise<OnlineOverview> {
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
 
-  const [rows, todayPv] = await Promise.all([
+  const onlineSince = new Date(now - ONLINE_WINDOW_MS);
+  const keepSince = new Date(now - KEEP_MS);
+  const visitorSelect = {
+    id: true,
+    ip: true,
+    location: true,
+    path: true,
+    userAgent: true,
+    lastSeen: true,
+    userId: true,
+  } as const;
+  const [onlineRows, offlineRows, todayPv] = await Promise.all([
     analytics.onlineVisitor.findMany({
-      where: { lastSeen: { gte: new Date(now - KEEP_MS) } },
+      where: { lastSeen: { gte: onlineSince } },
       orderBy: { lastSeen: 'desc' },
-      take: MAX_ROWS,
-      select: { id: true, ip: true, path: true, userAgent: true, lastSeen: true, userId: true },
+      take: ONLINE_MAX_ROWS,
+      select: visitorSelect,
     }),
-    analytics.pageView.count({ where: { createdAt: { gte: todayStart } } }),
+    analytics.onlineVisitor.findMany({
+      where: { lastSeen: { gte: keepSince, lt: onlineSince } },
+      orderBy: { lastSeen: 'desc' },
+      take: OFFLINE_MAX_ROWS,
+      select: visitorSelect,
+    }),
+    analytics.pageView.count({ where: { scope: 'frontend', isBot: false, createdAt: { gte: todayStart } } }),
   ]);
+  const rows = [...onlineRows, ...offlineRows];
 
   // 登录访客一次批量补账号信息（统计库只存 User.id，昵称走主库）
   const userIds = [...new Set(rows.map((row) => row.userId).filter((v): v is string => Boolean(v)))];
@@ -64,34 +83,22 @@ export async function getOnlineOverview(): Promise<OnlineOverview> {
     : [];
   const userMap = new Map(users.map((u) => [u.id, u]));
 
-  const list = await Promise.all(
-    rows.map(async (row) => {
-      let location: string | null = null;
-      let country: string | null = null;
-      if (row.ip) {
-        try {
-          const geo = await lookupIp(row.ip);
-          location = geo.internal ? '内网' : geo.location;
-          country = geo.country;
-        } catch { /* 归属地解析失败不影响列表 */ }
-      }
-      const account = row.userId ? userMap.get(row.userId) : undefined;
-      return {
-        id: row.id,
-        ip: row.ip,
-        location,
-        country,
-        path: row.path,
-        userAgent: row.userAgent,
-        lastSeen: row.lastSeen.toISOString(),
-        online: now - row.lastSeen.getTime() <= ONLINE_WINDOW_MS,
-        isBot: isBotUserAgent(row.userAgent),
-        isLoggedIn: Boolean(account),
-        username: account?.username ?? null,
-        displayName: account?.displayName ?? null,
-      };
-    })
-  );
+  const list = rows.map((row) => {
+    const account = row.userId ? userMap.get(row.userId) : undefined;
+    return {
+      id: row.id,
+      ip: row.ip,
+      location: row.location,
+      path: row.path,
+      userAgent: row.userAgent,
+      lastSeen: row.lastSeen.toISOString(),
+      online: now - row.lastSeen.getTime() <= ONLINE_WINDOW_MS,
+      isBot: isBotUserAgent(row.userAgent),
+      isLoggedIn: Boolean(account),
+      username: account?.username ?? null,
+      displayName: account?.displayName ?? null,
+    };
+  });
 
   return {
     list,
