@@ -135,9 +135,13 @@ async function flush() {
   try {
     // ① 页面访问落库（同会话同路径 60 秒去重）
     // 前台写 PageView，后台 / 个人中心 / 登录注册等写 ConsoleView，两张表互不掺杂
+    const pageCount = batch.filter((v) => v.kind === 'page').length;
+    const heartbeatCount = batch.length - pageCount;
     const pageBatch = batch.filter((v) => v.kind === 'page' && shouldCountPv(v, now));
     const frontBatch = pageBatch.filter((v) => v.scope === 'frontend');
     const consoleBatch = pageBatch.filter((v) => v.scope !== 'frontend');
+    const dupDropped = pageCount - pageBatch.length;
+    const botCount = pageBatch.filter((v) => isBotUserAgent(v.userAgent)).length;
     if (frontBatch.length > 0) {
       const rows = await Promise.all(
         frontBatch.map(async (pv) => ({
@@ -212,8 +216,19 @@ async function flush() {
     // ③ 低频清理过期在线记录
     await cleanOnlineVisitors(now);
 
+    // 4 条样本：路径 + IP，超长截断，避免日志被刷爆
+    const sampleTraces = batch
+      .slice(0, 4)
+      .map((v) => {
+        const path = `${v.path.slice(0, 40)}${v.path.length > 40 ? '…' : ''}`;
+        return `${path} <${v.ip}>`;
+      });
     console.log(
-      `[Analytics] ✓ Flushed ${frontBatch.length} PV / ${consoleBatch.length} console / ${lastBySession.size} sessions (${Date.now() - startedAt}ms)`
+      `[Analytics] ✓ Flushed ${batch.length} items: ` +
+        `${frontBatch.length} front PV (${botCount} bot, ${dupDropped} dup-dropped) / ` +
+        `${consoleBatch.length} console / ${heartbeatCount} heartbeat / ` +
+        `${lastBySession.size} sessions / queue ${queue.length} (${Date.now() - startedAt}ms) ` +
+        `[${sampleTraces.join(', ')}]`
     );
   } catch (err) {
     console.error(`[Analytics] ✗ Flush failed (${batch.length} items):`, err);
