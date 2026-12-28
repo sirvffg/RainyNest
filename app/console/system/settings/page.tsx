@@ -1010,6 +1010,7 @@ function SettingsContent() {
                   {toggleRow('loginCaptchaEnabled', '登录需要人机验证', '密码登录与发送登录验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
                   {toggleRow('registerCaptchaEnabled', '注册需要人机验证', '注册提交与发送注册验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
                   {toggleRow('forgotPasswordCaptchaEnabled', '忘记密码需要人机验证', '发送重置密码验证码前需要完成人机验证 受总开关约束 总开关关闭或未配置验证方式时直接放行')}
+                  {toggleRow('banAppealCaptchaEnabled', '封禁申诉需要人机验证', '被封禁的访客提交申诉前需要完成人机验证 受总开关约束 总开关关闭时直接放行')}
                 </div>
               )}
             </>

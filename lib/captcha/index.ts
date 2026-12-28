@@ -37,7 +37,8 @@ const CORE_SCENES: Array<{
     | 'commentCaptchaEnabled'
     | 'loginCaptchaEnabled'
     | 'registerCaptchaEnabled'
-    | 'forgotPasswordCaptchaEnabled';
+    | 'forgotPasswordCaptchaEnabled'
+    | 'banAppealCaptchaEnabled';
 }> = [
   {
     id: 'link-apply',
@@ -68,6 +69,12 @@ const CORE_SCENES: Array<{
     label: '忘记密码',
     description: '找回密码发送重置验证码',
     key: 'forgotPasswordCaptchaEnabled',
+  },
+  {
+    id: 'ban-appeal',
+    label: '封禁申诉',
+    description: '被封禁的 IP 或账号提交申诉表单',
+    key: 'banAppealCaptchaEnabled',
   },
 ];
 

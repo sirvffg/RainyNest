@@ -38,6 +38,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  ShieldBan,
   Smile,
   Sparkles,
   Tags,
@@ -112,6 +113,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         icon: Users,
         children: [
           { href: '/console/system/roles', title: '角色管理', icon: ShieldCheck },
+          { href: '/console/system/bans', title: '封禁管理', icon: ShieldBan },
           { href: '/console/users/auth-providers', title: '身份认证', icon: KeyRound },
         ],
       },

@@ -17,7 +17,9 @@ import {
   Pencil,
   Search,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   UserPlus,
   Users,
@@ -52,6 +54,10 @@ interface UserItem {
   roles: { userId: string; roleId: string; role: RoleInfo }[];
   createdAt?: string;
   lastLoginAt?: string | null;
+  /** 封禁状态：非空表示封禁中（与 status 的禁用相互独立） */
+  bannedAt?: string | null;
+  banReason?: string | null;
+  lastLoginIp?: string | null;
 }
 
 /** 后台用户详情：一次请求返回资料 / 绑定身份 / 登录安全 / 登录设备 */
@@ -277,6 +283,13 @@ function UsersContent() {
   // 站长不可删除：单独弹出提示，引导先转移站长身份
   const [ownerLockTarget, setOwnerLockTarget] = useState<UserItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // 封禁：弹窗填写原因，可选同时封禁最近登录 IP
+  const [banTarget, setBanTarget] = useState<UserItem | null>(null);
+  const [banReason, setBanReason] = useState('');
+  const [banAlsoIp, setBanAlsoIp] = useState(true);
+  const [banning, setBanning] = useState(false);
+  // 解封账号后若 IP 仍封禁，提示是否一起解封
+  const [ipUnbanPrompt, setIpUnbanPrompt] = useState<{ ip: string } | null>(null);
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
   const [detailTab, setDetailTab] = useState('overview');
@@ -480,6 +493,77 @@ function UsersContent() {
       toast(msg || (editing ? '更新失败 请检查输入' : '创建失败 请检查输入'), 'error');
     }
     setSaving(false);
+  }
+
+  /** 提交封禁：账号必封，IP 按勾选一并封禁 */
+  async function handleBan() {
+    if (!banTarget || banning) return;
+    if (banReason.trim().length < 2) {
+      toast('请填写封禁原因', 'error');
+      return;
+    }
+    setBanning(true);
+    try {
+      const res = await fetch('/api/console/bans', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'ban-user',
+          userId: banTarget.id,
+          reason: banReason.trim(),
+          alsoIp: banAlsoIp,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; ipBanned?: boolean };
+      if (!res.ok) throw new Error(data.error || '封禁失败');
+      toast(data.ipBanned ? '账号与该 IP 已封禁' : '账号已封禁');
+      setBanTarget(null);
+      setBanReason('');
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '封禁失败', 'error');
+    }
+    setBanning(false);
+  }
+
+  /** 解封账号：若该 IP 仍在封禁中，弹窗询问是否连 IP 一起解封 */
+  async function handleUnban(user: UserItem) {
+    try {
+      const res = await fetch('/api/console/bans', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unban-user', userId: user.id }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        ip?: string | null;
+        ipBanned?: boolean;
+      };
+      if (!res.ok) throw new Error(data.error || '解封失败');
+      toast('账号已解封');
+      if (data.ipBanned && data.ip) setIpUnbanPrompt({ ip: data.ip });
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '解封失败', 'error');
+    }
+  }
+
+  /** 连 IP 一起解封 */
+  async function handleUnbanIp(ip: string) {
+    try {
+      const res = await fetch('/api/console/bans', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unban-ip', ip }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || '解封失败');
+      toast('IP 已解封');
+      setIpUnbanPrompt(null);
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '解封失败', 'error');
+    }
   }
 
   async function handleDelete() {
@@ -857,7 +941,10 @@ function UsersContent() {
                     </tr>
                   )}
                   {pageUsers.map((user) => {
-                    const badge = statusBadge(user.status);
+                    // 封禁优先展示：被禁用同时被封禁时以封禁为准
+                    const badge = user.bannedAt
+                      ? { text: '已封禁', cls: 'bg-red-50 text-red-500' }
+                      : statusBadge(user.status);
                     const checked = selected.includes(user.id);
                     return (
                       <tr
@@ -951,6 +1038,30 @@ function UsersContent() {
                               className="rounded p-2 text-fg-muted transition-all duration-200 hover:bg-bg-secondary hover:text-primary active:scale-90"
                             >
                               <Info className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title={user.bannedAt ? '解封账号' : '封禁账号'}
+                              onClick={() =>
+                                user.bannedAt
+                                  ? void handleUnban(user)
+                                  : (() => {
+                                      setBanTarget(user);
+                                      setBanReason('');
+                                      setBanAlsoIp(Boolean(user.lastLoginIp));
+                                    })()
+                              }
+                              className={`rounded p-2 transition-all duration-200 active:scale-90 ${
+                                user.bannedAt
+                                  ? 'text-red-500 hover:bg-emerald-50 hover:text-emerald-600'
+                                  : 'text-fg-muted hover:bg-red-50 hover:text-red-500'
+                              }`}
+                            >
+                              {user.bannedAt ? (
+                                <ShieldOff className="h-4 w-4" />
+                              ) : (
+                                <ShieldBan className="h-4 w-4" />
+                              )}
                             </button>
                             <button
                               type="button"
@@ -1817,6 +1928,101 @@ function UsersContent() {
             请先编辑另一位超级管理员并开启站长标签 站长身份转移后即可删除该账号
           </p>
         </div>
+      </Modal>
+
+      {/* 封禁账号：原因必填，可选连同最近登录 IP 一起封禁 */}
+      <Modal
+        open={!!banTarget}
+        onClose={() => setBanTarget(null)}
+        title="封禁账号"
+        maxWidth="max-w-md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setBanTarget(null)}
+              className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={banning || banReason.trim().length < 2}
+              onClick={() => void handleBan()}
+              className="inline-flex items-center gap-1.5 rounded bg-red-500 px-4 py-2 text-sm text-white transition-all duration-200 hover:bg-red-600 active:scale-95 disabled:opacity-60"
+            >
+              {banning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldBan className="h-3.5 w-3.5" />}
+              确认封禁
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-fg-muted">
+            将封禁「{banTarget?.displayName || banTarget?.username || ''}」，对方登录时会转到封禁申诉页。
+          </p>
+          <div>
+            <label className="mb-1 block text-xs text-fg-muted">封禁原因（会显示在申诉页）</label>
+            <textarea
+              value={banReason}
+              onChange={(e) => setBanReason(e.target.value)}
+              rows={3}
+              maxLength={200}
+              placeholder="例如 批量发布垃圾评论"
+              className="w-full resize-y rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
+          <label className="flex items-start gap-2 rounded border border-line p-3 text-sm">
+            <input
+              type="checkbox"
+              checked={banAlsoIp && Boolean(banTarget?.lastLoginIp)}
+              disabled={!banTarget?.lastLoginIp}
+              onChange={(e) => setBanAlsoIp(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-primary"
+            />
+            <span className="min-w-0">
+              <span className="block font-medium">同时封禁该账号最近登录的 IP</span>
+              <span className="mt-0.5 block text-xs text-fg-muted">
+                {banTarget?.lastLoginIp
+                  ? `IP：${banTarget.lastLoginIp}，该 IP 的访客将无法访问本站`
+                  : '该账号没有登录 IP 记录，只能封禁账号本身'}
+              </span>
+            </span>
+          </label>
+          <p className="text-[11px] text-fg-muted">封禁后立即吊销该账号的全部登录会话。</p>
+        </div>
+      </Modal>
+
+      {/* 解封账号后：询问是否连 IP 一起解封 */}
+      <Modal
+        open={!!ipUnbanPrompt}
+        onClose={() => setIpUnbanPrompt(null)}
+        title="该 IP 仍在封禁中"
+        maxWidth="max-w-sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIpUnbanPrompt(null)}
+              className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              只解封账号
+            </button>
+            <button
+              type="button"
+              onClick={() => ipUnbanPrompt && void handleUnbanIp(ipUnbanPrompt.ip)}
+              className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
+            >
+              <ShieldOff className="h-3.5 w-3.5" />
+              一起解封
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm leading-relaxed text-fg-muted">
+          IP <span className="font-mono font-medium text-fg">{ipUnbanPrompt?.ip}</span>
+          仍处于封禁状态，该 IP 下的访客无法访问本站。是否连同该 IP 一起解封？
+        </p>
       </Modal>
 
       <ConfirmDialog

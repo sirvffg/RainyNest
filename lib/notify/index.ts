@@ -39,6 +39,8 @@ export type NotifyScene =
   | 'link-application'
   | 'link-application-approved'
   | 'link-application-rejected'
+  | 'ban-appeal'
+  | 'ban-appeal-result'
   | 'test';
 
 export type NotifyMessage = (
@@ -56,6 +58,8 @@ export type NotifyMessage = (
   | { scene: 'link-application'; name: string; url: string }
   | { scene: 'link-application-approved'; name: string; url: string }
   | { scene: 'link-application-rejected'; name: string; url: string; note?: string }
+  | { scene: 'ban-appeal'; ip: string; account: string; reason: string; content: string }
+  | { scene: 'ban-appeal-result'; ip: string; statusText: string; reply: string; appealUrl?: string }
   | { scene: 'test' }
 ) & {
   /** 覆盖场景默认的通知类型：同一场景发给不同人群（作者 / 站长）时区分偏好 */
@@ -111,6 +115,23 @@ function buildMailVars(message: NotifyMessage, site: SiteSetting): Record<string
       return { ...base, name: message.name, url: message.url, linksUrl: `${site.url}/links` };
     case 'link-application-rejected':
       return { ...base, name: message.name, url: message.url, note: message.note || '' };
+    case 'ban-appeal':
+      return {
+        ...base,
+        ip: message.ip,
+        account: message.account,
+        reason: message.reason,
+        content: message.content,
+        reviewUrl: `${site.url}/console/system/bans`,
+      };
+    case 'ban-appeal-result':
+      return {
+        ...base,
+        ip: message.ip,
+        statusText: message.statusText,
+        reply: message.reply,
+        appealUrl: message.appealUrl || `${site.url}/banned`,
+      };
     case 'test':
       return base;
   }
@@ -185,6 +206,10 @@ function renderSms(
         template: 'notice',
         vars: { name: clip(message.name), url: clip(site.url, 40) },
       };
+    case 'ban-appeal':
+    case 'ban-appeal-result':
+      // 封禁申诉只发邮件与站内消息，短信模板只有一个通用通知模板，这里不套用
+      return null;
   }
 }
 

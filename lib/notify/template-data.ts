@@ -149,6 +149,28 @@ export const CORE_TEMPLATE_DEFS: CoreTemplateDef[] = [
     vars: ['siteName', 'name', 'url', 'note'],
   },
   {
+    scene: 'ban-appeal',
+    label: '封禁申诉提醒',
+    subject: '新的封禁申诉 - {{ip}}',
+    html: `<p style="${M.eyebrow}">新的封禁申诉</p>
+<p style="${M.heading}">{{account}}</p>
+<p style="${M.text}">IP：<b>{{ip}}</b><br>封禁原因：{{reason}}</p>
+<div style="${M.quote}">{{content}}</div>
+<p style="margin:0"><a href="{{reviewUrl}}" style="${M.button}">去处理</a></p>`,
+    vars: ['siteName', 'ip', 'account', 'reason', 'content', 'reviewUrl'],
+  },
+  {
+    scene: 'ban-appeal-result',
+    label: '封禁申诉处理结果',
+    subject: '你的封禁申诉有新进展 - {{siteName}}',
+    html: `<p style="${M.eyebrow}">{{statusText}}</p>
+<p style="${M.text}">IP：<b>{{ip}}</b></p>
+<div style="${M.quote}">{{reply}}</div>
+<p style="margin:0 0 14px"><a href="{{appealUrl}}" style="${M.button}">查看申诉进度</a></p>
+<p style="${M.muted}">你也可以直接打开站点的封禁申诉页查看处理进度</p>`,
+    vars: ['siteName', 'statusText', 'reply', 'ip', 'appealUrl'],
+  },
+  {
     scene: 'test',
     label: '通道测试',
     subject: '【{{siteName}}】通知通道测试',

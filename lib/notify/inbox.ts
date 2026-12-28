@@ -92,6 +92,15 @@ export const NOTIFICATION_TYPE_DEFS: NotificationTypeDef[] = [
     audience: ['all'],
     channels: ALL_CHANNELS,
   },
+  {
+    key: 'ban-appeal',
+    label: '封禁申诉',
+    description: '站长专享：访客或封禁账号提交了申诉',
+    group: '用户',
+    audience: ['owner'],
+    // 申诉需要站长及时处理：站内消息 + 邮件（短信模板不适用，故不开放短信）
+    channels: ['inApp', 'email'],
+  },
 ];
 
 export const NOTIFICATION_TYPES = NOTIFICATION_TYPE_DEFS.map((t) => t.key);
@@ -214,6 +223,9 @@ const SCENE_TYPE: Record<string, NotificationType> = {
   'link-application': 'link-application',
   'link-application-approved': 'link-result',
   'link-application-rejected': 'link-result',
+  // 申诉提交（站长）与处理结果（申诉人）共用同一个通知类型开关
+  'ban-appeal': 'ban-appeal',
+  'ban-appeal-result': 'ban-appeal',
 };
 
 export function sceneNotificationType(scene: string): NotificationType | null {

@@ -9,6 +9,12 @@ import { getUserUnverifiedFlags } from '@/lib/account-restriction';
 import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
 import { validateActiveSession } from '@/lib/session-store';
+import { findActiveIpBan, getRequestIp, isLoopbackIp } from '@/lib/ban';
+import {
+  GATE_COOKIE,
+  GATE_COOKIE_OPTIONS,
+  issueGateToken,
+} from '@/lib/ban-identity';
 
 export const config = {
   runtime: 'nodejs',
@@ -248,5 +254,48 @@ export default async function middleware(req: NextRequest, event: NextFetchEvent
     return res;
   }
 
+  // ① IP 封禁：整站拦截，只放行申诉页与申诉接口
+  const ipBanResponse = await enforceIpBan(req);
+  if (ipBanResponse) return ipBanResponse;
+
+  // ② 封禁页通行凭证：只有真正进入申诉页才签发，申诉页登录接口凭它放行
+  if (pathname === '/banned') {
+    const authRes = await runAuth(req, event);
+    const res = authRes instanceof NextResponse ? authRes : NextResponse.next();
+    res.cookies.set(GATE_COOKIE, issueGateToken(), GATE_COOKIE_OPTIONS);
+    return res;
+  }
+
   return runAuth(req, event);
+}
+
+/** 被封禁 IP 仍可访问的路径：申诉页与申诉接口，否则被封后无法提交申诉 */
+function isIpBanExempt(pathname: string): boolean {
+  return pathname === '/banned' || pathname.startsWith('/api/ban/');
+}
+
+/**
+ * IP 封禁拦截：页面请求跳申诉页，接口请求返回 403。
+ * 只拦文档请求与接口，静态资源（JS / 图片等）直接放行，避免封禁页面自身加载失败。
+ */
+async function enforceIpBan(req: NextRequest): Promise<Response | null> {
+  const { pathname } = req.nextUrl;
+  if (isIpBanExempt(pathname)) return null;
+  if (pathname.startsWith('/_next') || pathname.startsWith('/uploads/')) return null;
+
+  const isApi = pathname.startsWith('/api');
+  if (!isApi && !(req.headers.get('accept') || '').includes('text/html')) return null;
+
+  const ip = await getRequestIp(req);
+  if (!ip || isLoopbackIp(ip)) return null;
+  const ban = await findActiveIpBan(ip);
+  if (!ban) return null;
+
+  if (isApi) {
+    return NextResponse.json(
+      { error: ban.reason ? `当前 IP 已被封禁：${ban.reason}` : '当前 IP 已被封禁' },
+      { status: 403 }
+    );
+  }
+  return NextResponse.redirect(new URL('/banned', req.url));
 }

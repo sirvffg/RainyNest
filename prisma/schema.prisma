@@ -35,6 +35,12 @@ model User {
   loginFailCount Int        @default(0)
   lockedUntil    DateTime?
 
+  // 封禁：bannedAt 非空即视为封禁中，与 status（启用/禁用）相互独立
+  // 解封时只清空这三个字段，不会误把被禁用的账号重新启用
+  bannedAt       DateTime?
+  banReason      String?
+  bannedBy       String?
+
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
   lastLoginAt    DateTime?
@@ -804,6 +810,7 @@ model SiteSetting {
   loginCaptchaEnabled     Boolean @default(false) // 登录人机验证场景开关（受全站总开关约束）
   registerCaptchaEnabled  Boolean @default(false) // 注册人机验证场景开关（受全站总开关约束）
   forgotPasswordCaptchaEnabled Boolean @default(false) // 忘记密码人机验证场景开关（受全站总开关约束）
+  banAppealCaptchaEnabled Boolean @default(true)  // 封禁申诉人机验证场景开关（受全站总开关约束）
   turnstileSiteKey        String?
   turnstileSecretKey      String?
   // 附件设置（后台「设置 → 附件」页统一配置，保存后立即生效）
@@ -1171,4 +1178,52 @@ model PluginAuthProviderState {
 
   @@unique([pluginSlug, key])
   @@index([pluginSlug])
+}
+
+// ========== 封禁（账号封禁 / IP 封禁）==========
+// 账号封禁状态存在 User.bannedAt 上（与 status 独立），这里只放 IP 与申诉
+model IpBan {
+  id        String    @id @default(cuid())
+  ip        String    @unique
+  // 封禁原因（展示在申诉页，说明为什么不能访问）
+  reason    String?
+  // 操作人 User.id（管理员被删后保留记录，不做外键）
+  bannedBy  String?
+  // 到期时间：为空表示永久封禁
+  expiresAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([expiresAt])
+}
+
+// ========== 封禁申诉 ==========
+// 被封禁的 IP / 账号通过 /banned 页提交，后台审核后回写 status 与 reply
+model BanAppeal {
+  id        String   @id @default(cuid())
+  // 查看进度用的凭证：只有提交者本人（页面 Cookie / 链接）能读到自己的申诉
+  token     String   @unique
+  // 提交时命中的封禁来源
+  ip        String?
+  userId    String?
+  username  String?
+  // 联系方式（邮箱等，管理员联系用）
+  contact   String?
+  content   String
+  // 提交时的封禁原因与 IP 归属地快照：封禁解除后后台仍能看到当时为什么被封
+  banReason String?
+  location  String?
+  // 申诉诉求：ip = 仅解封 IP，user = 仅解封账号，both = 两者都解封
+  target    String   @default("both")
+  // PENDING | APPROVED | REJECTED
+  status    String   @default("PENDING")
+  // 双向留言：每行以【站长】/【申诉人】开头，追加记录双方对话
+  reply     String?
+  handledBy String?
+  handledAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([ip])
+  @@index([userId])
 }

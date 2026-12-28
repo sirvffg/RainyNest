@@ -16,7 +16,7 @@ export interface CaptchaPayload {
 interface Props {
   onChange: (payload: CaptchaPayload) => void;
   /** 业务场景：不同场景在后台有独立开关 */
-  scene?: 'link-apply' | 'comment' | 'login' | 'register' | 'forgot-password';
+  scene?: 'link-apply' | 'comment' | 'login' | 'register' | 'forgot-password' | 'ban-appeal';
   /** 签发接口：评论使用 /api/comments/captcha（按用户角色决定是否必填），其余共用 /api/captcha */
   endpoint?: string;
   /** 提交失败后递增该值可刷新验证码 */

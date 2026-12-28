@@ -71,6 +71,8 @@ function resolveError(code?: string) {
       return '插件登录验证失败 请稍后重试';
     case 'plugin_bind_disabled':
       return '该登录方式不支持在个人中心绑定';
+    case 'ACCOUNT_BANNED':
+      return '账号已被封禁，可在封禁申诉页提交申诉';
     case 'ACCOUNT_DISABLED':
       return '账号已被禁用，无法登录';
     case 'ACCOUNT_LOCKED':
@@ -287,6 +289,10 @@ export default function SignInForm({
     } else if (result.code === 'TWO_FACTOR_INVALID') {
       setTwoFactorStep(true);
       setError('验证码错误或已过期');
+    } else if (result.code === 'ACCOUNT_BANNED') {
+      // 被封禁账号直接转到独立申诉页，带上用户名便于申诉接口关联账号
+      const params = username.trim() ? `?username=${encodeURIComponent(username.trim())}` : '';
+      window.location.href = `/banned${params}`;
     } else {
       setError(resolveError(result.code ?? undefined));
     }

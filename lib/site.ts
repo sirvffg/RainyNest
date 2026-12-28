@@ -57,6 +57,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   loginCaptchaEnabled: false,
   registerCaptchaEnabled: false,
   forgotPasswordCaptchaEnabled: false,
+  banAppealCaptchaEnabled: true,
   turnstileSiteKey: null,
   turnstileSecretKey: null,
   // 附件设置（后台「设置 → 附件」）

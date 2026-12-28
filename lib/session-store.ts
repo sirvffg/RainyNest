@@ -163,9 +163,11 @@ export async function validateActiveSession(
     if (session.expiresAt.getTime() <= Date.now()) return false;
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { status: true, lockedUntil: true },
+      select: { status: true, lockedUntil: true, bannedAt: true },
     });
     if (!user || user.status !== 'ENABLED') return false;
+    // 封禁账号的旧会话立即失效（封禁时也会吊销全部会话，这里兜住未及时吊销的情况）
+    if (user.bannedAt) return false;
     if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
     // 校验通过即视为一次活跃：顺带刷新最近活跃时间（内部有 60 秒节流）
     await touchSession(sessionToken);

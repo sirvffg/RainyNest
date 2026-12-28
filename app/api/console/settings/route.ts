@@ -161,6 +161,7 @@ const settingSchema = z
     loginCaptchaEnabled: z.boolean().optional(),
     registerCaptchaEnabled: z.boolean().optional(),
     forgotPasswordCaptchaEnabled: z.boolean().optional(),
+    banAppealCaptchaEnabled: z.boolean().optional(),
     turnstileSiteKey: z.string().max(200).optional().nullable(),
     turnstileSecretKey: z.string().max(300).optional().nullable(),
     // 附件设置：上传大小上限 / 自定义扩展名 / 秒传去重 / 回收站与孤儿附件保留时长
