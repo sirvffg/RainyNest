@@ -57,6 +57,10 @@ export async function POST(req: Request) {
 
     const userAgent = req.headers.get('user-agent') || (typeof data.ua === 'string' ? data.ua : '');
 
+    // 访问文档的 HTTP 状态码（浏览器上报，非合法范围一律记空）
+    const rawStatus = Number(data?.status);
+    const status = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus < 600 ? Math.trunc(rawStatus) : null;
+
     // 按「系统设置 → 访客 IP 获取方式」决定从哪个头取 IP（后台可配，避免代码硬判断）
     const site = await getSiteSetting();
     const mode = site.ipSource || 'auto';
@@ -120,6 +124,7 @@ export async function POST(req: Request) {
       location,
       userAgent,
       referer: typeof data.referer === 'string' ? data.referer : '',
+      status,
       createdAt: new Date(),
     };
 

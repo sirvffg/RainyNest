@@ -3,7 +3,7 @@
 // app/console/system/scheduler/SchedulerLive.tsx — 定时任务实时看板（SSE 推送）
 // 服务端首屏渲染初始快照，客户端建立 EventSource 后每 2 秒接收一次最新任务状态，
 // 无需手动刷新页面；断线由浏览器自动重连，这里只展示连接状态。
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Activity, AlarmClock, Moon, Timer, Wifi, WifiOff } from 'lucide-react';
 import type { SchedulerTaskInfo } from '@/lib/plugin/types';
 import type { SchedulerStatus } from '@/lib/scheduler';
@@ -128,6 +128,45 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
   const pluginCount = tasks.length - systemCount;
   const errorCount = tasks.filter((t) => t.errorCount > 0).length;
 
+  // 表格横向拖拽：窗口变窄出现溢出时 按住鼠标左右拖动即可查看完整内容
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableDrag = useRef({ down: false, moved: false, startX: 0, startLeft: 0 });
+
+  function handleTablePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    if (!el || e.pointerType !== 'mouse' || el.scrollWidth <= el.clientWidth) return;
+    tableDrag.current = { down: true, moved: false, startX: e.clientX, startLeft: el.scrollLeft };
+  }
+
+  function handleTablePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    const drag = tableDrag.current;
+    if (!el || !drag.down) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved) {
+      // 小位移仍视为点击 避免误伤
+      if (Math.abs(dx) < 4) return;
+      drag.moved = true;
+      el.setPointerCapture(e.pointerId);
+      el.style.userSelect = 'none';
+      el.style.cursor = 'grabbing';
+    }
+    el.scrollLeft = drag.startLeft - dx;
+  }
+
+  function endTableDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = tableScrollRef.current;
+    const drag = tableDrag.current;
+    if (!el || !drag.down) return;
+    if (drag.moved) {
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      el.style.userSelect = '';
+      el.style.cursor = '';
+    }
+    drag.down = false;
+    drag.moved = false;
+  }
+
   // 心跳超过 3 个节拍未更新，说明调度器当前没在走（进程挂起或已停止）
   const heartbeatAgo = status.lastTickAt
     ? Math.max(0, Math.round((Date.now() - new Date(status.lastTickAt).getTime()) / 1000))
@@ -207,18 +246,25 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
           暂无已注册的定时任务
         </div>
       ) : (
-        <div className="anim-fade-in-up overflow-x-auto rounded-lg border border-line">
-          <table className="w-full min-w-[860px] text-sm">
+        <div
+          ref={tableScrollRef}
+          onPointerDown={handleTablePointerDown}
+          onPointerMove={handleTablePointerMove}
+          onPointerUp={endTableDrag}
+          onPointerCancel={endTableDrag}
+          className="anim-fade-in-up overflow-x-auto rounded-lg border border-line [scrollbar-width:thin]"
+        >
+          <table className="w-full min-w-[1080px] text-sm">
             <thead className="sticky top-0 z-10 bg-bg-secondary text-left text-xs text-fg-muted shadow-[0_1px_0_var(--color-border)]">
               <tr className="border-b border-line">
-                <th className="px-4 py-3 font-medium">任务</th>
-                <th className="px-4 py-3 font-medium">来源</th>
-                <th className="px-4 py-3 font-medium">间隔</th>
-                <th className="px-4 py-3 font-medium">上次执行</th>
-                <th className="px-4 py-3 font-medium">耗时</th>
-                <th className="px-4 py-3 font-medium">今日执行 / 失败</th>
-                <th className="px-4 py-3 font-medium">下次执行</th>
-                <th className="px-4 py-3 font-medium">状态</th>
+                <th className="whitespace-nowrap px-4 py-3 font-medium">任务</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">来源</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">间隔</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">上次执行</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">耗时</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">今日执行 / 失败</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">下次执行</th>
+                <th className="whitespace-nowrap px-4 py-3 text-center font-medium">状态</th>
               </tr>
             </thead>
             <tbody className="stagger divide-y divide-line">
@@ -228,38 +274,43 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
                   className="transition-colors duration-200 hover:bg-bg-secondary/70"
                 >
                   <td className="px-4 py-3">
-                    <div className="font-medium">{task.name}</div>
-                    <div className="mt-0.5 font-mono text-[11px] text-fg-muted">{task.id}</div>
+                    <div className="whitespace-nowrap font-medium">{task.name}</div>
+                    <div className="mt-0.5 whitespace-nowrap font-mono text-[11px] text-fg-muted">{task.id}</div>
                     {task.description ? (
-                      <div className="mt-1 max-w-[360px] text-[11px] text-fg-muted">{task.description}</div>
+                      <div
+                        className="mt-1 max-w-[420px] truncate text-[11px] text-fg-muted"
+                        title={task.description}
+                      >
+                        {task.description}
+                      </div>
                     ) : null}
                     {task.lastError ? (
-                      <div className="mt-1 max-w-[360px] truncate text-[11px] text-red-500">
+                      <div className="mt-1 max-w-[420px] truncate text-[11px] text-red-500" title={task.lastError}>
                         最近错误：{task.lastError}
                       </div>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3">
-                    <span className="inline-flex rounded-md bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                  <td className="whitespace-nowrap px-4 py-3 text-center align-middle">
+                    <span className="inline-flex whitespace-nowrap rounded-md bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
                       {sourceLabel(task.source)}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-xs text-fg-muted">
+                  <td className="whitespace-nowrap px-4 py-3 text-center align-middle text-xs text-fg-muted">
                     {formatInterval(task.intervalSeconds)}
                   </td>
-                  <td suppressHydrationWarning className="px-4 py-3 text-xs text-fg-muted">
+                  <td suppressHydrationWarning className="whitespace-nowrap px-4 py-3 text-center align-middle text-xs text-fg-muted">
                     {formatTime(task.lastRunAt)}
                   </td>
-                  <td className="px-4 py-3 text-xs tabular-nums text-fg-muted">
+                  <td className="whitespace-nowrap px-4 py-3 text-center align-middle text-xs tabular-nums text-fg-muted">
                     {formatDuration(task.lastDurationMs)}
                   </td>
-                  <td className="px-4 py-3 text-xs tabular-nums text-fg-muted">
+                  <td className="whitespace-nowrap px-4 py-3 text-center align-middle text-xs tabular-nums text-fg-muted">
                     {task.runCount} / {task.errorCount}
                   </td>
-                  <td suppressHydrationWarning className="px-4 py-3 text-xs text-fg-muted">
+                  <td suppressHydrationWarning className="whitespace-nowrap px-4 py-3 text-center align-middle text-xs text-fg-muted">
                     {formatTime(task.nextRunAt)}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="whitespace-nowrap px-4 py-3 text-center align-middle">
                     <StatusBadge task={task} />
                   </td>
                 </tr>

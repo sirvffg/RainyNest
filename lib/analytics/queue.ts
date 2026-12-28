@@ -26,6 +26,8 @@ export interface PendingVisit {
   location: string | null;
   userAgent: string;
   referer: string;
+  /** 访问文档的 HTTP 状态码（浏览器上报，未知为 null） */
+  status: number | null;
   createdAt: Date;
 }
 
@@ -150,6 +152,7 @@ async function flush() {
           // 机器人标记落库：明细保留，统计时按 isBot 过滤
           isBot: isBotUserAgent(pv.userAgent),
           referer: (pv.referer || '').slice(0, 500),
+          status: pv.status,
           createdAt: pv.createdAt,
         }))
       );
@@ -165,6 +168,7 @@ async function flush() {
           userAgent: (pv.userAgent || '').slice(0, 500),
           ip: pv.ip,
           location: pv.location,
+          status: pv.status,
           createdAt: pv.createdAt,
         })),
       });
@@ -187,6 +191,8 @@ async function flush() {
               // 登录状态下刷新身份，退出登录后保留最后一次已知身份
               ...(visit.userId ? { userId: visit.userId } : {}),
               ...(visit.location ? { location: visit.location } : {}),
+              // 心跳不带状态码，只在页面访问时刷新
+              ...(visit.status != null ? { status: visit.status } : {}),
             },
             create: {
               sessionId: visit.sessionId,
@@ -195,6 +201,7 @@ async function flush() {
               location: visit.location,
               path: visit.path,
               userAgent: (visit.userAgent || '').slice(0, 500),
+              status: visit.status,
               lastSeen: visit.createdAt,
             },
           })

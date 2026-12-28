@@ -10,6 +10,22 @@ import { isFrontendPath } from '@/lib/analytics/scope';
 /** 心跳间隔：小于服务端 5 分钟在线窗口，页面隐藏时停止，5 分钟后自动离线 */
 const HEARTBEAT_MS = 45 * 1000;
 
+/**
+ * 本次文档的 HTTP 状态码：取 Navigation Timing 的 responseStatus
+ * 注意：SPA 内部跳转沿用首次文档的状态码，只有硬刷新才是当前页真实状态
+ */
+function readDocStatus(): number | null {
+  try {
+    const nav = performance.getEntriesByType('navigation')[0] as
+      | (PerformanceNavigationTiming & { responseStatus?: number })
+      | undefined;
+    const status = nav?.responseStatus;
+    return typeof status === 'number' && status >= 100 && status < 600 ? status : null;
+  } catch {
+    return null;
+  }
+}
+
 function readSessionId(): string {
   let sid = sessionStorage.getItem('rn-sid');
   if (!sid) {
@@ -66,6 +82,7 @@ export default function AnalyticsBeacon() {
       sessionId,
       ua,
       referer: document.referrer || '',
+      status: readDocStatus(),
     });
     // 首帧同时刷新一次在线状态，避免等待第一个心跳间隔
     heartbeat();

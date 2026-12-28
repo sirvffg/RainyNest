@@ -35,6 +35,9 @@ model PageView {
   // UA 命中机器人 / 脚本特征：明细照常保留，PV / UV / 聚合统计一律排除
   isBot     Boolean  @default(false)
 
+  // 本次访问文档的 HTTP 状态码（浏览器 Navigation Timing 上报，未知为 null）
+  status    Int?
+
   createdAt DateTime @default(now())
 
   @@index([path])
@@ -59,6 +62,9 @@ model ConsoleView {
   // IP 归属地（写入时解析一次，内网记「内网地址」）
   location  String?
 
+  // 本次访问文档的 HTTP 状态码（浏览器 Navigation Timing 上报，未知为 null）
+  status    Int?
+
   createdAt DateTime @default(now())
 
   @@index([createdAt])
@@ -77,6 +83,8 @@ model OnlineVisitor {
   location  String?
   path      String?
   userAgent String?
+  // 最近一次页面访问的 HTTP 状态码
+  status    Int?
   firstSeen DateTime @default(now())
   lastSeen  DateTime @default(now())
 }

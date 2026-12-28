@@ -20,6 +20,8 @@ export interface OnlineVisitorItem {
   location: string | null;
   path: string | null;
   userAgent: string | null;
+  /** 最近一次页面访问的 HTTP 状态码（浏览器上报，未知为 null） */
+  status: number | null;
   lastSeen: string;
   online: boolean;
   /** UA 命中所属机器人/脚本特征 */
@@ -51,6 +53,7 @@ export async function getOnlineOverview(): Promise<OnlineOverview> {
     location: true,
     path: true,
     userAgent: true,
+    status: true,
     lastSeen: true,
     userId: true,
   } as const;
@@ -91,6 +94,7 @@ export async function getOnlineOverview(): Promise<OnlineOverview> {
       location: row.location,
       path: row.path,
       userAgent: row.userAgent,
+      status: row.status,
       lastSeen: row.lastSeen.toISOString(),
       online: now - row.lastSeen.getTime() <= ONLINE_WINDOW_MS,
       isBot: isBotUserAgent(row.userAgent),

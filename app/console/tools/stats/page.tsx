@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Activity, BarChart3, Bot, Eye, FileText, LogIn, MonitorSmartphone, RefreshCw, Route, Search, TrendingUp, Users } from 'lucide-react';
+import { Activity, BarChart3, Bot, Eye, FileText, Loader2, LogIn, MapPin, MonitorSmartphone, RefreshCw, Route, Search, TrendingUp, Users } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Select from '@/components/admin/Select';
 import { decodeRouteSlug } from '@/lib/slug';
@@ -82,6 +82,9 @@ function StatsContent() {
   const [stats, setStats] = useState<DetailedStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState(30);
+  // 归属地更新后递增，子卡片各自重新拉取明细
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [geoLoading, setGeoLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -98,6 +101,27 @@ function StatsContent() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 手动补全归属地为空的访问记录（服务端校验 tool:maintenance 权限）
+  const refreshGeo = async () => {
+    if (geoLoading) return;
+    setGeoLoading(true);
+    try {
+      const res = await fetch('/api/console/stats/geo-refresh', { method: 'POST' });
+      if (!res.ok) throw new Error('请求失败');
+      const data = (await res.json()) as { ips: number; updated: number };
+      if (data.updated > 0) {
+        toast(`已补全 ${data.updated} 条归属地`, 'success');
+        setRefreshKey((key) => key + 1);
+        load();
+      } else {
+        toast('归属地都已是最新', 'info');
+      }
+    } catch {
+      toast('更新归属地失败', 'error');
+    }
+    setGeoLoading(false);
+  };
 
   const totalPv = useMemo(() => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.pv || 0), 0), [stats]);
   const totalUv = useMemo(() => (stats?.pvTrend ?? []).reduce((sum, d) => sum + (d.uv || 0), 0), [stats]);
@@ -139,6 +163,21 @@ function StatsContent() {
             ariaLabel="统计周期"
             className="w-[7.5rem]"
           />
+          <button
+            type="button"
+            onClick={refreshGeo}
+            disabled={geoLoading}
+            aria-label="更新归属地"
+            title="重新解析归属地为空的访问记录"
+            className="flex h-[38px] items-center gap-1.5 rounded-lg border border-line bg-bg px-3 text-sm text-fg-muted transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {geoLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <MapPin className="h-4 w-4" />
+            )}
+            更新归属地
+          </button>
           <button type="button" onClick={load} disabled={loading} aria-label="刷新统计" className="rounded-lg border border-line bg-bg p-2.5 text-fg-muted transition hover:text-primary disabled:opacity-50">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -174,7 +213,7 @@ function StatsContent() {
       <section className="space-y-3">
         <div><h2 className="text-lg font-semibold">访客行为</h2><p className="text-sm text-fg-muted">查看访客和具体页面访问记录</p></div>
         <VisitorsSection />
-        <VisitLogsSection />
+        <VisitLogsSection refreshKey={refreshKey} />
       </section>
 
       <section className="space-y-3">
@@ -1080,6 +1119,8 @@ interface VisitRow {
   location: string | null;
   userAgent: string | null;
   referer: string | null;
+  /** 本次访问文档的 HTTP 状态码（浏览器上报，未知为 null） */
+  status: number | null;
   isBot: boolean;
   createdAt: string;
 }
@@ -1094,7 +1135,7 @@ interface VisitLogsData {
 
 const VISIT_PAGE_SIZE = 20;
 
-function VisitLogsSection() {
+function VisitLogsSection({ refreshKey }: { refreshKey: number }) {
   const [scope, setScope] = useState<'frontend' | 'console'>('frontend');
   const [keyword, setKeyword] = useState('');
   const [term, setTerm] = useState('');
@@ -1129,7 +1170,7 @@ function VisitLogsSection() {
     return () => {
       alive = false;
     };
-  }, [scope, term, page]);
+  }, [scope, term, page, refreshKey]);
 
   const list = data?.list ?? [];
   const total = data?.total ?? 0;
@@ -1190,11 +1231,12 @@ function VisitLogsSection() {
       ) : (
         <>
           <div className="mt-3 overflow-x-auto [scrollbar-width:thin]">
-            <table className="w-full min-w-[56rem] text-sm">
+            <table className="w-full min-w-[60rem] text-sm">
               <thead className="text-left text-xs text-fg-muted">
                 <tr className="border-b border-line">
                   <th className="whitespace-nowrap px-2 py-2 font-medium">时间</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">路径</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-medium">状态</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">访客</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">IP · 归属地</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">来源</th>
@@ -1212,6 +1254,26 @@ function VisitLogsSection() {
                     </td>
                     <td className="max-w-[22rem] truncate px-2 py-2 font-mono text-xs" title={decodeRouteSlug(row.path)}>
                       {decodeRouteSlug(row.path) || '/'}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2">
+                      {row.status == null ? (
+                        <span className="text-xs text-fg-muted">-</span>
+                      ) : (
+                        <span
+                          className={`inline-block rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                            row.status >= 500
+                              ? 'bg-red-50 text-red-600'
+                              : row.status >= 400
+                                ? 'bg-amber-50 text-amber-600'
+                                : row.status >= 300
+                                  ? 'bg-sky-50 text-sky-600'
+                                  : 'bg-emerald-50 text-emerald-600'
+                          }`}
+                          title="本次访问文档的 HTTP 状态码"
+                        >
+                          {row.status}
+                        </span>
+                      )}
                     </td>
                     <td className="max-w-[12rem] truncate px-2 py-2 text-xs" title={row.username ? `@${row.username}` : ''}>
                       {row.displayName || row.username || '匿名访客'}

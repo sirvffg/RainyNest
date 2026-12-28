@@ -16,6 +16,8 @@ interface RawVisit {
   location: string | null;
   userAgent: string | null;
   referer: string | null;
+  /** 本次访问文档的 HTTP 状态码（浏览器上报，未知为 null） */
+  status: number | null;
   isBot: boolean;
   createdAt: Date;
 }
@@ -68,6 +70,7 @@ export async function GET(req: Request) {
     location: true,
     userAgent: true,
     referer: true,
+    status: true,
     createdAt: true,
   } as const;
 
