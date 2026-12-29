@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { createInAppNotification, notifyContact } from '@/lib/notify';
+import { createInAppNotification, notifyContact, notifyUser } from '@/lib/notify';
+import { getSiteSetting } from '@/lib/site';
 import {
   appendReply,
   banIpAddress,
@@ -183,6 +184,14 @@ export async function POST(req: NextRequest) {
         const ip = normalizeIp(user.lastLoginIp);
         const ipBan = ip ? await findActiveIpBan(ip) : null;
         const related = ipBan ? await listUsersByIp(ip, 10) : [];
+        // 直接解封同样告知本人：站内消息 + 账号邮箱
+        void notifyUnban({
+          userIds: [user.id],
+          ip,
+          statusText: '账号已解封',
+          reply: '站长已解除你的账号封禁 现在可以正常登录访问本站',
+          url: '/',
+        });
         return NextResponse.json({
           ok: true,
           ip: ip || null,
@@ -200,7 +209,23 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true });
       }
       case 'unban-ip': {
+        // 只通知该 IP 下仍被封禁的账号：普通访客没有站内消息，避免群发骚扰
+        const ip = normalizeIp(input.ip);
+        const affected = ip
+          ? await db.user.findMany({
+              where: { lastLoginIp: ip, bannedAt: { not: null } },
+              select: { id: true },
+              take: 20,
+            })
+          : [];
         await unbanIpAddress(input.ip);
+        void notifyUnban({
+          userIds: affected.map((u) => u.id),
+          ip,
+          statusText: 'IP 访问限制已解除',
+          reply: '站长已解除你所在 IP 的访问限制 账号封禁状态可在申诉页查看',
+          url: '/banned',
+        });
         return NextResponse.json({ ok: true });
       }
       case 'appeal-approve': {
@@ -282,7 +307,52 @@ function mergeReply(previous: string | null, next: string): string {
 }
 
 /**
- * 通知申诉人：联系方式是邮箱时发邮件，同时给已登录账号写一条站内消息。
+ * 直接解封的通知：给账号写站内消息，并按用户通知偏好发邮件。
+ * 与申诉审核不同，这里没有申诉联系方式，只能按账号邮箱发送；失败不影响解封结果。
+ */
+async function notifyUnban(options: {
+  userIds: string[];
+  ip: string | null;
+  statusText: string;
+  reply: string;
+  url: string;
+}) {
+  if (!options.userIds.length) return;
+  try {
+    const site = await getSiteSetting();
+    const users = await db.user.findMany({
+      where: { id: { in: options.userIds } },
+      select: { id: true, email: true },
+    });
+    for (const user of users) {
+      const email = (user.email || '').trim();
+      if (email) {
+        await notifyUser(
+          {
+            scene: 'ban-appeal-result',
+            ip: options.ip || '未知',
+            statusText: options.statusText,
+            reply: options.reply,
+            appealUrl: `${site.url}${options.url}`,
+          },
+          { userId: user.id, email }
+        ).catch((err) => console.error('[bans] 解封邮件发送失败:', err));
+      }
+      await createInAppNotification({
+        userId: user.id,
+        type: 'ban-appeal',
+        title: `封禁申诉：${options.statusText}`,
+        content: options.reply,
+        url: options.url,
+      });
+    }
+  } catch (err) {
+    console.error('[bans] 解封通知失败:', err);
+  }
+}
+
+/**
+ * 通知申诉人：优先用申诉时填写的邮箱，没有填则退回账号邮箱（登录后申诉的账号本身就有邮箱）。
  * 申诉人大多处于封禁状态，邮件是唯一能主动触达的渠道；发送失败不影响审核结果。
  */
 async function notifyAppellant(
@@ -290,12 +360,24 @@ async function notifyAppellant(
   statusText: string
 ) {
   const reply = appeal.reply || statusText;
-  const email = (appeal.contact || '').trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    await notifyContact(
-      { scene: 'ban-appeal-result', ip: appeal.ip || '未知', statusText, reply },
-      { email }
-    ).catch((err) => console.error('[bans] 申诉人邮件发送失败:', err));
+  const message = { scene: 'ban-appeal-result' as const, ip: appeal.ip || '未知', statusText, reply };
+  const contact = (appeal.contact || '').trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
+    await notifyContact(message, { email: contact }).catch((err) =>
+      console.error('[bans] 申诉人邮件发送失败:', err)
+    );
+  } else if (appeal.userId) {
+    // 没填联系方式但申诉关联了账号：用账号邮箱发，按用户自己的通知偏好判断
+    const user = await db.user.findUnique({
+      where: { id: appeal.userId },
+      select: { email: true },
+    });
+    const email = (user?.email || '').trim();
+    if (email) {
+      await notifyUser(message, { userId: appeal.userId, email }).catch((err) =>
+        console.error('[bans] 申诉人账号邮件发送失败:', err)
+      );
+    }
   }
   if (appeal.userId) {
     await createInAppNotification({

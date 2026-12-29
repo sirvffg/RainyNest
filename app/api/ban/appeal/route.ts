@@ -91,10 +91,12 @@ export async function POST(req: NextRequest) {
         where: { id: sessionUserId },
         select: { id: true, username: true, bannedAt: true, banReason: true },
       });
-      if (self?.bannedAt) {
+      if (self) {
+        // 身份已经过密码 / 验证码验证，登录申诉一律关联账号：
+        // 只封 IP 时账号本身没被封，同样要关联，回复才能发到账号邮箱并让后台认人
         userId = self.id;
         username = self.username;
-        accountBanReason = self.banReason;
+        if (self.bannedAt) accountBanReason = self.banReason;
       }
     }
   } catch { /* 会话解析失败按匿名处理 */ }

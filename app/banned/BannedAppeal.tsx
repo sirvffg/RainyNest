@@ -558,7 +558,9 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
               </div>
 
               <div>
-                <label className="mb-1 block text-xs text-fg-muted">联系方式（选填）</label>
+                <label className="mb-1 block text-xs text-fg-muted">
+                  {isLoggedIn ? '联系方式（选填 通知默认发到账号邮箱）' : '联系方式（选填）'}
+                </label>
                 <input
                   value={contact}
                   onChange={(e) => setContact(e.target.value)}
