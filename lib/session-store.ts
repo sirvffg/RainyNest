@@ -2,6 +2,7 @@
 // 仅在登录成功时写入 Session 表；JWT 回调只写一次，避免每次请求都落库
 import { randomUUID } from 'node:crypto';
 import { db } from './prisma';
+import { isAccountBanned } from './ban-state';
 
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 记住登录默认 30 天
 export const NON_REMEMBER_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 未勾选记住账户：服务端 24 小时后失效
@@ -163,11 +164,20 @@ export async function validateActiveSession(
     if (session.expiresAt.getTime() <= Date.now()) return false;
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { status: true, lockedUntil: true, bannedAt: true },
+      select: { status: true, lockedUntil: true, bannedAt: true, banExpiresAt: true },
     });
     if (!user || user.status !== 'ENABLED') return false;
     // 封禁账号的旧会话立即失效（封禁时也会吊销全部会话，这里兜住未及时吊销的情况）
-    if (user.bannedAt) return false;
+    // 临时封禁到期后自动放行，并顺手清掉封禁字段
+    if (user.bannedAt) {
+      if (isAccountBanned(user)) return false;
+      await db.user
+        .update({
+          where: { id: userId },
+          data: { bannedAt: null, banReason: null, bannedBy: null, banExpiresAt: null },
+        })
+        .catch(() => {});
+    }
     if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
     // 校验通过即视为一次活跃：顺带刷新最近活跃时间（内部有 60 秒节流）
     await touchSession(sessionToken);

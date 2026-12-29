@@ -57,6 +57,8 @@ interface UserItem {
   /** 封禁状态：非空表示封禁中（与 status 的禁用相互独立） */
   bannedAt?: string | null;
   banReason?: string | null;
+  /** 封禁到期时间：为空表示永久封禁 */
+  banExpiresAt?: string | null;
   lastLoginIp?: string | null;
 }
 
@@ -286,7 +288,10 @@ function UsersContent() {
   // 封禁：弹窗填写原因，可选同时封禁最近登录 IP
   const [banTarget, setBanTarget] = useState<UserItem | null>(null);
   const [banReason, setBanReason] = useState('');
-  const [banAlsoIp, setBanAlsoIp] = useState(true);
+  // 默认不连带封 IP：最近登录 IP 可能是 NAT / 反代出口，一封会误伤大量无关访客
+  const [banAlsoIp, setBanAlsoIp] = useState(false);
+  // 封禁天数：0 表示永久
+  const [banDays, setBanDays] = useState(0);
   const [banning, setBanning] = useState(false);
   // 解封账号后若 IP 仍封禁，提示是否一起解封
   const [ipUnbanPrompt, setIpUnbanPrompt] = useState<{ ip: string } | null>(null);
@@ -508,6 +513,7 @@ function UsersContent() {
           userId: banTarget.id,
           reason: banReason.trim(),
           alsoIp: banAlsoIp,
+          durationDays: banDays,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; ipBanned?: boolean };
@@ -521,6 +527,10 @@ function UsersContent() {
     }
     setBanning(false);
   }
+
+  /** 站长与超级管理员不可被封禁：服务端同样会拒绝，这里只做交互提示 */
+  const isBanProtected = (user: UserItem) =>
+    Boolean(user.siteOwner) || (user.roles ?? []).some((r) => r.role?.name === 'administrator');
 
   /** 解封账号：若该 IP 仍在封禁中，弹窗询问是否连 IP 一起解封 */
   async function handleUnban(user: UserItem) {
@@ -1022,7 +1032,18 @@ function UsersContent() {
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}>{badge.text}</span>
+                          <span
+                            title={
+                              user.bannedAt
+                                ? user.banExpiresAt
+                                  ? `封禁到期 ${fmtDateTime(user.banExpiresAt)}`
+                                  : '永久封禁'
+                                : undefined
+                            }
+                            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${badge.cls}`}
+                          >
+                            {badge.text}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-xs text-fg-muted">{fmtDateTime(user.lastLoginAt)}</td>
                         <td className="px-4 py-3">
@@ -1037,17 +1058,25 @@ function UsersContent() {
                             </button>
                             <button
                               type="button"
-                              title={user.bannedAt ? '解封账号' : '封禁账号'}
+                              title={
+                                isBanProtected(user) && !user.bannedAt
+                                  ? '站长与超级管理员不能被封禁'
+                                  : user.bannedAt
+                                    ? '解封账号'
+                                    : '封禁账号'
+                              }
+                              disabled={isBanProtected(user) && !user.bannedAt}
                               onClick={() =>
                                 user.bannedAt
                                   ? void handleUnban(user)
                                   : (() => {
                                       setBanTarget(user);
                                       setBanReason('');
-                                      setBanAlsoIp(Boolean(user.lastLoginIp));
+                                      setBanAlsoIp(false);
+                                      setBanDays(0);
                                     })()
                               }
-                              className={`rounded p-2 transition-all duration-200 active:scale-90 ${
+                              className={`rounded p-2 transition-all duration-200 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 ${
                                 user.bannedAt
                                   ? 'text-red-500 hover:bg-emerald-50 hover:text-emerald-600'
                                   : 'text-fg-muted hover:bg-red-50 hover:text-red-500'
@@ -1968,6 +1997,22 @@ function UsersContent() {
               className="w-full resize-y rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
             />
           </div>
+          <div>
+            <label className="mb-1 block text-xs text-fg-muted">封禁时长</label>
+            <select
+              value={banDays}
+              onChange={(e) => setBanDays(Number(e.target.value) || 0)}
+              className="w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+            >
+              <option value={0}>永久封禁</option>
+              <option value={1}>1 天</option>
+              <option value={3}>3 天</option>
+              <option value={7}>7 天</option>
+              <option value={30}>30 天</option>
+              <option value={90}>90 天</option>
+            </select>
+            <p className="mt-1 text-[11px] text-fg-muted">到期后自动解封，无需手动处理</p>
+          </div>
           <label className="flex items-start gap-2 rounded border border-line p-3 text-sm">
             <input
               type="checkbox"
@@ -1980,7 +2025,7 @@ function UsersContent() {
               <span className="block font-medium">同时封禁该账号最近登录的 IP</span>
               <span className="mt-0.5 block text-xs text-fg-muted">
                 {banTarget?.lastLoginIp
-                  ? `IP：${banTarget.lastLoginIp}，该 IP 的访客将无法访问本站`
+                  ? `IP：${banTarget.lastLoginIp}，该 IP 的访客将无法访问本站；共享出口（公司 / 校园网 / 运营商 NAT）会误伤无关用户，请谨慎勾选`
                   : '该账号没有登录 IP 记录，只能封禁账号本身'}
               </span>
             </span>

@@ -46,9 +46,13 @@ const authMiddleware = auth(async (req) => {
   const isApi = pathname.startsWith('/api');
 
   // 校验会话有效：退出登录 / 被下线 / 账号被禁用或锁定的旧 JWT 立即失效
+  let sessionInvalid = false;
   if (session?.user?.id) {
     const valid = await validateActiveSession(session.user.sessionToken, session.user.id);
-    if (!valid) session = null;
+    if (!valid) {
+      session = null;
+      sessionInvalid = true;
+    }
   }
 
   // ① 未登录访问后台 / 个人中心 → 登录页（保留完整路径与查询参数以便登录后返回）
@@ -56,6 +60,17 @@ const authMiddleware = auth(async (req) => {
     const signInUrl = new URL('/signin', req.url);
     signInUrl.searchParams.set('redirect', `${pathname}${req.nextUrl.search}`);
     return NextResponse.redirect(signInUrl);
+  }
+
+  // ①.5 旧 Cookie 已失效（被封禁 / 被下线 / 已过期）：写接口直接拒绝，
+  // 避免被封禁账号在浏览器仍带旧 JWT 时继续以登录态写数据。
+  // 登录相关与封禁申诉接口不拦，保证能重新登录、能提交申诉。
+  const sessionWriteExempt = isUnverifiedExemptApi(pathname) || pathname.startsWith('/api/ban/');
+  if (sessionInvalid && isApi && !READ_METHODS.has(req.method.toUpperCase()) && !sessionWriteExempt) {
+    return NextResponse.json(
+      { error: '登录状态已失效 请刷新页面后重新登录', code: 'SESSION_INVALID' },
+      { status: 401 }
+    );
   }
 
   // ② 未完成验证账号限制：只读拦截写操作；完全禁止拦截全部受保护接口与页面
@@ -283,8 +298,9 @@ async function enforceIpBan(req: NextRequest): Promise<Response | null> {
   if (isIpBanExempt(pathname)) return null;
   if (pathname.startsWith('/_next') || pathname.startsWith('/uploads/')) return null;
 
+  // 页面文档、RSC 客户端跳转 / 预取、接口请求都要拦：
+  // 只判断 Accept: text/html 会放过 Next 的 text/x-component 请求，导致被封 IP 仍能站内跳转浏览
   const isApi = pathname.startsWith('/api');
-  if (!isApi && !(req.headers.get('accept') || '').includes('text/html')) return null;
 
   const ip = await getRequestIp(req);
   if (!ip || isLoopbackIp(ip)) return null;
@@ -293,7 +309,7 @@ async function enforceIpBan(req: NextRequest): Promise<Response | null> {
 
   if (isApi) {
     return NextResponse.json(
-      { error: ban.reason ? `当前 IP 已被封禁：${ban.reason}` : '当前 IP 已被封禁' },
+      { error: ban.reason ? `当前 IP 已被封禁：${ban.reason}` : '当前 IP 已被封禁', code: 'IP_BANNED', appealUrl: '/banned' },
       { status: 403 }
     );
   }

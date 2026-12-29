@@ -2,7 +2,7 @@
 
 // app/banned/BannedAppeal.tsx — 封禁申诉表单与处理进度
 // 提交后服务端写入凭证 Cookie，页面再次打开会直接显示申诉状态与管理员留言
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
@@ -23,10 +23,20 @@ interface Props {
   ip: string;
   ipBanReason: string | null;
   ipBanExpiresAt: string | null;
-  account: { username: string; reason: string | null } | null;
+  /** 当前 IP 是否处于封禁中 */
+  ipBanned: boolean;
+  account: { username: string; reason: string | null; expiresAt: string | null } | null;
+  /** 关联账号是否处于封禁中 */
+  accountBanned: boolean;
   /** 当前登录用户（未登录为 null） */
   viewer: { username: string; displayName: string; banned: boolean } | null;
   initialAppeal: AppealView | null;
+  /** 上一次已处理完的申诉：当前又被封禁时只做提示，不展示旧留言 */
+  staleAppeal?: { token: string; status: string } | null;
+  /** 通过 ?token= 打开时携带的申诉编号：用于换设备查看进度 */
+  queryToken: string;
+  /** 站长联系邮箱：申诉页兜底联系方式 */
+  contactEmail: string | null;
   /** 当前是否已登录：未登录时提供登录入口，便于按账号申诉 */
   isLoggedIn: boolean;
   /** 可用的验证码登录方式：由站点开关与通知通道配置决定 */
@@ -58,6 +68,17 @@ function formatTime(iso: string): string {
   return d.toLocaleString('zh-CN', { hour12: false });
 }
 
+/** 剩余时长：到期时间转换成「X 天 / X 小时 / X 分钟」 */
+function remainingLabel(iso: string): string {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return '即将解除';
+  const days = Math.floor(ms / 86_400_000);
+  if (days >= 1) return `${days} 天`;
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours >= 1) return `${hours} 小时`;
+  return `${Math.max(1, Math.ceil(ms / 60_000))} 分钟`;
+}
+
 /** 把 reply 文本拆成对话：每段以【站长】/【申诉人】开头 */
 function parseThread(reply: string | null): { role: 'admin' | 'user'; text: string }[] {
   if (!reply) return [];
@@ -73,11 +94,32 @@ function parseThread(reply: string | null): { role: 'admin' | 'user'; text: stri
     });
 }
 
-export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account, viewer, initialAppeal, isLoggedIn, loginMethods }: Props) {
+export default function BannedAppeal({
+  ip,
+  ipBanReason,
+  ipBanExpiresAt,
+  ipBanned,
+  account,
+  accountBanned,
+  viewer,
+  initialAppeal,
+  staleAppeal = null,
+  queryToken,
+  contactEmail,
+  isLoggedIn,
+  loginMethods,
+}: Props) {
   const router = useRouter();
+  // IP 封禁提示里的「立即关联账号」需要把视线带到登录区
+  const loginRef = useRef<HTMLFormElement>(null);
+  const loginNameRef = useRef<HTMLInputElement>(null);
   const [appeal, setAppeal] = useState<AppealView | null>(initialAppeal);
   const [content, setContent] = useState('');
-  const [target, setTarget] = useState<'ip' | 'user' | 'both'>('both');
+  // 申诉诉求按实际封禁来源给：只封 IP 就不展示「仅解封账号」这类无效选项
+  const targetOptions = ipBanned && accountBanned ? TARGETS : ipBanned ? [TARGETS[0]] : accountBanned ? [TARGETS[1]] : TARGETS;
+  const [target, setTarget] = useState<'ip' | 'user' | 'both'>(
+    ipBanned && !accountBanned ? 'ip' : !ipBanned && accountBanned ? 'user' : 'both'
+  );
   const [contact, setContact] = useState('');
   const [captcha, setCaptcha] = useState<CaptchaPayload>({});
   const [submitting, setSubmitting] = useState(false);
@@ -101,6 +143,11 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
   const [countdown, setCountdown] = useState(0);
   const [loginCaptcha, setLoginCaptcha] = useState<CaptchaPayload>({});
   const [loginResetKey, setLoginResetKey] = useState(0);
+  // 申诉编号查询：换设备 / 清缓存后也能找回进度
+  const [queryInput, setQueryInput] = useState('');
+  const [queryLoading, setQueryLoading] = useState(false);
+  const [queryError, setQueryError] = useState('');
+  const [copied, setCopied] = useState(false);
 
   // 发送成功后 60 秒倒计时，与服务端同一目标的发送间隔保持一致
   useEffect(() => {
@@ -108,6 +155,39 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
     const timer = window.setTimeout(() => setCountdown((value) => value - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [countdown]);
+
+  // 申诉进度轮询：站长处理 / 留言后无需手动刷新
+  const appealId = appeal?.id ?? '';
+  useEffect(() => {
+    if (!appealId) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const res = await fetch('/api/ban/appeal', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as { appeal?: AppealView | null };
+        if (alive && data.appeal) setAppeal(data.appeal);
+      } catch {
+        /* 轮询失败静默重试 */
+      }
+    };
+    const timer = window.setInterval(tick, 25_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [appealId]);
+
+  // 用申诉编号打开：服务端已带回详情，这里再请求一次把凭证写回本机
+  useEffect(() => {
+    if (!queryToken) return;
+    void fetch(`/api/ban/appeal?token=${encodeURIComponent(queryToken)}`, { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data: { appeal?: AppealView | null }) => {
+        if (data.appeal) setAppeal(data.appeal);
+      })
+      .catch(() => {});
+  }, [queryToken]);
 
   const finishLogin = () => {
     setLoginPassword('');
@@ -203,6 +283,45 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
     }
   };
 
+  /** 用申诉编号查询进度：编号即凭证，换设备也能找回 */
+  const lookupAppeal = async () => {
+    const token = queryInput.trim();
+    if (token.length !== 36) {
+      setQueryError('请输入完整申诉编号');
+      return;
+    }
+    setQueryLoading(true);
+    setQueryError('');
+    try {
+      const res = await fetch(`/api/ban/appeal?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
+      const data = (await res.json().catch(() => ({}))) as { appeal?: AppealView | null; error?: string };
+      if (!res.ok) {
+        setQueryError(data.error || '查询失败 请稍后再试');
+        return;
+      }
+      if (!data.appeal) {
+        setQueryError('没有找到对应的申诉');
+        return;
+      }
+      setAppeal(data.appeal);
+    } catch {
+      setQueryError('网络异常 请稍后再试');
+    } finally {
+      setQueryLoading(false);
+    }
+  };
+
+  const copyToken = async () => {
+    if (!appeal) return;
+    try {
+      await navigator.clipboard.writeText(appeal.token);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* 复制失败时用户可手动选中 */
+    }
+  };
+
   const thread = parseThread(appeal?.reply ?? null);
 
   // 可用登录方式：密码始终可用，邮箱 / 短信按站点开关追加
@@ -277,6 +396,14 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
 
   const status = appeal ? STATUS_META[appeal.status] || STATUS_META.PENDING : null;
   const StatusIcon = status?.icon;
+  // 到期展示：优先展示当前生效的封禁来源，临时封禁带剩余时长
+  const banActive = ipBanned || accountBanned;
+  const expiryIso = ipBanned ? ipBanExpiresAt : accountBanned ? account?.expiresAt ?? null : null;
+  const expiryText = !banActive
+    ? '已解除'
+    : expiryIso
+      ? `${formatTime(expiryIso)}（剩余 ${remainingLabel(expiryIso)}）`
+      : '永久';
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg-secondary px-4 py-10">
@@ -295,9 +422,40 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
             </div>
           </div>
 
+          {/* IP 被封时提示关联账号：账号可能同时被封，先关联才能一并核对与申诉 */}
+          {ipBanned && (
+            <div className="anim-fade-in-up mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">
+              <p className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.8} />
+                该 IP 已被封禁 关联账号可能同时受影响
+              </p>
+              <p className="mt-1 text-amber-600">
+                {accountBanned
+                  ? `已关联账号 @${account?.username} 账号封禁信息已一并展示`
+                  : isLoggedIn && viewer
+                    ? `已关联账号 @${viewer.username} 当前账号未被封禁`
+                    : '建议先关联账号 申诉会一并核对账号状态 处理更快'}
+              </p>
+              {!isLoggedIn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    loginRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    window.setTimeout(() => loginNameRef.current?.focus(), 300);
+                  }}
+                  className="mt-2 inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-700 transition-all duration-200 hover:bg-amber-100 active:scale-95"
+                >
+                  <KeyRound className="h-3 w-3" strokeWidth={1.8} />
+                  立即关联账号
+                </button>
+              )}
+            </div>
+          )}
+
           {/* 封禁页专用登录：被封 IP 时正常登录入口被整站拦截，这里只用于确认申诉身份 */}
           {!isLoggedIn && (
             <form
+              ref={loginRef}
               onSubmit={loginMode === 'password' ? submitLogin : submitCodeLogin}
               className="anim-fade-in-up mt-4 rounded-lg border border-line bg-bg-secondary/40 p-3"
             >
@@ -333,6 +491,7 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
               {loginMode === 'password' ? (
                 <div key="password" className="anim-fade-in grid gap-2 sm:grid-cols-2">
                   <input
+                    ref={loginNameRef}
                     value={loginName}
                     onChange={(e) => setLoginName(e.target.value)}
                     autoComplete="username"
@@ -426,16 +585,37 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
                 <span className="truncate font-medium">@{account.username}</span>
               </div>
             )}
+            {/* IP 与账号可能同时被封：分开列出，避免账号永久封禁被 IP 的到期时间掩盖 */}
             <div className="flex items-start justify-between gap-3">
               <span className="shrink-0 text-fg-muted">封禁原因</span>
               <span className="text-right font-medium">
-                {ipBanReason || account?.reason || appeal?.banReason || '未填写原因'}
+                {ipBanned && accountBanned
+                  ? [ipBanReason && `IP：${ipBanReason}`, account?.reason && `账号：${account.reason}`]
+                      .filter((v): v is string => Boolean(v))
+                      .join(' / ') || '未填写原因'
+                  : ipBanReason || account?.reason || appeal?.banReason || '未填写原因'}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-fg-muted">到期时间</span>
-              <span className="font-medium">
-                {!ipBanReason && !account ? '已解除' : ipBanExpiresAt ? formatTime(ipBanExpiresAt) : '永久'}
+            <div className="flex items-start justify-between gap-3">
+              <span className="shrink-0 text-fg-muted">到期时间</span>
+              <span className="text-right font-medium">
+                {ipBanned && (
+                  <span className="block">
+                    {accountBanned ? 'IP：' : ''}
+                    {ipBanExpiresAt
+                      ? `${formatTime(ipBanExpiresAt)}（剩余 ${remainingLabel(ipBanExpiresAt)}）`
+                      : '永久'}
+                  </span>
+                )}
+                {accountBanned && (
+                  <span className="block">
+                    {ipBanned ? '账号：' : ''}
+                    {account?.expiresAt
+                      ? `${formatTime(account.expiresAt)}（剩余 ${remainingLabel(account.expiresAt)}）`
+                      : '永久'}
+                  </span>
+                )}
+                {!ipBanned && !accountBanned && expiryText}
               </span>
             </div>
           </div>
@@ -443,6 +623,22 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
           {/* 已有申诉：展示进度与双方对话 */}
           {appeal ? (
             <div className="mt-5 space-y-3">
+              {appeal.status === 'APPROVED' && !banActive && (
+                <div className="anim-fade-in rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">
+                  <p className="flex items-center gap-1.5 font-medium">
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    申诉已通过 封禁已解除
+                  </p>
+                  <p className="mt-1 text-emerald-600">现在可以正常访问本站，若仍无法访问请回复说明情况。</p>
+                  <button
+                    type="button"
+                    onClick={() => router.push('/')}
+                    className="mt-2 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] text-emerald-700 transition-all duration-200 hover:bg-emerald-50 active:scale-95"
+                  >
+                    返回首页
+                  </button>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-medium">申诉进度</span>
                 <span
@@ -451,6 +647,19 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
                   {StatusIcon && <StatusIcon className="h-3 w-3" strokeWidth={1.5} />}
                   {status?.label}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
+                <span>申诉编号</span>
+                <span className="font-mono">{appeal.token.slice(0, 8).toUpperCase()}</span>
+                <button
+                  type="button"
+                  onClick={copyToken}
+                  title={appeal.token}
+                  className="rounded border border-line px-1.5 py-0.5 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                >
+                  {copied ? '已复制' : '复制完整编号'}
+                </button>
+                <span>换设备时可凭编号查看进度</span>
               </div>
 
               <div className="rounded-lg border border-line p-3">
@@ -517,10 +726,17 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
             </div>
           ) : (
             <div className="mt-5 space-y-3">
+              {staleAppeal && (
+                <div className="anim-fade-in rounded-lg border border-line bg-bg-secondary/40 p-3 text-xs text-fg-muted">
+                  上一次申诉（编号 {staleAppeal.token.slice(0, 8).toUpperCase()}）已
+                  {staleAppeal.status === 'APPROVED' ? '通过' : '驳回'}，本次为新的封禁，
+                  请重新提交申诉。
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs text-fg-muted">申诉诉求</label>
                 <div className="grid gap-1.5 sm:grid-cols-3">
-                  {TARGETS.map((item) => (
+                  {targetOptions.map((item) => (
                     <button
                       key={item.key}
                       type="button"
@@ -588,12 +804,38 @@ export default function BannedAppeal({ ip, ipBanReason, ipBanExpiresAt, account,
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                 {submitting ? '提交中' : '提交申诉'}
               </button>
+
+              {/* 已有申诉：换设备 / 清缓存后凭编号找回进度 */}
+              <div className="rounded-lg border border-line bg-bg-secondary/40 p-3">
+                <p className="text-xs font-medium">已有申诉？用编号查询进度</p>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    value={queryInput}
+                    onChange={(e) => setQueryInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void lookupAppeal();
+                    }}
+                    placeholder="粘贴完整申诉编号"
+                    className="w-full rounded border border-line bg-bg px-2.5 py-1.5 font-mono text-xs outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void lookupAppeal()}
+                    disabled={queryLoading}
+                    className="shrink-0 rounded border border-primary bg-primary/10 px-3 py-1.5 text-[11px] font-medium text-primary transition-all duration-200 hover:bg-primary/15 active:scale-95 disabled:opacity-60"
+                  >
+                    {queryLoading ? '查询中' : '查询'}
+                  </button>
+                </div>
+                {queryError && <p className="mt-1.5 text-[11px] text-red-500">{queryError}</p>}
+              </div>
             </div>
           )}
         </div>
 
         <p className="mt-4 text-center text-[11px] text-fg-muted">
-          申诉会直接发送给站长 处理结果在本页显示
+          申诉会直接发送给站长 处理结果在本页自动刷新
+          {contactEmail ? ` · 也可邮件联系 ${contactEmail}` : ''}
         </p>
       </div>
     </div>

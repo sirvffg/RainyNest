@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
   const user = userId
     ? await db.user.findUnique({
         where: { id: userId },
-        select: { id: true, username: true, displayName: true, status: true, bannedAt: true, passwordHash: true },
+        select: { id: true, username: true, displayName: true, status: true, bannedAt: true, banExpiresAt: true, passwordHash: true },
       })
     : null;
   const valid = user?.passwordHash ? await bcrypt.compare(parsed.data.password, user.passwordHash) : false;
@@ -54,8 +54,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error: result.banned
-          ? `密码错误累计 3 次 该 IP 已被封禁 ${result.minutes} 分钟`
-          : `用户名或密码不正确 该 IP 已锁定 ${result.minutes} 分钟`,
+          ? `密码错误累计 ${result.count} 次 该 IP 已被临时封禁 ${result.minutes} 分钟`
+          : result.locked
+            ? `用户名或密码不正确 该 IP 已锁定 ${result.minutes} 分钟`
+            : '用户名或密码不正确 连续多次错误会临时锁定该 IP',
         minutes: result.minutes,
         banned: result.banned,
       },
@@ -69,7 +71,11 @@ export async function POST(req: NextRequest) {
   clearLoginFailures(ip);
   const res = NextResponse.json({
     ok: true,
-    user: { username: user.username, displayName: user.displayName, banned: Boolean(user.bannedAt) },
+    user: {
+      username: user.username,
+      displayName: user.displayName,
+      banned: Boolean(user.bannedAt && (!user.banExpiresAt || user.banExpiresAt > new Date())),
+    },
   });
   res.cookies.set(IDENTITY_COOKIE, issueIdentityToken(user.id), IDENTITY_COOKIE_OPTIONS);
   return res;

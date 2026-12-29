@@ -46,7 +46,7 @@ function normalizeTarget(channel: Channel, raw: string): string {
 
 /** 按邮箱 / 手机号取账号（只用于判断是否可发送与签发身份） */
 async function resolveUser(channel: Channel, target: string) {
-  const select = { id: true, username: true, displayName: true, status: true, bannedAt: true } as const;
+  const select = { id: true, username: true, displayName: true, status: true, bannedAt: true, banExpiresAt: true } as const;
   if (channel === 'email') {
     const id = await resolveUserIdByEmail(target);
     return id ? db.user.findUnique({ where: { id }, select }) : null;
@@ -176,7 +176,11 @@ export async function PUT(req: NextRequest) {
   clearLoginFailures(ip);
   const res = NextResponse.json({
     ok: true,
-    user: { username: user.username, displayName: user.displayName, banned: Boolean(user.bannedAt) },
+    user: {
+      username: user.username,
+      displayName: user.displayName,
+      banned: Boolean(user.bannedAt && (!user.banExpiresAt || user.banExpiresAt > new Date())),
+    },
   });
   res.cookies.set(IDENTITY_COOKIE, issueIdentityToken(user.id), IDENTITY_COOKIE_OPTIONS);
   return res;

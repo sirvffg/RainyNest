@@ -35,11 +35,13 @@ model User {
   loginFailCount Int        @default(0)
   lockedUntil    DateTime?
 
-  // 封禁：bannedAt 非空即视为封禁中，与 status（启用/禁用）相互独立
-  // 解封时只清空这三个字段，不会误把被禁用的账号重新启用
+  // 封禁：bannedAt 非空且未到期即视为封禁中，与 status（启用/禁用）相互独立
+  // 解封时只清空这几个字段，不会误把被禁用的账号重新启用
   bannedAt       DateTime?
   banReason      String?
   bannedBy       String?
+  // 封禁到期时间：为空表示永久封禁，到期后自动视为未封禁
+  banExpiresAt   DateTime?
 
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
@@ -1226,4 +1228,26 @@ model BanAppeal {
   @@index([status, createdAt])
   @@index([ip])
   @@index([userId])
+}
+
+// ========== 封禁操作日志 ==========
+// 解封会清空 User 上的封禁字段，历史只能从这里追溯谁在什么时候封了谁、为什么
+model BanLog {
+  id         String   @id @default(cuid())
+  // ban-user | unban-user | ban-ip | unban-ip | appeal-approve | appeal-reject
+  action     String
+  // user | ip
+  targetType String
+  // User.id 或 IP
+  target     String
+  // 展示用：@username 或 IP
+  targetName String?
+  reason     String?
+  operatorId String?
+  // 封禁到期时间快照：为空表示永久
+  expiresAt  DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([target, targetType])
 }

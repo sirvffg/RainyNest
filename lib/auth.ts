@@ -13,6 +13,7 @@ import { db } from './prisma';
 import { analytics } from './analytics';
 import { lookupIp } from './geo/ip';
 import { authConfig } from './auth.config';
+import { isAccountBanned } from './ban-state';
 import { getSiteSetting } from './site';
 import { sendVerificationCode, verifyCode } from './verification';
 import { normalizePhone } from './sms';
@@ -138,7 +139,8 @@ function toAuthUser(user: UserWithRoles) {
 /** 账号可用性检查（禁用 / 锁定 / 封禁） */
 function assertAccountUsable(user: UserWithRoles) {
   // 封禁优先于禁用提示：被封禁的账号走申诉页而不是「账号已被禁用」
-  if (user.bannedAt) throw new LoginError('ACCOUNT_BANNED');
+  // 临时封禁到期后视为未封禁，不再拦截登录
+  if (isAccountBanned(user)) throw new LoginError('ACCOUNT_BANNED');
   if (user.status !== 'ENABLED') throw new LoginError('ACCOUNT_DISABLED');
   if (user.lockedUntil && user.lockedUntil > new Date()) throw new LoginError('ACCOUNT_LOCKED');
 }
@@ -460,7 +462,7 @@ async function resolveCustomOAuthLocalUser(
   if (existing) return null;
 
   // 仅对可用账号落绑定 禁用 / 锁定账号交由 signIn 回调拒绝
-  if (local.status === 'ENABLED' && !local.bannedAt && !(local.lockedUntil && local.lockedUntil > new Date())) {
+  if (local.status === 'ENABLED' && !isAccountBanned(local) && !(local.lockedUntil && local.lockedUntil > new Date())) {
     try {
       await db.identity.create({
         data: {
@@ -517,7 +519,7 @@ async function resolveSocialLocalUser(
     select: { id: true },
   });
   if (existing) return null;
-  if (local.status === 'ENABLED' && !local.bannedAt && !(local.lockedUntil && local.lockedUntil > new Date())) {
+  if (local.status === 'ENABLED' && !isAccountBanned(local) && !(local.lockedUntil && local.lockedUntil > new Date())) {
     try {
       await db.identity.create({
         data: {
@@ -589,7 +591,7 @@ async function resolvePluginLocalUser(
         select: { id: true },
       });
       if (existing) return null;
-      if (local.status === 'ENABLED' && !local.bannedAt && !(local.lockedUntil && local.lockedUntil > new Date())) {
+      if (local.status === 'ENABLED' && !isAccountBanned(local) && !(local.lockedUntil && local.lockedUntil > new Date())) {
         try {
           await db.identity.create({
             data: {
@@ -759,7 +761,7 @@ async function resolveOAuthLocalUser(
       select: { id: true },
     });
     if (existing) return null;
-    if (local.status === 'ENABLED' && !local.bannedAt && !(local.lockedUntil && local.lockedUntil > new Date())) {
+    if (local.status === 'ENABLED' && !isAccountBanned(local) && !(local.lockedUntil && local.lockedUntil > new Date())) {
       try {
         await db.identity.create({
           data: {
@@ -1631,7 +1633,7 @@ const nextAuth = NextAuth(async () => {
         if (!isOAuthAccount(account)) return true;
         try {
           const local = await resolveOAuthLocalUser(user, account, profile);
-          if (!local || local.status !== 'ENABLED' || local.bannedAt || (local.lockedUntil && local.lockedUntil > new Date())) {
+          if (!local || local.status !== 'ENABLED' || isAccountBanned(local) || (local.lockedUntil && local.lockedUntil > new Date())) {
             return false;
           }
           if (site.loginTwoFactorEnabled && builtInOAuthRequiresTwoFactor(site, account.provider)) {
@@ -1782,6 +1784,7 @@ const nextAuth = NextAuth(async () => {
               if (
                 fresh &&
                 fresh.status === 'ENABLED' &&
+                !isAccountBanned(fresh) &&
                 !(fresh.lockedUntil && fresh.lockedUntil > new Date())
               ) {
                 const au = toAuthUser(fresh);

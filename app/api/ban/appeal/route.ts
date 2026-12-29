@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { randomUUID } from 'crypto';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
-import { getRequestIp, findActiveIpBan, getAppealByToken, appendReply, APPEAL_COOKIE } from '@/lib/ban';
+import { getRequestIp, findActiveIpBan, getAppealByToken, getAccountBan, appendReply, APPEAL_COOKIE } from '@/lib/ban';
 import { IDENTITY_COOKIE, verifyIdentityToken } from '@/lib/ban-identity';
 import { verifyCaptcha, CAPTCHA_COOKIE } from '@/lib/captcha';
 import { isRateLimited } from '@/lib/comment/rate-limit';
@@ -24,14 +24,35 @@ const schema = z.object({
   turnstileToken: z.string().max(4000).optional().nullable(),
 });
 
-/** 读取当前申诉（页面与服务端同源，凭证走 Cookie） */
+/** 读取当前申诉（页面与服务端同源，凭证走 Cookie；也支持用申诉编号查询） */
 export async function GET(req: NextRequest) {
-  const token = req.cookies.get(APPEAL_COOKIE)?.value || '';
+  const queryToken = (req.nextUrl.searchParams.get('token') || '').trim();
+  const cookieToken = req.cookies.get(APPEAL_COOKIE)?.value || '';
+  const token = queryToken || cookieToken;
+  if (!token) return NextResponse.json({ appeal: null });
+
+  if (queryToken) {
+    // 编号即凭证：UUID 不可枚举，但仍加 IP 限流，避免被用来刷接口
+    const ip = await getRequestIp(req);
+    if (ip && isRateLimited(`ban-appeal-query:${ip}`, 30, 10 * 60_000)) {
+      return NextResponse.json({ error: '查询过于频繁 请稍后再试' }, { status: 429 });
+    }
+    if (!/^[0-9a-fA-F-]{36}$/.test(queryToken)) {
+      return NextResponse.json({ error: '申诉编号格式不正确' }, { status: 400 });
+    }
+  }
+
   const appeal = await getAppealByToken(token);
-  return NextResponse.json({ appeal });
+  const res = NextResponse.json({ appeal });
+  // 在新设备用编号打开时把凭证写回本机，后续留言继续可用
+  if (appeal && queryToken && queryToken !== cookieToken) {
+    res.cookies.set(APPEAL_COOKIE, appeal.token, cookieOptions());
+  }
+  return res;
 }
 
 export async function POST(req: NextRequest) {
+  const cookieToken = req.cookies.get(APPEAL_COOKIE)?.value || '';
   let body: unknown;
   try {
     body = await req.json();
@@ -59,14 +80,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: captchaError }, { status: 400 });
   }
 
-  // 同一 IP 已有待处理申诉时不再重复创建，避免刷申诉
+  // 同一 IP 已有待处理申诉时不再重复创建，避免刷申诉。
+  // 但不能把别人的申诉直接回显给同 IP 的其它访客（NAT / 校园网下会串号）：
+  // 只有携带原申诉 Cookie，或填写了与原申诉一致的联系方式，才认定为同一人。
   const pending = ip
     ? await db.banAppeal.findFirst({
         where: { ip, status: 'PENDING' },
-        select: { token: true, createdAt: true },
+        select: { token: true, createdAt: true, contact: true },
       })
     : null;
   if (pending) {
+    const contactInput = (parsed.data.contact || '').trim().toLowerCase();
+    const sameOwner =
+      pending.token === cookieToken ||
+      Boolean(contactInput && pending.contact && pending.contact.toLowerCase() === contactInput);
+    if (!sameOwner) {
+      return NextResponse.json(
+        {
+          error: '该网络下已有待处理申诉 请用提交时的设备打开 或用申诉编号查询进度',
+          code: 'APPEAL_PENDING_ON_IP',
+        },
+        { status: 409 }
+      );
+    }
     const appeal = await getAppealByToken(pending.token);
     const res = NextResponse.json(
       { error: '你已提交过申诉 请等待处理结果', appeal },
@@ -89,14 +125,16 @@ export async function POST(req: NextRequest) {
     if (sessionUserId) {
       const self = await db.user.findUnique({
         where: { id: sessionUserId },
-        select: { id: true, username: true, bannedAt: true, banReason: true },
+        select: { id: true, username: true, bannedAt: true, banReason: true, banExpiresAt: true },
       });
       if (self) {
         // 身份已经过密码 / 验证码验证，登录申诉一律关联账号：
         // 只封 IP 时账号本身没被封，同样要关联，回复才能发到账号邮箱并让后台认人
         userId = self.id;
         username = self.username;
-        if (self.bannedAt) accountBanReason = self.banReason;
+        if (self.bannedAt && (!self.banExpiresAt || self.banExpiresAt > new Date())) {
+          accountBanReason = self.banReason;
+        }
       }
     }
   } catch { /* 会话解析失败按匿名处理 */ }
@@ -195,12 +233,21 @@ export async function PUT(req: NextRequest) {
   if (content.length < 2) return NextResponse.json({ error: '回复内容至少 2 个字' }, { status: 400 });
   if (content.length > 500) return NextResponse.json({ error: '回复内容最多 500 字' }, { status: 400 });
 
+  // 驳回后再次回复视为重新申诉；
+  // 已通过但封禁实际没有解除（只解了 IP 而账号仍在封、或换了网络）同样回到待处理，避免用户卡在已通过状态
+  let stillBanned = false;
+  if (appeal.status === 'APPROVED') {
+    const ipBan = appeal.ip ? await findActiveIpBan(appeal.ip) : null;
+    const accountBan = appeal.userId ? await getAccountBan(appeal.userId) : null;
+    stillBanned = Boolean(ipBan || accountBan?.banned);
+  }
+  const reopen = appeal.status === 'REJECTED' || (appeal.status === 'APPROVED' && stillBanned);
+
   const updated = await db.banAppeal.update({
     where: { id: appeal.id },
     data: {
       reply: appendReply(appeal.reply, 'user', content),
-      // 被驳回后再次回复视为重新申诉，回到待处理
-      ...(appeal.status === 'REJECTED' ? { status: 'PENDING', handledAt: null, handledBy: null } : {}),
+      ...(reopen ? { status: 'PENDING', handledAt: null, handledBy: null } : {}),
     },
   });
 

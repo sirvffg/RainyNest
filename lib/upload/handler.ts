@@ -12,6 +12,7 @@ import { checkUnverifiedRestriction } from '@/lib/account-restriction';
 import { resolveClientIp } from '@/lib/comment/ip';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { getCommentConfig, canUploadCommentImage } from '@/lib/comment/config';
+import { findActiveIpBan, isLoopbackIp, normalizeIp } from '@/lib/ban';
 import { acceptUpload } from '@/lib/upload/accept';
 import { resolveRequestedPolicy } from '@/lib/upload/storage-policy';
 import { normalizeUploadScene } from '@/lib/upload/service';
@@ -37,10 +38,22 @@ function readVisibility(form: FormData): AttachmentVisibility {
  * - scene=comment：评论图片，按评论设置的匿名开关 / IP 限流 / 大小限制，仅图片且拒绝 SVG
  */
 export async function handleUpload(req: NextRequest, scene: UploadScene): Promise<Response> {
+  // 上传接口不走中间件（避免 Next 代理体积上限），IP 封禁必须在入口单独校验
+  const site = await getSiteSetting();
+  const clientIp = normalizeIp(resolveClientIp(req.headers, site));
+  if (clientIp && !isLoopbackIp(clientIp)) {
+    const ban = await findActiveIpBan(clientIp);
+    if (ban) {
+      return NextResponse.json(
+        { error: ban.reason ? `当前 IP 已被封禁：${ban.reason}` : '当前 IP 已被封禁', code: 'IP_BANNED' },
+        { status: 403 }
+      );
+    }
+  }
+
   // ── 评论图片：保持原有匿名、限流与尺寸策略 ──
   if (scene === 'comment') {
-    const site = await getSiteSetting();
-    const ip = resolveClientIp(req.headers, site) || 'unknown';
+    const ip = clientIp || 'unknown';
     if (isRateLimited(`comment-upload:${ip}`, 20, 10 * 60_000)) {
       return NextResponse.json({ error: '上传过于频繁 请稍后重试' }, { status: 429 });
     }
@@ -108,7 +121,6 @@ export async function handleUpload(req: NextRequest, scene: UploadScene): Promis
 
   // 未完成验证账号限制（此接口不走中间件，单独校验）
   if (session?.user?.id) {
-    const site = await getSiteSetting();
     const restriction = await checkUnverifiedRestriction(session.user.id, site, false);
     if (restriction) return NextResponse.json({ error: restriction }, { status: 403 });
   }

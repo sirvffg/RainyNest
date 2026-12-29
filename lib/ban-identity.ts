@@ -16,7 +16,9 @@ const TTL_MS = 2 * 60 * 60 * 1000;
 /** 通行凭证有效期 30 分钟：进入申诉页即刷新，避免长时间停留后登录被拒 */
 const GATE_TTL_MS = 30 * 60 * 1000;
 
-const SECRET = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || 'rainynest-ban-identity';
+// 未配置密钥时用进程级随机值兜底：宁可重启后凭证失效，也不能用固定字符串让人伪造身份 Cookie
+const SECRET =
+  process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || randomBytes(32).toString('hex');
 
 function sign(payload: string): string {
   return createHmac('sha256', SECRET).update(payload).digest('base64url');

@@ -7,9 +7,11 @@ import {
   Check,
   Clock3,
   Globe2,
+  History,
   Loader2,
   MessageSquare,
   RefreshCw,
+  Search,
   ShieldBan,
   ShieldOff,
   UserRound,
@@ -57,13 +59,29 @@ interface BannedUser {
   lastLoginIp: string | null;
   bannedAt: string | null;
   banReason: string | null;
+  banExpiresAt: string | null;
+}
+
+interface BanLogRow {
+  id: string;
+  action: string;
+  targetType: string;
+  target: string;
+  targetName: string | null;
+  reason: string | null;
+  expiresAt: string | null;
+  createdAt: string;
 }
 
 interface Overview {
   pendingCount: number;
+  total: number;
+  page: number;
+  size: number;
   appeals: Appeal[];
   ipBans: IpBanRow[];
   bannedUsers: BannedUser[];
+  logs: BanLogRow[];
 }
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
@@ -72,11 +90,33 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   REJECTED: { label: '已驳回', cls: 'bg-red-50 text-red-600 border-red-200' },
 };
 
+const ACTION_LABEL: Record<string, string> = {
+  'ban-user': '封禁账号',
+  'unban-user': '解封账号',
+  'ban-ip': '封禁 IP',
+  'unban-ip': '解封 IP',
+  'appeal-approve': '申诉通过',
+  'appeal-reject': '申诉驳回',
+};
+
+const DURATIONS = [
+  { value: 0, label: '永久封禁' },
+  { value: 1, label: '1 天' },
+  { value: 3, label: '3 天' },
+  { value: 7, label: '7 天' },
+  { value: 30, label: '30 天' },
+];
+
 function fmt(iso: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+/** 到期展示：为空表示永久 */
+function fmtExpiry(iso: string | null): string {
+  return iso ? fmt(iso) : '永久';
 }
 
 const inputCls =
@@ -108,14 +148,21 @@ export default function BansPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
 
   // 申诉审核弹窗
   const [replyTarget, setReplyTarget] = useState<Appeal | null>(null);
   const [replyText, setReplyText] = useState('');
+  // 通过确认弹窗：可附言，避免误点直接解封
+  const [approveTarget, setApproveTarget] = useState<Appeal | null>(null);
+  const [approveText, setApproveText] = useState('');
   // 手动封禁 IP 弹窗
   const [ipModal, setIpModal] = useState(false);
   const [ipInput, setIpInput] = useState('');
   const [ipReason, setIpReason] = useState('');
+  const [ipDays, setIpDays] = useState(0);
   // 解封账号后：提示是否连 IP 一起解封
   const [ipPrompt, setIpPrompt] = useState<{
     ip: string;
@@ -125,9 +172,11 @@ export default function BansPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/console/bans${filter ? `?status=${filter}` : ''}`, {
-        cache: 'no-store',
-      });
+      const params = new URLSearchParams();
+      if (filter) params.set('status', filter);
+      if (query) params.set('q', query);
+      params.set('page', String(page));
+      const res = await fetch(`/api/console/bans?${params.toString()}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setData((await res.json()) as Overview);
     } catch {
@@ -135,7 +184,7 @@ export default function BansPage() {
     } finally {
       setLoading(false);
     }
-  }, [filter, toast]);
+  }, [filter, query, page, toast]);
 
   useEffect(() => {
     void load();
@@ -176,6 +225,13 @@ export default function BansPage() {
     }
   };
 
+  const submitSearch = () => {
+    setPage(1);
+    setQuery(search.trim());
+  };
+
+  const pageCount = data ? Math.max(1, Math.ceil(data.total / data.size)) : 1;
+
   return (
     <div className="space-y-4">
       <div className="anim-fade-in-up flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg p-4 sm:p-5">
@@ -189,11 +245,31 @@ export default function BansPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1">
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submitSearch();
+              }}
+              placeholder="搜索用户名 / IP / 内容"
+              className="w-44 rounded border border-line bg-bg px-2.5 py-1.5 text-xs outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20"
+            />
+            <button
+              type="button"
+              onClick={submitSearch}
+              title="搜索"
+              className="rounded border border-line p-1.5 text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => {
               setIpInput('');
               setIpReason('');
+              setIpDays(0);
               setIpModal(true);
             }}
             className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
@@ -227,7 +303,10 @@ export default function BansPage() {
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setFilter(tab.key)}
+                onClick={() => {
+                  setFilter(tab.key);
+                  setPage(1);
+                }}
                 className={`rounded px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
                   filter === tab.key ? 'bg-primary/10 text-primary' : 'text-fg-muted hover:bg-bg-secondary'
                 }`}
@@ -283,15 +362,9 @@ export default function BansPage() {
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={async () => {
-                              const result = await act(
-                                { action: 'appeal-approve', appealId: appeal.id },
-                                '申诉已通过'
-                              );
-                              // 只解封账号时若 IP 仍封禁，提示是否连 IP 一起解封
-                              if (result?.ipBanned && result.ip) {
-                                setIpPrompt({ ip: String(result.ip) });
-                              }
+                            onClick={() => {
+                              setApproveTarget(appeal);
+                              setApproveText('');
                             }}
                             className="inline-flex items-center gap-1 rounded border border-emerald-200 px-2 py-1 text-[11px] text-emerald-600 transition-all duration-200 hover:bg-emerald-50 active:scale-95 disabled:opacity-60"
                           >
@@ -352,6 +425,33 @@ export default function BansPage() {
             })}
           </div>
         )}
+
+        {/* 分页：申诉量大的站点不能只显示前 100 条 */}
+        {data && data.total > data.size && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5">
+            <span className="text-[11px] text-fg-muted">
+              共 {data.total} 条 · 第 {page} / {pageCount} 页
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setPage((v) => Math.max(1, v - 1))}
+                disabled={page === 1 || loading}
+                className="rounded border border-line px-2.5 py-1 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((v) => Math.min(pageCount, v + 1))}
+                disabled={page === pageCount || loading}
+                className="rounded border border-line px-2.5 py-1 text-xs text-fg-muted transition-colors hover:bg-bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* IP 封禁 */}
@@ -366,6 +466,7 @@ export default function BansPage() {
                 <div className="min-w-0 text-xs">
                   <span className="font-mono font-medium">{row.ip}</span>
                   <span className="ml-2 text-fg-muted">{row.reason || '未填写原因'}</span>
+                  <span className="ml-2 text-fg-muted">到期：{fmtExpiry(row.expiresAt)}</span>
                   <span className="ml-2 text-fg-muted">封禁于 {fmt(row.createdAt)}</span>
                   {row.users.length > 0 && (
                     <span className="ml-2 text-fg-muted">
@@ -402,6 +503,7 @@ export default function BansPage() {
                   <span className="ml-1.5 font-mono text-fg-muted">@{user.username}</span>
                   <span className="ml-2 text-fg-muted">{user.banReason || '未填写原因'}</span>
                   <span className="ml-2 text-fg-muted">最近 IP：{user.lastLoginIp || '未知'}</span>
+                  <span className="ml-2 text-fg-muted">到期：{fmtExpiry(user.banExpiresAt)}</span>
                   <span className="ml-2 text-fg-muted">封禁于 {fmt(user.bannedAt)}</span>
                 </div>
                 <button
@@ -413,6 +515,33 @@ export default function BansPage() {
                   <ShieldOff className="h-3 w-3" strokeWidth={1.5} />
                   解封账号
                 </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 操作日志：解封会清空账号上的封禁字段，历史只能从这里追溯 */}
+      <div className="anim-fade-in-up rounded-lg border border-line bg-bg">
+        <h2 className="flex items-center gap-1.5 border-b border-line px-4 py-3 text-sm font-semibold">
+          <History className="h-3.5 w-3.5 text-fg-muted" strokeWidth={1.5} />
+          最近操作
+        </h2>
+        {(data?.logs.length ?? 0) === 0 ? (
+          <div className="py-8 text-center text-xs text-fg-muted">暂无操作记录</div>
+        ) : (
+          <div className="divide-y divide-line/60">
+            {data?.logs.map((log) => (
+              <div key={log.id} className="flex flex-wrap items-center gap-2 px-4 py-2 text-[11px]">
+                <span className="rounded border border-line bg-bg-secondary px-1.5 py-0.5 text-fg-muted">
+                  {ACTION_LABEL[log.action] || log.action}
+                </span>
+                <span className="font-mono text-fg">{log.targetName || log.target}</span>
+                {log.reason && <span className="text-fg-muted">原因：{log.reason}</span>}
+                {log.action.startsWith('ban') && (
+                  <span className="text-fg-muted">到期：{fmtExpiry(log.expiresAt)}</span>
+                )}
+                <span className="ml-auto text-fg-muted">{fmt(log.createdAt)}</span>
               </div>
             ))}
           </div>
@@ -484,6 +613,62 @@ export default function BansPage() {
         />
       </Modal>
 
+      {/* 通过确认：避免误点直接解封，可顺手附一句处理说明 */}
+      <Modal
+        open={Boolean(approveTarget)}
+        onClose={() => setApproveTarget(null)}
+        title="确认通过申诉"
+        maxWidth="max-w-md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setApproveTarget(null)}
+              className="rounded border border-line px-3 py-1.5 text-xs text-fg-muted transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                const target = approveTarget;
+                if (!target) return;
+                const result = await act(
+                  {
+                    action: 'appeal-approve',
+                    appealId: target.id,
+                    reply: approveText.trim() || undefined,
+                  },
+                  '申诉已通过'
+                );
+                if (result) {
+                  setApproveTarget(null);
+                  if (result.ipBanned && result.ip) setIpPrompt({ ip: String(result.ip) });
+                }
+              }}
+              className="liquid-btn liquid-btn-sm inline-flex items-center gap-1 disabled:opacity-60"
+            >
+              <Check className="h-3.5 w-3.5" strokeWidth={2} />
+              确认通过
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-fg-muted">
+          将按诉求「{approveTarget ? TARGET_LABEL[approveTarget.target] || '解封 IP 和账号' : ''}」解除封禁，
+          并通过邮件 / 站内消息通知申诉人。
+        </p>
+        <textarea
+          value={approveText}
+          onChange={(e) => setApproveText(e.target.value)}
+          rows={3}
+          maxLength={500}
+          className={`${inputCls} mt-3 resize-y`}
+          placeholder="附言（选填，会显示在申诉页）"
+        />
+      </Modal>
+
       {/* 手动封禁 IP */}
       <Modal
         open={ipModal}
@@ -503,7 +688,7 @@ export default function BansPage() {
               disabled={busy || ipInput.trim().length < 3}
               onClick={async () => {
                 const ok = await act(
-                  { action: 'ban-ip', ip: ipInput.trim(), reason: ipReason.trim() },
+                  { action: 'ban-ip', ip: ipInput.trim(), reason: ipReason.trim(), durationDays: ipDays },
                   'IP 已封禁'
                 );
                 if (ok) setIpModal(false);
@@ -535,7 +720,23 @@ export default function BansPage() {
               placeholder="例如 批量爬取内容"
             />
           </div>
-          <p className="text-[11px] text-fg-muted">本机回环地址（127.0.0.1 / ::1）不能封禁。</p>
+          <div>
+            <label className="mb-1 block text-xs text-fg-muted">封禁时长</label>
+            <select
+              value={ipDays}
+              onChange={(e) => setIpDays(Number(e.target.value) || 0)}
+              className={inputCls}
+            >
+              {DURATIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-[11px] text-fg-muted">
+            本机回环地址（127.0.0.1 / ::1）不能封禁；共享出口 IP 会连带拦截同网络的其他访客。
+          </p>
         </div>
       </Modal>
 

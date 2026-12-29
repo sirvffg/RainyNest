@@ -6,6 +6,7 @@ import { db } from './prisma';
 import { revokeAllSessions } from './session-store';
 import { getSiteSetting } from './site';
 import { resolveClientIp } from './comment/ip';
+import { isAccountBanned, isBanExpired } from './ban-state';
 
 /** 申诉凭证 Cookie：提交申诉后写入，用于在封禁页反复查看处理进度 */
 export const APPEAL_COOKIE = 'rn_ban_appeal';
@@ -84,23 +85,102 @@ export function invalidateIpBanCache(ip?: string) {
   cache.delete(normalizeIp(ip));
 }
 
+/** 写一条封禁操作日志：日志失败不影响封禁 / 解封主流程 */
+export async function logBanAction(entry: {
+  action: string;
+  targetType: 'user' | 'ip';
+  target: string;
+  targetName?: string | null;
+  reason?: string | null;
+  operatorId?: string | null;
+  expiresAt?: Date | null;
+}): Promise<void> {
+  try {
+    await db.banLog.create({
+      data: {
+        action: entry.action,
+        targetType: entry.targetType,
+        target: entry.target,
+        targetName: entry.targetName ?? null,
+        reason: entry.reason?.trim() || null,
+        operatorId: entry.operatorId ?? null,
+        expiresAt: entry.expiresAt ?? null,
+      },
+    });
+  } catch (err) {
+    console.error('[ban] 操作日志写入失败:', err);
+  }
+}
+
+/** 清理已到期的 IP 封禁记录（后台列表与申诉页展示前调用） */
+export async function purgeExpiredIpBans(): Promise<void> {
+  await db.ipBan.deleteMany({ where: { expiresAt: { lte: new Date() } } }).catch(() => {});
+}
+
+/** 读取账号封禁状态（临时封禁到期时顺手清理字段） */
+export async function getAccountBan(userId: string): Promise<{
+  banned: boolean;
+  reason: string | null;
+  expiresAt: Date | null;
+  username: string;
+} | null> {
+  const user = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, username: true, bannedAt: true, banReason: true, banExpiresAt: true },
+  });
+  if (!user) return null;
+  if (isBanExpired(user)) {
+    await db.user
+      .update({
+        where: { id: user.id },
+        data: { bannedAt: null, banReason: null, bannedBy: null, banExpiresAt: null },
+      })
+      .catch(() => {});
+    return { banned: false, reason: null, expiresAt: null, username: user.username };
+  }
+  return {
+    banned: isAccountBanned(user),
+    reason: user.bannedAt ? user.banReason : null,
+    expiresAt: user.bannedAt ? user.banExpiresAt : null,
+    username: user.username,
+  };
+}
+
 /** 封禁账号：可选同时封禁该用户最近登录 IP（回环地址跳过） */
 export async function banUserAccount(options: {
   userId: string;
   reason: string;
   operatorId: string | null;
   alsoIp?: boolean;
-}): Promise<{ ip: string | null; banUserId: string }> {
+  /** 封禁到期时间：为空表示永久封禁 */
+  expiresAt?: Date | null;
+}): Promise<{ ip: string | null; banUserId: string; username: string; expiresAt: Date | null }> {
   const user = await db.user.findUnique({
     where: { id: options.userId },
-    select: { id: true, lastLoginIp: true, siteOwner: true },
+    select: {
+      id: true,
+      username: true,
+      lastLoginIp: true,
+      siteOwner: true,
+      roles: { select: { role: { select: { name: true } } } },
+    },
   });
   if (!user) throw new Error('用户不存在');
   if (user.siteOwner) throw new Error('站长账号不能被封禁');
+  // 管理员之间互封会把后台锁死，服务端直接拒绝（前端隐藏按钮只是辅助）
+  if (user.roles.some((item) => item.role.name === 'administrator')) {
+    throw new Error('超级管理员账号不能被封禁');
+  }
 
+  const expiresAt = options.expiresAt ?? null;
   await db.user.update({
     where: { id: user.id },
-    data: { bannedAt: new Date(), banReason: options.reason, bannedBy: options.operatorId },
+    data: {
+      bannedAt: new Date(),
+      banReason: options.reason,
+      bannedBy: options.operatorId,
+      banExpiresAt: expiresAt,
+    },
   });
   // 立即吊销全部会话：封禁后不能靠旧 Cookie 继续访问
   await revokeAllSessions(user.id);
@@ -109,19 +189,49 @@ export async function banUserAccount(options: {
   if (ip && !isLoopbackIp(ip)) {
     await db.ipBan.upsert({
       where: { ip },
-      update: { reason: options.reason, bannedBy: options.operatorId, expiresAt: null },
-      create: { ip, reason: options.reason, bannedBy: options.operatorId },
+      update: { reason: options.reason, bannedBy: options.operatorId, expiresAt },
+      create: { ip, reason: options.reason, bannedBy: options.operatorId, expiresAt },
     });
     invalidateIpBanCache(ip);
+    await logBanAction({
+      action: 'ban-ip',
+      targetType: 'ip',
+      target: ip,
+      targetName: ip,
+      reason: options.reason,
+      operatorId: options.operatorId,
+      expiresAt,
+    });
   }
-  return { ip: ip || null, banUserId: user.id };
+  await logBanAction({
+    action: 'ban-user',
+    targetType: 'user',
+    target: user.id,
+    targetName: `@${user.username}`,
+    reason: options.reason,
+    operatorId: options.operatorId,
+    expiresAt,
+  });
+  return { ip: ip || null, banUserId: user.id, username: user.username, expiresAt };
 }
 
 /** 解封账号：只清封禁字段，不动 status（禁用状态由管理员单独维护） */
-export async function unbanUserAccount(userId: string): Promise<void> {
+export async function unbanUserAccount(userId: string, operatorId: string | null = null): Promise<void> {
+  const user = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, username: true, banReason: true, bannedAt: true },
+  });
   await db.user.update({
     where: { id: userId },
-    data: { bannedAt: null, banReason: null, bannedBy: null },
+    data: { bannedAt: null, banReason: null, bannedBy: null, banExpiresAt: null },
+  });
+  await logBanAction({
+    action: 'unban-user',
+    targetType: 'user',
+    target: userId,
+    targetName: user ? `@${user.username}` : null,
+    reason: user?.banReason ?? null,
+    operatorId,
   });
 }
 
@@ -135,20 +245,39 @@ export async function banIpAddress(options: {
   const ip = normalizeIp(options.ip);
   if (!ip) throw new Error('IP 不能为空');
   if (isLoopbackIp(ip)) throw new Error('本机回环地址不能封禁');
+  const expiresAt = options.expiresAt ?? null;
   await db.ipBan.upsert({
     where: { ip },
-    update: { reason: options.reason, bannedBy: options.operatorId, expiresAt: options.expiresAt ?? null },
-    create: { ip, reason: options.reason, bannedBy: options.operatorId, expiresAt: options.expiresAt ?? null },
+    update: { reason: options.reason, bannedBy: options.operatorId, expiresAt },
+    create: { ip, reason: options.reason, bannedBy: options.operatorId, expiresAt },
   });
   invalidateIpBanCache(ip);
+  await logBanAction({
+    action: 'ban-ip',
+    targetType: 'ip',
+    target: ip,
+    targetName: ip,
+    reason: options.reason,
+    operatorId: options.operatorId,
+    expiresAt,
+  });
 }
 
 /** 解封 IP */
-export async function unbanIpAddress(ip: string): Promise<void> {
+export async function unbanIpAddress(ip: string, operatorId: string | null = null): Promise<void> {
   const key = normalizeIp(ip);
   if (!key) return;
+  const existing = await db.ipBan.findUnique({ where: { ip: key }, select: { reason: true } }).catch(() => null);
   await db.ipBan.deleteMany({ where: { ip: key } });
   invalidateIpBanCache(key);
+  await logBanAction({
+    action: 'unban-ip',
+    targetType: 'ip',
+    target: key,
+    targetName: key,
+    reason: existing?.reason ?? null,
+    operatorId,
+  });
 }
 
 /** 该 IP 最近登录过的用户（解封 IP 时提示是否一起解封这些账号） */

@@ -31,6 +31,7 @@ const userSelect = {
   // 封禁状态：列表里直接显示「已封禁」并提供解封入口
   bannedAt: true,
   banReason: true,
+  banExpiresAt: true,
   lastLoginIp: true,
   createdAt: true,
   updatedAt: true,
