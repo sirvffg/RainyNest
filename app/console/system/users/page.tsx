@@ -495,13 +495,9 @@ function UsersContent() {
     setSaving(false);
   }
 
-  /** 提交封禁：账号必封，IP 按勾选一并封禁 */
+  /** 提交封禁：账号必封，IP 按勾选一并封禁，封禁原因选填 */
   async function handleBan() {
     if (!banTarget || banning) return;
-    if (banReason.trim().length < 2) {
-      toast('请填写封禁原因', 'error');
-      return;
-    }
     setBanning(true);
     try {
       const res = await fetch('/api/console/bans', {
@@ -1947,7 +1943,7 @@ function UsersContent() {
             </button>
             <button
               type="button"
-              disabled={banning || banReason.trim().length < 2}
+              disabled={banning}
               onClick={() => void handleBan()}
               className="inline-flex items-center gap-1.5 rounded bg-red-500 px-4 py-2 text-sm text-white transition-all duration-200 hover:bg-red-600 active:scale-95 disabled:opacity-60"
             >
@@ -1962,7 +1958,7 @@ function UsersContent() {
             将封禁「{banTarget?.displayName || banTarget?.username || ''}」，对方登录时会转到封禁申诉页。
           </p>
           <div>
-            <label className="mb-1 block text-xs text-fg-muted">封禁原因（会显示在申诉页）</label>
+            <label className="mb-1 block text-xs text-fg-muted">封禁原因（选填，会显示在申诉页）</label>
             <textarea
               value={banReason}
               onChange={(e) => setBanReason(e.target.value)}

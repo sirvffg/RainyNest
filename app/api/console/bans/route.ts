@@ -23,14 +23,16 @@ const schema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('ban-user'),
     userId: z.string().min(1),
-    reason: z.string().trim().min(2, '请填写封禁原因').max(200),
+    // 封禁原因选填
+    reason: z.string().trim().max(200).optional(),
     alsoIp: z.boolean().optional(),
   }),
   z.object({ action: z.literal('unban-user'), userId: z.string().min(1) }),
   z.object({
     action: z.literal('ban-ip'),
     ip: z.string().trim().min(3),
-    reason: z.string().trim().min(2, '请填写封禁原因').max(200),
+    // 封禁原因选填
+    reason: z.string().trim().max(200).optional(),
   }),
   z.object({ action: z.literal('unban-ip'), ip: z.string().trim().min(3) }),
   z.object({
@@ -159,7 +161,7 @@ export async function POST(req: NextRequest) {
       case 'ban-user': {
         const result = await banUserAccount({
           userId: input.userId,
-          reason: input.reason,
+          reason: input.reason || '',
           operatorId,
           alsoIp: input.alsoIp,
         });
@@ -194,7 +196,7 @@ export async function POST(req: NextRequest) {
         });
       }
       case 'ban-ip': {
-        await banIpAddress({ ip: input.ip, reason: input.reason, operatorId });
+        await banIpAddress({ ip: input.ip, reason: input.reason || '', operatorId });
         return NextResponse.json({ ok: true });
       }
       case 'unban-ip': {

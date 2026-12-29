@@ -500,7 +500,7 @@ export default function BansPage() {
             </button>
             <button
               type="button"
-              disabled={busy || ipInput.trim().length < 3 || ipReason.trim().length < 2}
+              disabled={busy || ipInput.trim().length < 3}
               onClick={async () => {
                 const ok = await act(
                   { action: 'ban-ip', ip: ipInput.trim(), reason: ipReason.trim() },
@@ -527,7 +527,7 @@ export default function BansPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-fg-muted">封禁原因（会显示在申诉页）</label>
+            <label className="mb-1 block text-xs text-fg-muted">封禁原因（选填，会显示在申诉页）</label>
             <input
               value={ipReason}
               onChange={(e) => setIpReason(e.target.value)}
