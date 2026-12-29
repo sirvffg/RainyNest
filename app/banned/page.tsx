@@ -31,10 +31,6 @@ export default async function BannedPage({
   const queryToken = /^[0-9a-fA-F-]{36}$/.test(tokenParam.trim()) ? tokenParam.trim() : '';
 
   const cookieStore = await cookies();
-  // 直接用申诉编号打开时优先用编号，便于换设备查看进度
-  const appeal = await getAppealByToken(
-    queryToken || cookieStore.get(APPEAL_COOKIE)?.value || ''
-  );
 
   let account: { username: string; reason: string | null; expiresAt: string | null } | null = null;
   // 已登录访客优先按会话识别（封禁前打开的页面可能仍持有会话）
@@ -78,8 +74,13 @@ export default async function BannedPage({
     }
   }
 
-  // 访问限制：IP 未被封、账号未被封、也没有申诉 / 身份凭证 / 查询编号的访客不展示申诉页
-  if (!ban && !appeal && !identityId && !account && !queryToken) redirect('/');
+  // 没有生效中的封禁（含申诉通过后）：封禁页不再可用，直接回首页
+  if (!ban && !account) redirect('/');
+
+  // 直接用申诉编号打开时优先用编号，便于换设备查看进度
+  const appeal = await getAppealByToken(
+    queryToken || cookieStore.get(APPEAL_COOKIE)?.value || ''
+  );
 
   // 以前申诉过、现在又被封禁：旧申诉已处理完成，不再停留在旧留言页，回到新的申诉表单
   const banActive = Boolean(ban) || Boolean(account);

@@ -158,6 +158,7 @@ export default function BannedAppeal({
 
   // 申诉进度轮询：站长处理 / 留言后无需手动刷新
   const appealId = appeal?.id ?? '';
+  const appealStatus = appeal?.status ?? '';
   useEffect(() => {
     if (!appealId) return;
     let alive = true;
@@ -166,7 +167,13 @@ export default function BannedAppeal({
         const res = await fetch('/api/ban/appeal', { cache: 'no-store' });
         if (!res.ok) return;
         const data = (await res.json().catch(() => ({}))) as { appeal?: AppealView | null };
-        if (alive && data.appeal) setAppeal(data.appeal);
+        if (!alive || !data.appeal) return;
+        // 状态变化（通过 / 驳回）交给服务端重新判断：已解封会直接回首页，仍在封禁则展示新的申诉表单
+        if (data.appeal.status !== appealStatus) {
+          window.location.reload();
+          return;
+        }
+        setAppeal(data.appeal);
       } catch {
         /* 轮询失败静默重试 */
       }
@@ -176,7 +183,7 @@ export default function BannedAppeal({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [appealId]);
+  }, [appealId, appealStatus]);
 
   // 用申诉编号打开：服务端已带回详情，这里再请求一次把凭证写回本机
   useEffect(() => {
@@ -396,14 +403,6 @@ export default function BannedAppeal({
 
   const status = appeal ? STATUS_META[appeal.status] || STATUS_META.PENDING : null;
   const StatusIcon = status?.icon;
-  // 到期展示：优先展示当前生效的封禁来源，临时封禁带剩余时长
-  const banActive = ipBanned || accountBanned;
-  const expiryIso = ipBanned ? ipBanExpiresAt : accountBanned ? account?.expiresAt ?? null : null;
-  const expiryText = !banActive
-    ? '已解除'
-    : expiryIso
-      ? `${formatTime(expiryIso)}（剩余 ${remainingLabel(expiryIso)}）`
-      : '永久';
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg-secondary px-4 py-10">
@@ -615,7 +614,6 @@ export default function BannedAppeal({
                       : '永久'}
                   </span>
                 )}
-                {!ipBanned && !accountBanned && expiryText}
               </span>
             </div>
           </div>
@@ -623,22 +621,6 @@ export default function BannedAppeal({
           {/* 已有申诉：展示进度与双方对话 */}
           {appeal ? (
             <div className="mt-5 space-y-3">
-              {appeal.status === 'APPROVED' && !banActive && (
-                <div className="anim-fade-in rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">
-                  <p className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                    申诉已通过 封禁已解除
-                  </p>
-                  <p className="mt-1 text-emerald-600">现在可以正常访问本站，若仍无法访问请回复说明情况。</p>
-                  <button
-                    type="button"
-                    onClick={() => router.push('/')}
-                    className="mt-2 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] text-emerald-700 transition-all duration-200 hover:bg-emerald-50 active:scale-95"
-                  >
-                    返回首页
-                  </button>
-                </div>
-              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-medium">申诉进度</span>
                 <span
