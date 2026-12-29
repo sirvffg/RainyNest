@@ -12,6 +12,7 @@ import type { Attachment } from '@prisma/client';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { uploadsDir } from '@/lib/paths';
+import { taskDetail } from '@/lib/scheduler/log';
 import { getAttachmentStorageProviders, type PluginAttachmentStorage } from '@/lib/plugin/engine';
 import { getStorageQuotaMb } from '@/lib/upload/policy';
 import {
@@ -1460,6 +1461,7 @@ export async function cleanupPendingAttachments(
           });
           invalidatePrivateCache(url);
           result.revived += 1;
+          taskDetail(`复活 ${url}（文件仍在，记录改回 active）`);
           continue;
         }
       }
@@ -1484,9 +1486,11 @@ export async function cleanupPendingAttachments(
 
       await db.attachment.delete({ where: { id: row.id } });
       result.removed += 1;
+      taskDetail(`删除残留记录 ${row.url || row.path || row.id}（物理文件不存在）`);
     } catch (err) {
       console.error('[upload] 清理 pending 附件失败:', row.id, err);
       result.failed += 1;
+      taskDetail(`清理失败 ${row.url || row.id}：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1510,14 +1514,19 @@ export async function retryFailedDeletes(limit = 20): Promise<DeleteRetryResult>
     },
     orderBy: { nextRetryAt: 'asc' },
     take: Math.max(1, limit),
-    select: { id: true },
+    select: { id: true, url: true },
   });
 
   const result: DeleteRetryResult = { scanned: rows.length, purged: 0, failed: 0 };
   for (const row of rows) {
     const out = await purgeAttachment(row.id);
-    if (out.ok) result.purged += 1;
-    else result.failed += 1;
+    if (out.ok) {
+      result.purged += 1;
+      taskDetail(`重试删除成功 ${row.url}`);
+    } else {
+      result.failed += 1;
+      taskDetail(`重试删除仍失败 ${row.url}${out.error ? `：${out.error}` : ''}`);
+    }
   }
   return result;
 }
@@ -1549,18 +1558,29 @@ export async function purgeTrashedAttachments(olderThanHours = 48): Promise<Tras
   for (const row of rows) {
     if (row.cleanupExempt) {
       result.skipped += 1;
+      taskDetail(`跳过 ${row.url}（已标记豁免自动清理）`);
       continue;
     }
     const references = await findAttachmentReferences(row.url);
     if (references.length > 0) {
       const restored = await restoreAttachment(row.id);
-      if (restored.ok) result.restored += 1;
-      else result.failed += 1;
+      if (restored.ok) {
+        result.restored += 1;
+        taskDetail(`自动恢复 ${row.url}（又被 ${references.length} 处内容引用）`);
+      } else {
+        result.failed += 1;
+        taskDetail(`恢复失败 ${row.url}${restored.error ? `：${restored.error}` : ''}`);
+      }
       continue;
     }
     const out = await purgeAttachment(row.id);
-    if (out.ok) result.purged += 1;
-    else result.failed += 1;
+    if (out.ok) {
+      result.purged += 1;
+      taskDetail(`永久删除 ${row.url}`);
+    } else {
+      result.failed += 1;
+      taskDetail(`删除失败 ${row.url}${out.error ? `：${out.error}` : ''}`);
+    }
   }
   return result;
 }

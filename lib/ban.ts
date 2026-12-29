@@ -152,9 +152,11 @@ export async function banUserAccount(options: {
   reason: string;
   operatorId: string | null;
   alsoIp?: boolean;
+  /** 指定要一起封禁的 IP（可多个）；为空时按 alsoIp 封最近登录 IP */
+  ipList?: string[];
   /** 封禁到期时间：为空表示永久封禁 */
   expiresAt?: Date | null;
-}): Promise<{ ip: string | null; banUserId: string; username: string; expiresAt: Date | null }> {
+}): Promise<{ ip: string | null; ips: string[]; banUserId: string; username: string; expiresAt: Date | null }> {
   const user = await db.user.findUnique({
     where: { id: options.userId },
     select: {
@@ -167,9 +169,12 @@ export async function banUserAccount(options: {
   });
   if (!user) throw new Error('用户不存在');
   if (user.siteOwner) throw new Error('站长账号不能被封禁');
-  // 管理员之间互封会把后台锁死，服务端直接拒绝（前端隐藏按钮只是辅助）
+  // 超级管理员只能由站长封禁：普通管理员互封会把后台锁死（前端隐藏按钮只是辅助）
   if (user.roles.some((item) => item.role.name === 'administrator')) {
-    throw new Error('超级管理员账号不能被封禁');
+    const operator = options.operatorId
+      ? await db.user.findUnique({ where: { id: options.operatorId }, select: { siteOwner: true } })
+      : null;
+    if (!operator?.siteOwner) throw new Error('超级管理员账号只能由站长封禁');
   }
 
   const expiresAt = options.expiresAt ?? null;
@@ -185,8 +190,16 @@ export async function banUserAccount(options: {
   // 立即吊销全部会话：封禁后不能靠旧 Cookie 继续访问
   await revokeAllSessions(user.id);
 
-  const ip = options.alsoIp ? normalizeIp(user.lastLoginIp) : '';
-  if (ip && !isLoopbackIp(ip)) {
+  // 要一并封禁的 IP：优先用管理员勾选的列表，回环地址与重复项跳过
+  const rawIps = options.ipList?.length
+    ? options.ipList
+    : options.alsoIp
+      ? [user.lastLoginIp ?? '']
+      : [];
+  const ips = [
+    ...new Set(rawIps.map((item) => normalizeIp(item)).filter((item) => item && !isLoopbackIp(item))),
+  ];
+  for (const ip of ips) {
     await db.ipBan.upsert({
       where: { ip },
       update: { reason: options.reason, bannedBy: options.operatorId, expiresAt },
@@ -212,7 +225,7 @@ export async function banUserAccount(options: {
     operatorId: options.operatorId,
     expiresAt,
   });
-  return { ip: ip || null, banUserId: user.id, username: user.username, expiresAt };
+  return { ip: ips[0] ?? null, ips, banUserId: user.id, username: user.username, expiresAt };
 }
 
 /** 解封账号：只清封禁字段，不动 status（禁用状态由管理员单独维护） */
@@ -321,6 +334,63 @@ export function appendReply(previous: string | null, role: ReplyRole, text: stri
   if (!base) return line;
   if (base.includes(line)) return base;
   return `${base}\n\n${line}`;
+}
+
+/** 申诉对应的 IP 已全部解除封禁时自动结案：不用管理员再点通过 */
+export async function resolveStaleIpAppeals(): Promise<number> {
+  const pending = await db.banAppeal.findMany({
+    where: { status: 'PENDING', target: { in: ['ip', 'both'] } },
+    select: { id: true, ip: true, username: true, userId: true, target: true, reply: true },
+  });
+  if (!pending.length) return 0;
+  const now = new Date();
+  // 当前生效的 IP 封禁
+  const activeBans = await db.ipBan.findMany({
+    where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    select: { ip: true },
+  });
+  const activeSet = new Set(activeBans.map((row) => row.ip));
+  const names = [...new Set(pending.map((row) => row.username).filter((v): v is string => Boolean(v)))];
+  const ids = [...new Set(pending.map((row) => row.userId).filter((v): v is string => Boolean(v)))];
+  const users =
+    names.length || ids.length
+      ? await db.user.findMany({
+          where: {
+            OR: [
+              ...(names.length ? [{ username: { in: names } }] : []),
+              ...(ids.length ? [{ id: { in: ids } }] : []),
+            ],
+          },
+          select: { id: true, username: true, lastLoginIp: true, bannedAt: true },
+        })
+      : [];
+  const byName = new Map(users.map((u) => [u.username, u]));
+  const byId = new Map(users.map((u) => [u.id, u]));
+
+  let count = 0;
+  for (const appeal of pending) {
+    const account =
+      (appeal.userId ? byId.get(appeal.userId) : undefined) ||
+      (appeal.username ? byName.get(appeal.username) : undefined);
+    const ips = [...new Set([normalizeIp(appeal.ip), normalizeIp(account?.lastLoginIp)])].filter(
+      (ip): ip is string => Boolean(ip)
+    );
+    if (ips.some((ip) => activeSet.has(ip))) continue;
+    // 申诉还要求解封账号、账号仍在封禁中：留给管理员处理
+    if (appeal.target === 'both' && account?.bannedAt) continue;
+    const note = '【系统】对应 IP 已解除封禁，申诉自动结案';
+    const base = (appeal.reply || '').trim();
+    await db.banAppeal.update({
+      where: { id: appeal.id },
+      data: {
+        status: 'APPROVED',
+        handledAt: now,
+        reply: base ? `${base}\n\n${note}` : note,
+      },
+    });
+    count++;
+  }
+  return count;
 }
 
 /** 按凭证读取申诉（申诉页展示进度用） */

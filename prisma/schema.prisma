@@ -780,12 +780,15 @@ model SiteSetting {
 
   // 友链：页面标题、申请、检测、RSS 订阅、评论识别
   linkPageTitle           String  @default("链接")
+  // 标题下的副标题；留空则前台不显示
+  linkPageSubtitle        String  @default("每一条链接 都是一次相遇")
   linkApplicationEnabled  Boolean @default(true)
   linkApplicationCapacity Int     @default(100)
   linkSelfSubmissionEnabled Boolean @default(true) // 允许访客自助提交申请
   linkApplyRequireLogin   Boolean @default(false)  // 申请友链需要先登录
   linkApplyRequireContact Boolean @default(false)  // 申请需要验证联系方式（与上项互斥 登录优先）
   linkApplyCaptchaEnabled Boolean @default(true)   // 友链申请是否启用人机验证（受全站总开关约束）
+  linkApplyAutoCreateAccount Boolean @default(true) // 审核通过时给没有账号的申请人自动建号（跟随联系方式验证 开启时可单独关闭）
   linkApplicationNotify   Boolean @default(true)   // 新申请通知站长
   linkNotifyApplicantOnApprove Boolean @default(true) // 审核通过通知申请人
   linkNotifyApplicantOnReject  Boolean @default(true) // 审核拒绝通知申请人
@@ -797,10 +800,14 @@ model SiteSetting {
   linkVerifyIntervalHours Int     @default(24)
   linkVerifyMaxPerRun     Int     @default(50)
   linkVerifyCheckBacklink Boolean @default(true)   // 检测时同时检查反链
+  // 反链比对地址：留空用站点地址；本地开发（站点地址是 localhost）时填线上域名，否则反链永远匹配不到
+  linkBacklinkSiteUrl     String?
   linkRssEnabled          Boolean @default(true)   // 定时抓取友链 RSS
   linkRssIntervalHours    Int     @default(6)
   linkRssMaxPerRun        Int     @default(20)
   linkRssPublic           Boolean @default(false)  // 匿名可读订阅条目
+  // 自动发现订阅时的候选路径（一行一条 与反链候选路径同格式）
+  linkFeedDiscoverPaths   String  @default("/feed\n/rss\n/rss.xml\n/atom.xml\n/feed.xml\n/index.xml\n/feed/\n/rss/\n/blog/feed\n/posts/index.xml")
   linkCommentApplyEnabled Boolean @default(false)  // 从新评论中识别友链申请
   // 安全验证：全站通用人机验证（友链申请等表单使用）
   captchaEnabled          Boolean @default(true)
@@ -861,6 +868,11 @@ model SiteSetting {
   linkApplyDescriptionField String @default("optional")
   linkApplyFeedField        String @default("hidden")
   linkApplyPhoneField       String @default("hidden")  // 手机号字段三态
+  // 友链申请条款：开启且填写后，前台申请表单先被条款覆盖，看完并同意后才显示表单
+  linkApplyTermsEnabled     Boolean @default(false)
+  linkApplyTerms            String?
+  // 友链申请入口展示方式：page 单独申请页面 | modal 按钮弹出卡片
+  linkApplyMode             String  @default("page")
 
   // 用户名历史保留天数：改名后旧用户名保留多久（0 表示永久保留），定时任务按此清理
   usernameHistoryKeepDays Int @default(10)

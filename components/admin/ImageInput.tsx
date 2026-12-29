@@ -25,6 +25,7 @@ export default function ImageInput({
   uploadOnly = false,
   uploadText = '上传图片',
   simpleUpload = false,
+  directUpload,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -40,16 +41,19 @@ export default function ImageInput({
   uploadText?: string;
   /** 普通上传：直接弹出系统文件选择框并上传 不打开统一上传窗口 */
   simpleUpload?: boolean;
+  /** 直传指定接口：浏览器原生选择框上传 不进附件库（如站点 logo / favicon 固定文件名落盘） */
+  directUpload?: { url: string; fields?: Record<string, string> };
 }) {
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [percent, setPercent] = useState(0);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const nativePicker = simpleUpload || Boolean(directUpload);
 
   function openPicker() {
     if (uploading) return;
-    if (simpleUpload) {
+    if (nativePicker) {
       setError('');
       fileRef.current?.click();
       return;
@@ -70,6 +74,16 @@ export default function ImageInput({
     setUploading(true);
     setPercent(0);
     try {
+      if (directUpload) {
+        const form = new FormData();
+        form.append('file', file);
+        for (const [key, value] of Object.entries(directUpload.fields ?? {})) form.append(key, value);
+        const res = await fetch(directUpload.url, { method: 'POST', body: form });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) throw new Error(data.error || '上传失败 请稍后重试');
+        onChange(data.url);
+        return;
+      }
       const data = await uploadFile(file, {
         scene: scene ?? 'logo',
         disableChunk: true,
@@ -145,7 +159,7 @@ export default function ImageInput({
           </div>
         )}
         {error && <p className="anim-fade-in text-xs text-red-500">{error}</p>}
-        {simpleUpload ? (
+        {nativePicker ? (
           <input
             ref={fileRef}
             type="file"
@@ -190,7 +204,7 @@ export default function ImageInput({
         <ImagePlus className="h-4 w-4" />
         <span className="hidden sm:inline">上传</span>
       </button>
-      {simpleUpload ? (
+      {nativePicker ? (
         <>
           <input
             ref={fileRef}

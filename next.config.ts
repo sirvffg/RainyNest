@@ -1,6 +1,8 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // 允许通过本机 hosts 映射的域名访问 dev server（含 HMR WebSocket 与 /_next 资源）
+  allowedDevOrigins: ['rainynext.cn', '*.rainynext.cn'],
   // 锁定文件追踪根目录（防止 Next 把用户主目录误判为 workspace root，
   // 扫描 C:\Users\xiaha\Application Data 系统联接导致 EPERM）
   outputFileTracingRoot: __dirname,
@@ -34,14 +36,14 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [{ source: '/profile', destination: '/uc/profile', permanent: true }];
   },
-  // 插件 customApi 的根路径映射（rss-feed 预装，固定映射）
   async rewrites() {
     return {
       beforeFiles: [
-        { source: '/rss.xml', destination: '/api/plugin/rss-feed/rss.xml' },
-        { source: '/atom.xml', destination: '/api/plugin/rss-feed/atom.xml' },
         // Momark 编辑器插入 draw.io 时默认请求 /drawio，映射到随编辑器部署的离线资源
         { source: '/drawio/:path*', destination: '/momark/drawio/:path*' },
+        // 站点 Logo / Favicon 统一对外地址，实际文件存放在数据根 uploads 根目录
+        { source: '/logo.webp', destination: '/uploads/logo.webp' },
+        { source: '/favicon.webp', destination: '/uploads/favicon.webp' },
       ],
       afterFiles: [],
       fallback: [],

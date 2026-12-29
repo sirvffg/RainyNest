@@ -15,6 +15,7 @@ import {
   LogOut,
   Monitor,
   Pencil,
+  Power,
   Search,
   ShieldAlert,
   ShieldBan,
@@ -158,6 +159,43 @@ const DETAIL_TABS = [
   { key: 'history', label: '用户名历史', icon: History },
 ] as const;
 
+/** 详情「内容」分块：与用户统计字段一一对应，各自分页 */
+const CONTENT_TABS = [
+  { key: 'posts', label: '文章', stat: 'posts' },
+  { key: 'pages', label: '页面', stat: 'pages' },
+  { key: 'comments', label: '评论', stat: 'comments' },
+  { key: 'moments', label: '说说', stat: 'moments' },
+  { key: 'links', label: '友链', stat: 'links' },
+  { key: 'attachments', label: '附件', stat: 'attachments' },
+] as const;
+
+interface UserContentItem {
+  id: string;
+  title: string;
+  excerpt: string | null;
+  status: string;
+  createdAt: string;
+  meta: string | null;
+  url: string | null;
+}
+
+/** 内容状态徽标：文章 / 评论 / 附件共用 */
+function contentStatusMeta(status: string): { text: string; cls: string } {
+  const map: Record<string, { text: string; cls: string }> = {
+    PUBLISHED: { text: '已发布', cls: 'bg-emerald-50 text-emerald-600' },
+    APPROVED: { text: '已通过', cls: 'bg-emerald-50 text-emerald-600' },
+    active: { text: '正常', cls: 'bg-emerald-50 text-emerald-600' },
+    DRAFT: { text: '草稿', cls: 'bg-bg-secondary text-fg-muted' },
+    SCHEDULED: { text: '定时', cls: 'bg-primary/10 text-primary' },
+    PENDING: { text: '待审核', cls: 'bg-amber-50 text-amber-600' },
+    PENDING_REVIEW: { text: '待审核', cls: 'bg-amber-50 text-amber-600' },
+    REJECTED: { text: '已驳回', cls: 'bg-red-50 text-red-500' },
+    trashed: { text: '回收站', cls: 'bg-red-50 text-red-500' },
+    delete_failed: { text: '删除失败', cls: 'bg-red-50 text-red-500' },
+  };
+  return map[status] || { text: status, cls: 'bg-bg-secondary text-fg-muted' };
+}
+
 /** 绑定身份分类文案 */
 const IDENTITY_KIND_LABELS: Record<DetailIdentity['kind'], string> = {
   password: '密码',
@@ -272,6 +310,8 @@ function UsersContent() {
   const [allRoles, setAllRoles] = useState<RoleInfo[]>([]);
   // 只有超级管理员能看到站长开关
   const [canAssignOwner, setCanAssignOwner] = useState(false);
+  // 当前登录者是否站长：站长可封禁超级管理员，其他管理员不行
+  const [viewerSiteOwner, setViewerSiteOwner] = useState(false);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserItem | null>(null);
@@ -290,6 +330,12 @@ function UsersContent() {
   const [banReason, setBanReason] = useState('');
   // 默认不连带封 IP：最近登录 IP 可能是 NAT / 反代出口，一封会误伤大量无关访客
   const [banAlsoIp, setBanAlsoIp] = useState(false);
+  // 该账号关联的多个 IP：可勾选要一起封禁的
+  const [banIpOptions, setBanIpOptions] = useState<{ ip: string; lastSeenAt: string; banned: boolean }[]>([]);
+  const [banIps, setBanIps] = useState<string[]>([]);
+  const [banIpLoading, setBanIpLoading] = useState(false);
+  // 详情里启用 / 禁用账号
+  const [statusToggling, setStatusToggling] = useState(false);
   // 封禁天数：0 表示永久
   const [banDays, setBanDays] = useState(0);
   const [banning, setBanning] = useState(false);
@@ -298,6 +344,18 @@ function UsersContent() {
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
   const [detailTabs, setDetailTabs] = useState<{ pluginSlug: string; key: string; label: string; html: string }[]>([]);
   const [detailTab, setDetailTab] = useState('overview');
+  // 内容分块：系统六类 + 插件声明的分块（插件分块 key 形如 `插件slug:分块key`），各自分页
+  const [contentType, setContentType] = useState('posts');
+  const [pluginSections, setPluginSections] = useState<{ key: string; label: string; total: number }[]>([]);
+  const [sectionsLoading, setSectionsLoading] = useState(false);
+  const [contentPage, setContentPage] = useState(1);
+  const [contentData, setContentData] = useState<{
+    total: number;
+    page: number;
+    size: number;
+    items: UserContentItem[];
+  } | null>(null);
+  const [contentLoading, setContentLoading] = useState(false);
   // 账号绑定：点某条身份弹出它的完整资料快照
   const [identityDetail, setIdentityDetail] = useState<DetailIdentity | null>(null);
   const [detailData, setDetailData] = useState<DetailData | null>(null);
@@ -308,6 +366,25 @@ function UsersContent() {
   const detailTabBarRef = useRef<HTMLDivElement | null>(null);
   const detailTabDragRef = useRef<{ startX: number; startLeft: number; moved: boolean } | null>(null);
   const suppressTabClickRef = useRef(false);
+
+  // 内容分块栏：分块多时同样支持拖动 / 滚轮横向滑动（不显示滚动条）
+  const contentTabBarRef = useRef<HTMLDivElement | null>(null);
+  const contentTabDragRef = useRef<{ startX: number; startLeft: number; moved: boolean } | null>(null);
+  const suppressContentClickRef = useRef(false);
+
+  useEffect(() => {
+    const el = contentTabBarRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
+      el.scrollLeft += delta;
+      event.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [detailTab]);
 
   useEffect(() => {
     const el = detailTabBarRef.current;
@@ -359,6 +436,7 @@ function UsersContent() {
       // 全部角色（含尚未分配给任何用户的内置角色）
       if (Array.isArray(data.roles)) setAllRoles(data.roles);
       setCanAssignOwner(Boolean(data.canAssignOwner));
+      setViewerSiteOwner(Boolean(data.viewerSiteOwner));
       setCanUpdate(Boolean(data.canUpdate));
       // 通知通道状态：邮件通道开启时邮箱必填 短信通道开启时手机号必填
       setChannels({ mail: Boolean(data.channels?.mail), sms: Boolean(data.channels?.sms) });
@@ -500,6 +578,30 @@ function UsersContent() {
     setSaving(false);
   }
 
+  /** 打开封禁弹窗：先取该账号关联的 IP 列表，供勾选 */
+  async function openBanDialog(user: UserItem) {
+    setBanTarget(user);
+    setBanReason('');
+    setBanAlsoIp(false);
+    setBanDays(0);
+    setBanIpOptions([]);
+    setBanIps([]);
+    setBanIpLoading(true);
+    try {
+      const res = await fetch(`/api/console/bans?userIps=${encodeURIComponent(user.id)}`, { cache: 'no-store' });
+      const data = (await res.json().catch(() => ({}))) as {
+        ips?: { ip: string; lastSeenAt: string; banned: boolean }[];
+      };
+      const ips = Array.isArray(data.ips) ? data.ips : [];
+      setBanIpOptions(ips);
+      // 默认勾选最近登录的 IP
+      if (ips.length) setBanIps([ips[0].ip]);
+    } catch {
+      setBanIpOptions([]);
+    }
+    setBanIpLoading(false);
+  }
+
   /** 提交封禁：账号必封，IP 按勾选一并封禁，封禁原因选填 */
   async function handleBan() {
     if (!banTarget || banning) return;
@@ -513,12 +615,25 @@ function UsersContent() {
           userId: banTarget.id,
           reason: banReason.trim(),
           alsoIp: banAlsoIp,
+          ips: banAlsoIp ? banIps : [],
           durationDays: banDays,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; ipBanned?: boolean };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        ipBanned?: boolean;
+        ips?: string[];
+      };
       if (!res.ok) throw new Error(data.error || '封禁失败');
-      toast(data.ipBanned ? '账号与该 IP 已封禁' : '账号已封禁');
+      const count = data.ips?.length ?? 0;
+      toast(count > 1 ? `账号与 ${count} 个 IP 已封禁` : count === 1 ? '账号与该 IP 已封禁' : '账号已封禁');
+      // 详情页可能还开着：同步封禁状态，按钮直接变「解封」
+      const bannedAtIso = new Date().toISOString();
+      setDetailUser((prev) =>
+        prev && prev.id === banTarget.id
+          ? { ...prev, bannedAt: bannedAtIso, banReason: banReason.trim() || null }
+          : prev
+      );
       setBanTarget(null);
       setBanReason('');
       load();
@@ -528,9 +643,44 @@ function UsersContent() {
     setBanning(false);
   }
 
-  /** 站长与超级管理员不可被封禁：服务端同样会拒绝，这里只做交互提示 */
+  /** 站长不可被封禁；超级管理员只能由站长封禁（服务端同样会拒绝，这里只做交互提示） */
   const isBanProtected = (user: UserItem) =>
-    Boolean(user.siteOwner) || (user.roles ?? []).some((r) => r.role?.name === 'administrator');
+    Boolean(user.siteOwner) ||
+    ((user.roles ?? []).some((r) => r.role?.name === 'administrator') && !viewerSiteOwner);
+
+  // 详情弹窗里的操作以详情数据为准，列表数据兜底
+  const detailItem: UserItem | null = detailUser
+    ? {
+        ...detailUser,
+        status: detailData?.user.id === detailUser.id ? detailData.user.status : detailUser.status,
+        siteOwner: detailData?.user.id === detailUser.id ? detailData.user.siteOwner : detailUser.siteOwner,
+      }
+    : null;
+
+  /** 用户详情里直接启用 / 禁用账号 */
+  async function toggleUserStatus(user: UserItem) {
+    const next = user.status === 'ENABLED' ? 'DISABLED' : 'ENABLED';
+    if (statusToggling) return;
+    setStatusToggling(true);
+    try {
+      const res = await fetch(`/api/console/users/${user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: next }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || '操作失败');
+      toast(next === 'DISABLED' ? '账号已禁用 无法登录' : '账号已启用');
+      setDetailUser((prev) => (prev && prev.id === user.id ? { ...prev, status: next } : prev));
+      setDetailData((prev) =>
+        prev && prev.user.id === user.id ? { ...prev, user: { ...prev.user, status: next } } : prev
+      );
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '操作失败', 'error');
+    }
+    setStatusToggling(false);
+  }
 
   /** 解封账号：若该 IP 仍在封禁中，弹窗询问是否连 IP 一起解封 */
   async function handleUnban(user: UserItem) {
@@ -547,6 +697,10 @@ function UsersContent() {
       };
       if (!res.ok) throw new Error(data.error || '解封失败');
       toast('账号已解封');
+      // 详情页可能还开着：同步解除封禁状态，按钮直接变「封禁」
+      setDetailUser((prev) =>
+        prev && prev.id === user.id ? { ...prev, bannedAt: null, banReason: null, banExpiresAt: null } : prev
+      );
       if (data.ipBanned && data.ip) setIpUnbanPrompt({ ip: data.ip });
       load();
     } catch (err) {
@@ -654,6 +808,10 @@ function UsersContent() {
     setDetailTab('overview');
     setDetailData(null);
     setDetailError('');
+    setContentType('posts');
+    setContentPage(1);
+    setContentData(null);
+    setPluginSections([]);
     setDetailLoading(true);
     try {
       setDetailData(await fetchDetail(user.id));
@@ -662,6 +820,67 @@ function UsersContent() {
     }
     setDetailLoading(false);
   }
+
+  /** 拉取「内容」分块数据：系统分块与插件分块共用同一个接口 */
+  const loadUserContent = useCallback(
+    async (userId: string, type: string, pageNum: number) => {
+      setContentLoading(true);
+      try {
+        // 插件分块 key 带插件前缀，其余按系统分块传 type
+        const query = CONTENT_TABS.some((tab) => tab.key === type)
+          ? `type=${type}&page=${pageNum}`
+          : `type=plugin&key=${encodeURIComponent(type)}&page=${pageNum}`;
+        const res = await fetch(`/api/console/users/${userId}/content?${query}`, {
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          total?: number;
+          page?: number;
+          size?: number;
+          items?: UserContentItem[];
+        };
+        if (!res.ok) throw new Error(data.error || '内容加载失败');
+        setContentData({
+          total: data.total ?? 0,
+          page: data.page ?? pageNum,
+          size: data.size ?? 10,
+          items: data.items ?? [],
+        });
+      } catch {
+        setContentData({ total: 0, page: pageNum, size: 10, items: [] });
+        toast('内容加载失败', 'error');
+      }
+      setContentLoading(false);
+    },
+    [toast]
+  );
+
+  const detailUserId = detailUser?.id ?? '';
+  useEffect(() => {
+    if (detailTab !== 'content' || !detailUserId) return;
+    void loadUserContent(detailUserId, contentType, contentPage);
+  }, [detailTab, detailUserId, contentType, contentPage, loadUserContent]);
+
+  /** 拉取插件声明的「内容」分块（数量为 0 的分块由接口过滤掉） */
+  const loadContentSections = useCallback(async (userId: string) => {
+    setSectionsLoading(true);
+    try {
+      const res = await fetch(`/api/console/users/${userId}/content?type=sections`, { cache: 'no-store' });
+      const data = (await res.json().catch(() => ({}))) as {
+        sections?: { key: string; label: string; total: number }[];
+      };
+      setPluginSections(res.ok && Array.isArray(data.sections) ? data.sections : []);
+    } catch {
+      setPluginSections([]);
+    }
+    setSectionsLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (detailTab !== 'content' || !detailUserId) return;
+    void loadContentSections(detailUserId);
+  }, [detailTab, detailUserId, loadContentSections]);
 
   // 其它页面跳转过来（?user=<id>）直接打开该用户详情，打开后清掉参数避免刷新重复弹出
   useEffect(() => {
@@ -1060,7 +1279,9 @@ function UsersContent() {
                               type="button"
                               title={
                                 isBanProtected(user) && !user.bannedAt
-                                  ? '站长与超级管理员不能被封禁'
+                                  ? user.siteOwner
+                                    ? '站长账号不能被封禁'
+                                    : '超级管理员账号只能由站长封禁'
                                   : user.bannedAt
                                     ? '解封账号'
                                     : '封禁账号'
@@ -1069,12 +1290,7 @@ function UsersContent() {
                               onClick={() =>
                                 user.bannedAt
                                   ? void handleUnban(user)
-                                  : (() => {
-                                      setBanTarget(user);
-                                      setBanReason('');
-                                      setBanAlsoIp(false);
-                                      setBanDays(0);
-                                    })()
+                                  : void openBanDialog(user)
                               }
                               className={`rounded p-2 transition-all duration-200 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 ${
                                 user.bannedAt
@@ -1180,6 +1396,48 @@ function UsersContent() {
                   )}
                 </div>
               </div>
+              {/* 快捷操作：禁用 / 启用、封禁 / 解封 */}
+              {detailItem && (
+                <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    disabled={statusToggling || Boolean(detailItem.siteOwner)}
+                    title={
+                      detailItem.siteOwner
+                        ? '站长账号不能被禁用 请先转移站长身份'
+                        : detailItem.status === 'ENABLED'
+                          ? '禁用后无法登录'
+                          : '恢复账号登录'
+                    }
+                    onClick={() => void toggleUserStatus(detailItem)}
+                    className="inline-flex items-center gap-1 rounded border border-line px-2 py-1 text-[11px] text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Power className="h-3 w-3" strokeWidth={1.6} />
+                    {detailItem.status === 'ENABLED' ? '禁用' : '启用'}
+                  </button>
+                  {detailItem.bannedAt ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleUnban(detailItem)}
+                      className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] text-red-500 transition-all duration-200 hover:bg-red-50 active:scale-95"
+                    >
+                      <ShieldOff className="h-3 w-3" strokeWidth={1.6} />
+                      解封
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBanProtected(detailItem)}
+                      title={isBanProtected(detailItem) ? '站长账号不能被封禁；超级管理员只能由站长封禁' : '封禁该账号'}
+                      onClick={() => void openBanDialog(detailItem)}
+                      className="inline-flex items-center gap-1 rounded border border-line px-2 py-1 text-[11px] text-fg-muted transition-all duration-200 hover:border-red-200 hover:text-red-500 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ShieldBan className="h-3 w-3" strokeWidth={1.6} />
+                      封禁
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {detailLoading && !detailData ? (
@@ -1597,22 +1855,175 @@ function UsersContent() {
                     </div>
                   )}
 
-                  {/* 内容统计 */}
+                  {/* 内容：六个分块各自分页展示 */}
                   {detailTab === 'content' && (
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {[
-                        { label: '文章', value: detailData.stats.posts },
-                        { label: '页面', value: detailData.stats.pages },
-                        { label: '评论', value: detailData.stats.comments },
-                        { label: '说说', value: detailData.stats.moments },
-                        { label: '友链', value: detailData.stats.links },
-                        { label: '附件', value: detailData.stats.attachments },
-                      ].map((item) => (
-                        <div key={item.label} className="rounded border border-line px-3 py-3 text-center">
-                          <p className="text-lg font-semibold">{item.value}</p>
-                          <p className="mt-0.5 text-xs text-fg-muted">{item.label}</p>
+                    <div className="space-y-3">
+                      <div
+                        ref={contentTabBarRef}
+                        onPointerDown={(e) => {
+                          if (e.pointerType !== 'mouse' || e.button !== 0) return;
+                          suppressContentClickRef.current = false;
+                          contentTabDragRef.current = {
+                            startX: e.clientX,
+                            startLeft: e.currentTarget.scrollLeft,
+                            moved: false,
+                          };
+                        }}
+                        onPointerMove={(e) => {
+                          const drag = contentTabDragRef.current;
+                          if (!drag) return;
+                          const dx = e.clientX - drag.startX;
+                          if (Math.abs(dx) > 3) drag.moved = true;
+                          e.currentTarget.scrollLeft = drag.startLeft - dx;
+                        }}
+                        onPointerUp={() => {
+                          const drag = contentTabDragRef.current;
+                          if (!drag) return;
+                          suppressContentClickRef.current = drag.moved;
+                          contentTabDragRef.current = null;
+                        }}
+                        onPointerLeave={() => {
+                          contentTabDragRef.current = null;
+                        }}
+                        onPointerCancel={() => {
+                          contentTabDragRef.current = null;
+                        }}
+                        className="flex cursor-grab select-none gap-1.5 overflow-x-auto pb-1 active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      >
+                        {CONTENT_TABS.map((tab) => {
+                          const active = contentType === tab.key;
+                          return (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => {
+                                // 拖动查看分块后不触发切换
+                                if (suppressContentClickRef.current) {
+                                  suppressContentClickRef.current = false;
+                                  return;
+                                }
+                                setContentType(tab.key);
+                                setContentPage(1);
+                              }}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                                active
+                                  ? 'border-primary/30 bg-primary/10 text-primary'
+                                  : 'border-line text-fg-muted hover:border-primary hover:text-primary'
+                              }`}
+                            >
+                              {tab.label}
+                              <span className="text-[10px] opacity-70">{detailData.stats[tab.stat]}</span>
+                            </button>
+                          );
+                        })}
+                        {/* 插件分块：插件声明 userContentSection 后自动出现在系统六类之后 */}
+                        {pluginSections.map((section) => {
+                          const active = contentType === section.key;
+                          return (
+                            <button
+                              key={section.key}
+                              type="button"
+                              onClick={() => {
+                                // 拖动查看分块后不触发切换
+                                if (suppressContentClickRef.current) {
+                                  suppressContentClickRef.current = false;
+                                  return;
+                                }
+                                setContentType(section.key);
+                                setContentPage(1);
+                              }}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-xs transition-all duration-200 active:scale-95 ${
+                                active
+                                  ? 'border-primary/30 bg-primary/10 text-primary'
+                                  : 'border-line text-fg-muted hover:border-primary hover:text-primary'
+                              }`}
+                            >
+                              {section.label}
+                              <span className="text-[10px] opacity-70">{section.total}</span>
+                            </button>
+                          );
+                        })}
+                        {sectionsLoading && <span className="skeleton h-6 w-20 shrink-0" />}
+                      </div>
+
+                      {contentLoading ? (
+                        <div className="space-y-2">
+                          {[0, 1, 2].map((i) => (
+                            <div key={i} className="skeleton h-9 w-full" />
+                          ))}
                         </div>
-                      ))}
+                      ) : !contentData || contentData.items.length === 0 ? (
+                        <p className="rounded border border-dashed border-line px-4 py-8 text-center text-xs text-fg-muted">
+                          暂无
+                          {CONTENT_TABS.find((t) => t.key === contentType)?.label ??
+                            pluginSections.find((s) => s.key === contentType)?.label ??
+                            '内容'}
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-line rounded border border-line">
+                          {contentData.items.map((item) => {
+                            // 插件内容可以不声明状态与时间，缺失时整块不渲染
+                            const meta = item.status ? contentStatusMeta(item.status) : null;
+                            return (
+                              <li key={item.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                                {meta && (
+                                  <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${meta.cls}`}>
+                                    {meta.text}
+                                  </span>
+                                )}
+                                <span className="min-w-0 flex-1 truncate text-sm" title={item.title}>
+                                  {item.title}
+                                </span>
+                                {item.meta && (
+                                  <span className="max-w-[40%] truncate text-[11px] text-fg-muted">{item.meta}</span>
+                                )}
+                                {item.url && (
+                                  <a
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[11px] text-primary transition-opacity hover:opacity-70"
+                                  >
+                                    打开
+                                  </a>
+                                )}
+                                {item.createdAt && (
+                                  <span className="shrink-0 text-[11px] text-fg-muted">
+                                    {new Date(item.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+
+                      {contentData && contentData.total > contentData.size && (
+                        <div className="flex items-center justify-between text-xs text-fg-muted">
+                          <span>
+                            第 {contentData.page} / {Math.ceil(contentData.total / contentData.size)} 页 · 共{' '}
+                            {contentData.total} 条
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={contentPage <= 1 || contentLoading}
+                              onClick={() => setContentPage((p) => Math.max(1, p - 1))}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              上一页
+                            </button>
+                            <button
+                              type="button"
+                              disabled={contentPage * contentData.size >= contentData.total || contentLoading}
+                              onClick={() => setContentPage((p) => p + 1)}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              下一页
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1955,7 +2366,7 @@ function UsersContent() {
         </div>
       </Modal>
 
-      {/* 封禁账号：原因必填，可选连同最近登录 IP 一起封禁 */}
+      {/* 封禁账号：原因选填，可勾选该账号关联的多个 IP 一起封禁 */}
       <Modal
         open={!!banTarget}
         onClose={() => setBanTarget(null)}
@@ -1972,7 +2383,7 @@ function UsersContent() {
             </button>
             <button
               type="button"
-              disabled={banning}
+              disabled={banning || (banAlsoIp && banIps.length === 0)}
               onClick={() => void handleBan()}
               className="inline-flex items-center gap-1.5 rounded bg-red-500 px-4 py-2 text-sm text-white transition-all duration-200 hover:bg-red-600 active:scale-95 disabled:opacity-60"
             >
@@ -2013,23 +2424,60 @@ function UsersContent() {
             </select>
             <p className="mt-1 text-[11px] text-fg-muted">到期后自动解封，无需手动处理</p>
           </div>
-          <label className="flex items-start gap-2 rounded border border-line p-3 text-sm">
-            <input
-              type="checkbox"
-              checked={banAlsoIp && Boolean(banTarget?.lastLoginIp)}
-              disabled={!banTarget?.lastLoginIp}
-              onChange={(e) => setBanAlsoIp(e.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 accent-primary"
-            />
-            <span className="min-w-0">
-              <span className="block font-medium">同时封禁该账号最近登录的 IP</span>
-              <span className="mt-0.5 block text-xs text-fg-muted">
-                {banTarget?.lastLoginIp
-                  ? `IP：${banTarget.lastLoginIp}，该 IP 的访客将无法访问本站；共享出口（公司 / 校园网 / 运营商 NAT）会误伤无关用户，请谨慎勾选`
-                  : '该账号没有登录 IP 记录，只能封禁账号本身'}
+          <div className="rounded border border-line p-3">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={banAlsoIp}
+                disabled={banIpLoading || banIpOptions.length === 0}
+                onChange={(e) => setBanAlsoIp(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-primary disabled:opacity-40"
+              />
+              <span className="min-w-0">
+                <span className="block font-medium">同时封禁 IP 地址</span>
+                <span className="mt-0.5 block text-xs text-fg-muted">
+                  {banIpLoading
+                    ? '正在读取该账号关联的 IP…'
+                    : banIpOptions.length === 0
+                      ? '该账号没有可用的 IP 记录，只能封禁账号本身'
+                      : banIpOptions.length > 1
+                        ? '该账号关联多个 IP，可勾选要一起封禁的地址；共享出口（公司 / 校园网 / 运营商 NAT）会误伤无关用户，请谨慎选择'
+                        : '共享出口（公司 / 校园网 / 运营商 NAT）会误伤无关用户，请谨慎勾选'}
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+            {banAlsoIp && banIpOptions.length > 0 && (
+              <div className="mt-2 max-h-44 space-y-1 overflow-y-auto border-t border-line pt-2">
+                {banIpOptions.map((item) => (
+                  <label
+                    key={item.ip}
+                    className="flex items-center gap-2 rounded px-1 py-1 text-xs transition-colors hover:bg-bg-secondary"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={banIps.includes(item.ip)}
+                      onChange={(e) =>
+                        setBanIps((prev) =>
+                          e.target.checked ? [...prev, item.ip] : prev.filter((v) => v !== item.ip)
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span className="font-mono">{item.ip}</span>
+                    {item.banned && (
+                      <span className="rounded border border-amber-200 bg-amber-50 px-1 text-[10px] text-amber-600">
+                        已封禁
+                      </span>
+                    )}
+                    <span className="ml-auto text-[11px] text-fg-muted">
+                      {new Date(item.lastSeenAt).toLocaleString('zh-CN', { hour12: false })}
+                    </span>
+                  </label>
+                ))}
+                <p className="px-1 pt-1 text-[11px] text-fg-muted">已勾选 {banIps.length} 个 IP</p>
+              </div>
+            )}
+          </div>
           <p className="text-[11px] text-fg-muted">封禁后立即吊销该账号的全部登录会话。</p>
         </div>
       </Modal>

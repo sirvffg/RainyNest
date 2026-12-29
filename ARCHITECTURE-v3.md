@@ -328,6 +328,7 @@ scripts/plugins/<slug>/
 | 后台列表操作 | `postListItemOperation`、`pageListItemOperation`、`commentListItemOperation`、`replyListItemOperation`、`pluginListItemOperation`、`themeListItemOperation`、`attachmentListItemOperation`、`backupListItemOperation` |
 | 后台列表字段 | `postListItemField`、`pageListItemField`、`pluginListItemField`                                                                                                                          |
 | 后台 Tab | `pluginDetailTab`、`themeListTab`、`attachmentSelectorTab`、`pluginInstallTab`、`backupTab`、`userDetailTab`                                                                                |
+| 用户内容   | `userContentSection`（插件提交的内容在用户详情「内容」里按分块展示）                                                                                                                                    |
 | 编辑器/评论 | `editorCreate`、`commentEditorReplace`、`commentListItemContentReplace`、`commentSubjectRef`                                                                                              |
 | 统计     | `onPageView`                                                                                                                                                                            |
 
@@ -367,7 +368,6 @@ if (blocked) return blocked;
 | `code-highlight`   | 代码高亮增强                         |
 | `comment-filter`   | 评论敏感词/频率过滤                     |
 | `default-seo`      | 默认 SEO metadata 补全             |
-| `rss-feed`         | `/rss.xml`、`/atom.xml`         |
 | `sitemap-enhance`  | sitemap 增强                     |
 
 ***
@@ -545,7 +545,7 @@ remark-parse
 - 页面级 `generateMetadata` 从数据库读取标题/描述/OG
 - 文章详情输出 `BlogPosting` JSON-LD
 - `app/robots.ts`、`app/sitemap.ts` 动态生成
-- RSS 由 `rss-feed` 插件提供，`next.config.ts` 把 `/rss.xml`、`/atom.xml` 重写到插件 API
+- RSS / Atom 由系统内置路由 `app/rss.xml/route.ts`、`app/atom.xml/route.ts` 输出（`lib/feed.ts`）
 - 插件可通过 `onGenerateMetadata` 用 `firstWins` 覆盖 metadata
 
 ### 10.4 评论
@@ -585,6 +585,7 @@ remark-parse
 | 文章/页面/插件列表加列                | `postListItemField`、`pageListItemField`、`pluginListItemField`                                           |
 | 各行操作按钮                      | `*ListItemOperation`                                                                                    |
 | 插件详情、主题列表、附件选择、安装页、备份页、用户详情 | `pluginDetailTab`、`themeListTab`、`attachmentSelectorTab`、`pluginInstallTab`、`backupTab`、`userDetailTab` |
+| 用户详情「内容」分块                  | `userContentSection`                                                                                    |
 | 仪表盘卡片 / 快捷操作                | `dashboardWidget`、`dashboardQuickAction`                                                                |
 | 编辑器工具按钮                     | `editorCreate`（`MomarkEditor` 调 `/api/plugin/editor-actions`）                                          |
 | 后台独立页面                      | `adminRoutes`                                                                                           |

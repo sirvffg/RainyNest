@@ -4,7 +4,7 @@
 // 服务端首屏渲染初始快照，客户端建立 EventSource 后每 2 秒接收一次最新任务状态，
 // 无需手动刷新页面；断线由浏览器自动重连，这里只展示连接状态。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Activity, AlarmClock, Moon, Timer, Wifi, WifiOff } from 'lucide-react';
+import { Activity, AlarmClock, FileText, Moon, RefreshCw, Timer, Wifi, WifiOff, X } from 'lucide-react';
 import type { SchedulerTaskInfo } from '@/lib/plugin/types';
 import type { SchedulerStatus } from '@/lib/scheduler';
 
@@ -13,6 +13,17 @@ interface Props {
   initialStatus: SchedulerStatus;
   /** 调度节拍（毫秒），由服务端注入，避免前后端常量漂移 */
   tickMs: number;
+}
+
+/** /api/console/system/scheduler/log 返回结构 */
+interface TaskLogSnapshot {
+  taskId: string;
+  fileName: string;
+  exists: boolean;
+  size: number;
+  updatedAt: string | null;
+  content: string;
+  truncated: boolean;
 }
 
 function pad(n: number): string {
@@ -38,6 +49,12 @@ function formatDuration(ms: number | null): string {
   if (ms === null) return '-';
   if (ms < 1000) return `${ms} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
 function sourceLabel(source: string): string {
@@ -97,6 +114,47 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
   const [connected, setConnected] = useState(false);
   // 本地秒表：让「心跳 N 秒前」持续走动，不必依赖推送触发重渲染
   const [, setClock] = useState(0);
+
+  // 日志抽屉：点任务 id 打开，打开期间每 3 秒拉一次最新日志
+  const [logTaskId, setLogTaskId] = useState<string | null>(null);
+  const [logData, setLogData] = useState<TaskLogSnapshot | null>(null);
+  const [logRefresh, setLogRefresh] = useState(0);
+
+  useEffect(() => {
+    if (!logTaskId) {
+      setLogData(null);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch(
+          `/api/console/system/scheduler/log?taskId=${encodeURIComponent(logTaskId)}`,
+          { cache: 'no-store' }
+        );
+        const data = (await res.json()) as TaskLogSnapshot;
+        if (!cancelled && res.ok) setLogData(data);
+      } catch {
+        /* 单次失败忽略，等下一次轮询 */
+      }
+    };
+    void load();
+    const id = setInterval(load, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [logTaskId, logRefresh]);
+
+  // Esc 关闭日志抽屉
+  useEffect(() => {
+    if (!logTaskId) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLogTaskId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [logTaskId]);
 
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
@@ -172,6 +230,8 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
     ? Math.max(0, Math.round((Date.now() - new Date(status.lastTickAt).getTime()) / 1000))
     : null;
   const heartbeatHealthy = heartbeatAgo !== null && heartbeatAgo <= (tickMs / 1000) * 3;
+  // 抽屉里用最新快照里的任务名，任务被卸载后也能显示 id
+  const logTask = logTaskId ? tasks.find((t) => t.id === logTaskId) ?? null : null;
 
   return (
     <div className="space-y-5">
@@ -275,7 +335,15 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
                 >
                   <td className="px-4 py-3">
                     <div className="whitespace-nowrap font-medium">{task.name}</div>
-                    <div className="mt-0.5 whitespace-nowrap font-mono text-[11px] text-fg-muted">{task.id}</div>
+                    <button
+                      type="button"
+                      onClick={() => setLogTaskId(task.id)}
+                      title="查看执行日志"
+                      className="mt-0.5 flex items-center gap-1 whitespace-nowrap font-mono text-[11px] text-fg-muted transition-colors duration-200 hover:text-primary"
+                    >
+                      <FileText className="h-3 w-3" />
+                      {task.id}
+                    </button>
                     {task.description ? (
                       <div
                         className="mt-1 max-w-[420px] truncate text-[11px] text-fg-muted"
@@ -324,7 +392,60 @@ export default function SchedulerLive({ initialTasks, initialStatus, tickMs }: P
         数据由 SSE 实时推送 每 2 秒自动更新 无需手动刷新 小于节拍的任务按 {tickMs / 1000} 秒执行
         执行次数按天统计 每天零点自动清零 上次执行结果持久化保存 进程重启后恢复
         系统睡眠或进程挂起后唤醒当轮会自动补跑到期任务 错过的节拍不逐拍追赶
+        点任务 id 可查看当天执行日志 单个日志超过 3MB 自动清空
       </p>
+
+      {logTaskId ? (
+        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true">
+          <div
+            className="anim-fade-in absolute inset-0 bg-black/30"
+            onClick={() => setLogTaskId(null)}
+          />
+          <aside className="anim-slide-in-right relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-line bg-bg shadow-2xl">
+            <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold">
+                  {logTask?.name ?? logTaskId} 执行日志
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{logTaskId}</div>
+                <div className="mt-1 truncate text-[11px] text-fg-muted">
+                  {logData
+                    ? logData.exists
+                      ? `${logData.fileName} · ${formatSize(logData.size)} · 更新于 ${formatTime(logData.updatedAt)}`
+                      : `${logData.fileName} · 今天还没有执行记录`
+                    : '读取中'}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setLogRefresh((v) => v + 1)}
+                  title="立即刷新"
+                  className="rounded-md p-1.5 text-fg-muted transition-colors duration-200 hover:bg-bg-secondary hover:text-fg"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogTaskId(null)}
+                  title="关闭"
+                  className="rounded-md p-1.5 text-fg-muted transition-colors duration-200 hover:bg-bg-secondary hover:text-fg"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </header>
+            <div className="flex-1 overflow-auto bg-bg-secondary/30">
+              <pre className="whitespace-pre-wrap break-all p-4 font-mono text-[11px] leading-relaxed text-fg-muted">
+                {logData?.exists ? logData.content : '暂无日志'}
+              </pre>
+            </div>
+            <footer className="border-t border-line px-4 py-2 text-[11px] text-fg-muted">
+              打开期间每 3 秒自动刷新 日志按天存放 只保留一天
+            </footer>
+          </aside>
+        </div>
+      ) : null}
     </div>
   );
 }

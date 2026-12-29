@@ -3,6 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { dbDir } from '@/lib/paths';
 import { registerTask } from '../scheduler';
+import { taskDetail } from '@/lib/scheduler/log';
 import { analytics } from '../analytics';
 import { db } from '../prisma';
 import { runMinuteAggregation } from './aggregator';
@@ -62,11 +63,22 @@ function shanghaiDayHour(): { day: string; hour: number } {
 /** 凌晨 4 点预计算详细统计（趋势 / 排行 / 全时段总量 / 设备分布），写入缓存 */
 async function warmDetailedStats() {
   const { day, hour } = shanghaiDayHour();
-  if (hour !== STATS_WARM_HOUR || g.__rnStatsWarmDay === day) return;
-  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  if (hour !== STATS_WARM_HOUR) {
+    taskDetail(`未到执行时间（每天 ${STATS_WARM_HOUR} 点），本轮跳过`);
+    return;
+  }
+  if (g.__rnStatsWarmDay === day) {
+    taskDetail(`${day} 已预热过，本轮跳过`);
+    return;
+  }
+  if (await isBusyNow()) {
+    taskDetail('当前为访问高峰，本轮跳过，等下一轮');
+    return;
+  }
   g.__rnStatsWarmDay = day;
   try {
     await getDetailedStats(true);
+    taskDetail('已预计算趋势 / 排行 / 全时段总量 / 设备分布并写入缓存');
   } catch (err) {
     console.error('[Analytics] 统计缓存预热失败:', err);
   }
@@ -75,11 +87,24 @@ async function warmDetailedStats() {
 /** 凌晨 3 点累加日聚合表，统计全时段设备分布（页面读取缓存，不重复计算） */
 async function refreshDeviceStats() {
   const { day, hour } = shanghaiDayHour();
-  if (hour !== DEVICE_STATS_HOUR || g.__rnDeviceStatsDay === day) return;
-  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  if (hour !== DEVICE_STATS_HOUR) {
+    taskDetail(`未到执行时间（每天 ${DEVICE_STATS_HOUR} 点），本轮跳过`);
+    return;
+  }
+  if (g.__rnDeviceStatsDay === day) {
+    taskDetail(`${day} 已统计过，本轮跳过`);
+    return;
+  }
+  if (await isBusyNow()) {
+    taskDetail('当前为访问高峰，本轮跳过，等下一轮');
+    return;
+  }
   g.__rnDeviceStatsDay = day;
   try {
-    await getDeviceStats(true);
+    const stats = await getDeviceStats(true);
+    taskDetail(
+      `全时段设备分布：手机 ${stats.mobile} / 电脑 ${stats.desktop} / 平板 ${stats.tablet}，累计 ${stats.days} 天 ${stats.total} 次`
+    );
     console.log('[Analytics] 全时段设备分布已统计');
   } catch (err) {
     console.error('[Analytics] 设备分布统计失败:', err);
@@ -88,13 +113,24 @@ async function refreshDeviceStats() {
 
 async function refreshIpLocations() {
   const { day, hour } = shanghaiDayHour();
-  if (hour !== IP_REFRESH_HOUR || g.__rnIpRefreshDay === day) return;
-  if (await isBusyNow()) return; // 撞上访问高峰，等下一轮检查（仍在窗口内）
+  if (hour !== IP_REFRESH_HOUR) {
+    taskDetail(`未到执行时间（每天 ${IP_REFRESH_HOUR} 点），本轮跳过`);
+    return;
+  }
+  if (g.__rnIpRefreshDay === day) {
+    taskDetail(`${day} 已刷新过，本轮跳过`);
+    return;
+  }
+  if (await isBusyNow()) {
+    taskDetail('当前为访问高峰，本轮跳过，等下一轮');
+    return;
+  }
   g.__rnIpRefreshDay = day;
   try {
     const res = await analytics.ipLocation.deleteMany({
       where: { updatedAt: { lt: new Date(Date.now() - 24 * 3600 * 1000) } },
     });
+    taskDetail(`清理 ${res.count} 条 24 小时前的 IP 归属地缓存（下次访问重新解析）`);
     if (res.count > 0) console.log(`[Analytics] 凌晨刷新 IP 归属地缓存：${res.count} 个`);
   } catch (err) {
     console.error('[Analytics] IP 归属地缓存刷新失败:', err);
@@ -108,6 +144,7 @@ async function cleanupUserLoginLogs() {
       'DELETE FROM "LoginLog" WHERE "sessionToken" NOT IN (SELECT "token" FROM "Session" WHERE "expiresAt" > ?)',
       Date.now()
     );
+    taskDetail(`主库删除 ${res} 条失效会话的登录记录`);
     if (res > 0) console.log(`[Auth] 已清理 ${res} 条失效会话的登录记录`);
   } catch (err) {
     console.error('[Auth] 登录记录清理失败:', err);
@@ -116,6 +153,7 @@ async function cleanupUserLoginLogs() {
     const failRes = await analytics.loginLog.deleteMany({
       where: { success: false, createdAt: { lt: new Date(Date.now() - LOGIN_FAIL_RETENTION_MS) } },
     });
+    taskDetail(`访问库删除 ${failRes.count} 条 10 天前的登录失败记录`);
     if (failRes.count > 0) console.log(`[Auth] 已清理 ${failRes.count} 条 10 天前的登录失败记录`);
   } catch (err) {
     console.error('[Auth] 登录失败记录清理失败:', err);
@@ -135,6 +173,11 @@ function checkpointWal() {
         checkpointed: number;
       }[];
       const r = rows[0];
+      if (r) {
+        if (r.busy !== 0) taskDetail(`${name} WAL 合并被其它连接占用，本轮跳过`);
+        else if (r.log <= 0) taskDetail(`${name} WAL 合并：没有待写回的页`);
+        else taskDetail(`${name} WAL 合并：${r.checkpointed}/${r.log} 页写回主库`);
+      }
       if (r && r.log > 0) {
         console.log(`[DB] ${name} WAL 合并：${r.checkpointed}/${r.log} 页写回主库`);
       }

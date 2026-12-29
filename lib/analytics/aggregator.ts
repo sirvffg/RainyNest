@@ -8,6 +8,7 @@ import { analytics } from '../analytics';
 import { deviceKind, isBotUserAgent } from './ua';
 import { refererHost } from './referer';
 import { getSiteSetting } from '../site';
+import { taskDetail } from '@/lib/scheduler/log';
 
 const g = globalThis as unknown as {
   __rnDailyDayKey?: string;
@@ -88,6 +89,9 @@ export async function runMinuteAggregation() {
         });
       } catch { /* 文章已删除，跳过 */ }
     }
+    taskDetail(
+      `① 回填文章浏览量：${postStats.length} 篇，共 +${postStats.reduce((sum, s) => sum + s._count.postId, 0)} 次`
+    );
 
     // ② 增量累加全站路径统计（明细 30 天后会被清理，累计值留在 PathStat）
     const pathStats = await analytics.pageView.groupBy({
@@ -128,6 +132,7 @@ export async function runMinuteAggregation() {
       update: { pv: { increment: minutePv }, uv: hourSessions.length },
       create: { hour: hourKey, pv: minutePv, uv: hourSessions.length },
     });
+    taskDetail(`② 累计 ${pathStats.length} 条路径统计；③ ${hourKey.toLocaleString('zh-CN')} 时段 PV +${minutePv}、UV ${hourSessions.length}`);
   }
 
   // 推进游标：只推进到安全边界，窗口无重叠也就不会重复计入
@@ -141,6 +146,7 @@ export async function runMinuteAggregation() {
       await backfillDailyStats();
       await runDailyAggregation();
       const removed = await cleanupOldPageViews();
+      taskDetail(`④ 当天首次执行：补跑日聚合完成，清理 ${removed} 条 ${PAGEVIEW_KEEP_DAYS} 天前访问明细`);
       if (removed > 0) console.log(`[Analytics] 已清理 ${removed} 条 ${PAGEVIEW_KEEP_DAYS} 天前的访问明细`);
     } catch (err) {
       g.__rnDailyDayKey = undefined; // 失败下次节拍重试

@@ -59,6 +59,10 @@ export async function GET() {
     db.role.findMany({ select: { id: true, name: true, displayName: true }, orderBy: { createdAt: 'asc' } }),
     getSiteSetting(),
   ]);
+  // 站长可以封禁超级管理员，其余管理员不行：前端按钮据此启用
+  const viewer = session?.user?.id
+    ? await db.user.findUnique({ where: { id: session.user.id }, select: { siteOwner: true } })
+    : null;
   // 插件扩展点：userDetailTab（按当前用户权限过滤）
   let tabs: unknown[] = [];
   try {
@@ -81,6 +85,7 @@ export async function GET() {
     channels: { mail: mailEnabled, sms: smsEnabled },
     // 站长标识仅超级管理员可设置
     canAssignOwner: Boolean(session?.user?.permissions?.includes('*')),
+    viewerSiteOwner: Boolean(viewer?.siteOwner),
     // 详情里的退登设备等写操作需要 user:update
     canUpdate: perms.includes('*') || perms.includes('user:update'),
   });

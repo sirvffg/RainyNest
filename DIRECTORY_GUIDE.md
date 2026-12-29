@@ -50,7 +50,7 @@ SQLite 数据与运行时数据：
 - `backups/`：按时间戳命名的数据库备份
 - `cache/theme-templates/`：主题模板运行时编译缓存
 - `plugins-db/`：需要建表的插件独立数据库
-- `plugins-json/`：插件配置 JSON（如 `rss-feed.config.json`）
+- `plugins-json/`：插件配置 JSON（如 `announcement-bar.config.json`）
 
 ### `deploy/`
 部署辅助配置，`nginx.conf` 为反向代理示例。

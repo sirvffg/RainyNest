@@ -2275,6 +2275,7 @@ Halo 插件可以在后台数据列表的每一行**追加自己的操作按钮*
 | **`pluginInstallTab`**      | 插件安装页加 Tab   | `plugin-installation-tabs-create` | 比如"从 ZIP 安装"/"从 Git 安装" |
 | **`backupTab`**             | 备份页加 Tab     | `backup-tabs-create`              | 比如"云备份"/"本地备份"          |
 | **`userDetailTab`**         | 用户详情页加 Tab   | `user-detail-tabs-create`         | <br />                  |
+| **`userContentSection`**    | 用户详情「内容」加分块 | —                                 | 插件提交的内容（收藏/投稿等）排在系统六类之后 |
 
 ##### 编辑器/评论/附件替换
 
@@ -2898,7 +2899,6 @@ export async function reloadPlugins() {
 | ----------------- | ---------------------------- | ------------------------------------------------ | -- |
 | `default-seo`     | 自动生成摘要 + JSON-LD 增强          | beforeSavePost + onGenerateMetadata + injectHead | ✅  |
 | `code-highlight`  | Expressive Code 代码高亮增强（额外主题） | onRenderMarkdown                                 | ✅  |
-| `rss-feed`        | RSS/Atom 双格式输出               | customApi + customFrontendRoutes                 | ✅  |
 | `sitemap-enhance` | sitemap.xml 额外规则             | customApi                                        | ❌  |
 | `comment-filter`  | 垃圾评论自动审核（关键词/IP）             | beforeCommentApprove                             | ❌  |
 
@@ -5695,9 +5695,9 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 - 文章详情：`injectSinglePageContent`（`collectPostContentHtml`）、第三方评论组件替换（`getCommentWidgetHtml`）、`injectCommentField`（`CommentForm` 动态字段）
 - `components/markdown/MermaidRenderer.tsx`：按需加载 Mermaid ESM
 
-### 15.5 内置插件（6 个）
+### 15.5 内置插件（5 个）
 
-`announcement-bar`（新增，演示 `injectHeaderAction`/`dashboardQuickAction`/`injectFooter`/`apiMiddleware`/`notifier`）、`code-highlight`、`comment-filter`、`default-seo`、`rss-feed`、`sitemap-enhance`。阅读时间与相关文章已固化为宿主能力（`lib/markdown/reading-time.ts`、`lib/post/related.ts`），不再以插件形式提供。
+`announcement-bar`（新增，演示 `injectHeaderAction`/`dashboardQuickAction`/`injectFooter`/`apiMiddleware`/`notifier`）、`code-highlight`、`comment-filter`、`default-seo`、`sitemap-enhance`。阅读时间、相关文章与 RSS/Atom 订阅源已固化为宿主能力（`lib/markdown/reading-time.ts`、`lib/post/related.ts`、`lib/feed.ts`），不再以插件形式提供。
 
 ### 15.6 部署文件
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   ArrowDown,
@@ -90,6 +91,11 @@ function MenuContent() {
   const [moving, setMoving] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MenuNode | null>(null);
   const [form, setForm] = useState({ name: '', url: '', icon: '', order: '0', parentId: '' });
+  // 顶部新建按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -368,16 +374,18 @@ function MenuContent() {
   return (
     <div className="space-y-6">
       {/* 页头 */}
-      <div className="flex flex-wrap items-center justify-end gap-3 anim-fade-in-up">
-        <button
-          type="button"
-          onClick={() => openCreate()}
-          className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
-        >
-          <Plus className="h-4 w-4" />
-          新建菜单
-        </button>
-      </div>
+      {headerSlot &&
+        createPortal(
+          <button
+            type="button"
+            onClick={() => openCreate()}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
+          >
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">新建菜单</span>
+          </button>,
+          headerSlot
+        )}
 
       {/* 菜单树 */}
       {loading ? (

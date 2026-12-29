@@ -3,6 +3,7 @@
 // app/console/links/page.tsx — 友链管理（仿 Halo 链接插件：工具条 + 分组卡片 + 徽章网格）
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -21,6 +22,7 @@ import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import LinkForm, { type LinkFormItem } from '@/components/admin/link/LinkForm';
 import LinkBadge, { type LinkBadgeData } from '@/components/admin/link/LinkBadge';
+import LinkOwnerDialog from '@/components/admin/link/LinkOwnerDialog';
 import SortDialog from '@/components/admin/link/SortDialog';
 import LinkImportModal from '@/components/admin/link/LinkImportModal';
 import DropdownMenu from '@/components/admin/DropdownMenu';
@@ -60,6 +62,7 @@ export default function LinksPage() {
 
 function LinksContent() {
   const toast = useToast();
+  const router = useRouter();
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -74,6 +77,10 @@ function LinksContent() {
   const [selectKey, setSelectKey] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<LinkRow | null>(null);
+  // 关联账号弹窗：未关联的友链点击「未关联」后打开
+  const [ownerTarget, setOwnerTarget] = useState<LinkRow | null>(null);
+  // 已关联账号点击用户名：查看用户 / 换绑
+  const [ownerMenu, setOwnerMenu] = useState<LinkRow | null>(null);
   const [deleteGroup, setDeleteGroup] = useState<GroupRow | null>(null);
   const [groupModal, setGroupModal] = useState<{ mode: 'create' | 'edit'; id?: string; name: string } | null>(
     null
@@ -198,8 +205,14 @@ function LinksContent() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '检测失败');
-      toast(`检测完成：正常 ${data.accessible} 条，异常 ${data.inaccessible} 条`);
-      await load();
+      const summary = `检测完成：共 ${data.checked ?? 0} 条，正常 ${data.accessible} 条，异常 ${data.inaccessible} 条`;
+      toast(data.backlinkSkipped ? `${summary}（本站地址是本地地址 已跳过反链）` : summary);
+      // 只就地更新被检测的卡片，不刷新整页
+      const patches: Partial<LinkRow>[] = Array.isArray(data.links) ? data.links : [];
+      const byId = new Map(patches.map((patch) => [patch.id as string, patch]));
+      if (byId.size > 0) {
+        setLinks((prev) => prev.map((link) => (byId.has(link.id) ? { ...link, ...byId.get(link.id) } : link)));
+      }
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -441,6 +454,14 @@ function LinksContent() {
             sections.map((section) => {
               const selectMode = selectKey === section.key;
               const selectedInSection = section.links.filter((link) => selectedIds.has(link.id));
+              // 「检测本组」检测整组全部友链，不随上方状态筛选收缩
+              const groupLinkIds = links
+                .filter((link) =>
+                  section.key === UNGROUPED
+                    ? !link.groupId || !groupIds.has(link.groupId)
+                    : link.groupId === section.key
+                )
+                .map((link) => link.id);
               return (
                 <section
                   key={section.key}
@@ -548,10 +569,14 @@ function LinksContent() {
                                       setSelectedIds(new Set());
                                     },
                                   },
+                                ]
+                              : []),
+                            ...(groupLinkIds.length > 0
+                              ? [
                                   {
                                     key: 'verify',
-                                    label: '检测本组',
-                                    onSelect: () => verify(section.links.map((link) => link.id)),
+                                    label: `检测本组（${groupLinkIds.length}）`,
+                                    onSelect: () => verify(groupLinkIds),
                                   },
                                 ]
                               : []),
@@ -625,6 +650,9 @@ function LinksContent() {
                             onToggle={() => toggleSelect(link.id)}
                             onEdit={() => setEditor({ link, groupId: link.groupId })}
                             onDelete={() => setDeleteTarget(link)}
+                            onBindOwner={() => setOwnerTarget(link)}
+                            onOwnerClick={() => setOwnerMenu(link)}
+                            onVerify={() => verify([link.id])}
                           />
                         </div>
                       ))}
@@ -636,6 +664,52 @@ function LinksContent() {
           )}
         </div>
       )}
+
+      {/* 已关联账号：查看用户 / 换绑 */}
+      <Modal open={!!ownerMenu} onClose={() => setOwnerMenu(null)} title="归属账号" maxWidth="max-w-sm">
+        <div className="space-y-3">
+          <p className="text-sm">
+            当前关联账号 <span className="font-medium">{ownerMenu?.owner?.username ?? '-'}</span>
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const ownerId = ownerMenu?.owner?.id;
+                setOwnerMenu(null);
+                if (ownerId) router.push(`/console/system/users?user=${ownerId}`);
+              }}
+              className="w-full rounded-md bg-bg-secondary px-4 py-2 text-sm font-bold text-fg transition-all duration-200 hover:bg-line/60 active:scale-[0.98]"
+            >
+              查看用户
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = ownerMenu;
+                setOwnerMenu(null);
+                if (target) setOwnerTarget(target);
+              }}
+              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-bold text-white transition-all duration-200 hover:opacity-90 active:scale-[0.98]"
+            >
+              换绑用户
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 关联账号：绑定已有用户 / 用联系方式新建 */}
+      <LinkOwnerDialog
+        open={!!ownerTarget}
+        link={ownerTarget ? { id: ownerTarget.id, name: ownerTarget.name, contact: ownerTarget.contact ?? null } : null}
+        onClose={() => setOwnerTarget(null)}
+        onBound={(owner) => {
+          const targetId = ownerTarget?.id;
+          if (targetId) {
+            setLinks((prev) => prev.map((item) => (item.id === targetId ? { ...item, owner } : item)));
+          }
+        }}
+      />
 
       {/* 新建 / 编辑链接 */}
       <Modal

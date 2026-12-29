@@ -818,11 +818,19 @@ function SettingsContent() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <label className="text-sm text-fg-muted">站点 Logo</label>
-                  <ImageInput value={String(settings.logo ?? '')} onChange={(v) => set('logo', v)} />
+                  <ImageInput
+                    value={String(settings.logo ?? '')}
+                    onChange={(v) => set('logo', v)}
+                    directUpload={{ url: '/api/console/site-asset', fields: { type: 'logo' } }}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-sm text-fg-muted">Favicon</label>
-                  <ImageInput value={String(settings.favicon ?? '')} onChange={(v) => set('favicon', v)} />
+                  <ImageInput
+                    value={String(settings.favicon ?? '')}
+                    onChange={(v) => set('favicon', v)}
+                    directUpload={{ url: '/api/console/site-asset', fields: { type: 'favicon' } }}
+                  />
                 </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -1046,6 +1054,7 @@ function SettingsContent() {
               {linkTab === 'basic' && (
                 <>
                   {text('linkPageTitle', '友链页标题', '前台 /links 页面的标题')}
+                  {text('linkPageSubtitle', '友链页副标题', '显示在标题下方 留空则不显示')}
                   {toggleRow('linkCommentsEnabled', '显示友链评论区', '关闭后前台友链页隐藏留言区 提交接口同时拒绝')}
 
                   <div className="space-y-2 rounded-lg border border-line bg-bg-secondary/40 p-3">
@@ -1084,6 +1093,10 @@ function SettingsContent() {
                   {toggleRow('linkApplicationEnabled', '允许访客申请友链', '关闭后前台隐藏申请入口 提交接口同时拒绝')}
                   {settings.linkApplicationEnabled === true && (
                     <>
+                      {selectField('linkApplyMode', '申请入口形式', '单独页面=点「申请友链」进入独立申请页 按钮弹窗=在当前页弹出申请卡片 并额外显示「申请要求」按钮', [
+                        { value: 'page', label: '单独页面' },
+                        { value: 'modal', label: '按钮弹窗' },
+                      ])}
                       <p className="pt-2 text-sm font-medium">提交</p>
                       {toggleRow('linkSelfSubmissionEnabled', '允许访客自助提交', '关闭后仅管理员可添加友链 访客申请接口一并拒绝')}
                       {toggleRow(
@@ -1092,7 +1105,10 @@ function SettingsContent() {
                         '开启后未登录访客只看到登录入口 登录用户免填写邮箱与短信验证码',
                         (v) => {
                           set('linkApplyRequireLogin', v);
-                          if (v) set('linkApplyRequireContact', false);
+                          if (v) {
+                            set('linkApplyRequireContact', false);
+                            set('linkApplyAutoCreateAccount', false);
+                          }
                         }
                       )}
                       {toggleRow(
@@ -1102,11 +1118,61 @@ function SettingsContent() {
                         (v) => {
                           set('linkApplyRequireContact', v);
                           if (v) set('linkApplyRequireLogin', false);
+                          // 自动建号跟随联系方式验证：开启时一并打开 关闭时一并关闭
+                          set('linkApplyAutoCreateAccount', v);
                         }
                       )}
                       {toggleRow('linkApplyCaptchaEnabled', '友链申请人机验证', '受「安全验证」总开关约束 总开关关闭时此开关不生效')}
+                      <label
+                        className={`flex items-center justify-between rounded border border-line bg-bg px-4 py-3 transition-all duration-200 ${
+                          settings.linkApplyRequireContact === true
+                            ? 'cursor-pointer hover:border-primary/40'
+                            : 'cursor-not-allowed opacity-60'
+                        }`}
+                      >
+                        <span>
+                          <span className="block text-sm">审核通过自动建号</span>
+                          <span className="mt-0.5 block text-xs text-fg-muted">
+                            {settings.linkApplyRequireContact === true
+                              ? '申请人没有账号时 用已验证的联系邮箱自动创建账号 并邮件发送账号与初始密码 可在这里单独关闭'
+                              : '跟随「申请需要验证联系方式」 该开关关闭时不建号'}
+                          </span>
+                        </span>
+                        <Toggle
+                          checked={settings.linkApplyRequireContact === true && settings.linkApplyAutoCreateAccount === true}
+                          onChange={(v) => set('linkApplyAutoCreateAccount', v)}
+                          disabled={settings.linkApplyRequireContact !== true}
+                          label="审核通过自动建号"
+                        />
+                      </label>
                       {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
                       {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
+
+                      <p className="pt-2 text-sm font-medium">申请条款</p>
+                      {toggleRow(
+                        'linkApplyTermsEnabled',
+                        '申请前展示条款',
+                        '开启并在下方填写条款后 前台申请表单先被条款覆盖 看完并同意才显示表单 条款留空时直接显示表单'
+                      )}
+                      {settings.linkApplyTermsEnabled === true && (
+                        <div className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">条款内容</label>
+                          <textarea
+                            value={String(settings.linkApplyTerms ?? '')}
+                            onChange={(e) => set('linkApplyTerms', e.target.value)}
+                            rows={10}
+                            placeholder="填写申请条款 支持 Markdown 与 HTML 例如 - 只接受原创内容站点"
+                            className={`${inputClass} resize-y`}
+                          />
+                          <p className="text-xs text-fg-muted">
+                            支持 Markdown 语法与 HTML 标签 前台按渲染结果展示 段落之间空一行
+                          </p>
+                          <p className="text-xs text-fg-muted">
+                            可用变量：{'{站点名称}'} {'{站点地址}'} {'{友链页}'} {'{站长邮箱}'}
+                            站长邮箱取「站长」账号的邮箱 未设置时回退站点联系邮箱
+                          </p>
+                        </div>
+                      )}
 
                       <p className="pt-2 text-sm font-medium">申请表单字段</p>
                       <p className="text-xs text-fg-muted">站点名称与站点地址固定必填 其余字段可单独控制是否显示与必填</p>
@@ -1150,6 +1216,15 @@ function SettingsContent() {
                       </div>
                       {toggleRow('linkVerifyCheckReachable', '检测站点可达性', '抓取友链站点判断是否可访问 关闭后只做反链检测')}
                       {toggleRow('linkVerifyCheckBacklink', '同时检测反链', '抓取对方友链页 判断是否链接回本站')}
+                      {settings.linkVerifyCheckBacklink === true && (
+                        <>
+                          {text('linkBacklinkSiteUrl', '反链比对地址', '留空则用站点地址 如 https://rainzt.cn')}
+                          <p className="text-xs leading-relaxed text-fg-muted">
+                            对方页面里出现这个地址才判定为反链 本地开发时站点地址是 localhost 对方永远不可能链接它
+                            这里填线上域名 否则反链结果永远是无反链
+                          </p>
+                        </>
+                      )}
                     </>
                   )}
                   {toggleRow('linkVerifyDiscoverBacklink', '自动寻找友链页', '没填友链页或原页面失效时 在对方站点寻找并写入反链检测页')}
@@ -1167,10 +1242,18 @@ function SettingsContent() {
                 <>
                   {toggleRow('linkRssEnabled', '自动抓取订阅', '链接未填订阅地址时 自动从站点发现 RSS')}
                   {settings.linkRssEnabled === true && (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      {numberField('linkRssIntervalHours', '抓取间隔（小时）', '同一条链接两次抓取的最小间隔', 1, 720)}
-                      {numberField('linkRssMaxPerRun', '每轮最多抓取数', '单次任务处理的链接上限', 1, 500)}
-                    </div>
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {numberField('linkRssIntervalHours', '抓取间隔（小时）', '同一条链接两次抓取的最小间隔', 1, 720)}
+                        {numberField('linkRssMaxPerRun', '每轮最多抓取数', '单次任务处理的链接上限', 1, 500)}
+                      </div>
+                      {textarea(
+                        'linkFeedDiscoverPaths',
+                        '候选路径',
+                        '/feed\n/rss.xml\n一行一个 也可以填完整地址',
+                        '未填订阅地址时先看对方首页有没有声明订阅 没有就按顺序尝试这些路径 留空则只从首页里找'
+                      )}
+                    </>
                   )}
                   {toggleRow('linkRssPublic', '公开订阅动态', '开启后匿名访问者可读取已抓取的 RSS 条目')}
                 </>

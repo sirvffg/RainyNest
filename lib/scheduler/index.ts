@@ -9,6 +9,15 @@
 // 进程曾被挂起，唤醒当轮立刻把全部到期任务各补跑一次，不逐拍追赶，避免连环风暴。
 import type { SchedulerTaskInfo, SchedulerTaskStatus } from '@rainynest/plugin-types';
 import { db } from '../prisma';
+import {
+  appendTaskLog,
+  cleanupTaskLogs,
+  createTaskLogContext,
+  formatTaskDetails,
+  runInTaskLogContext,
+  summarizeResult,
+  summarizeStack,
+} from './log';
 
 /** 调度节拍：所有任务的检查间隔 */
 export const SCHEDULER_TICK_MS = 20_000;
@@ -173,9 +182,13 @@ async function executeTask(task: SchedulerTask): Promise<void> {
   task.nextRunAt = Date.now() + task.intervalSeconds * 1000;
   const startedAt = Date.now();
   let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let result: unknown;
+  let failure: unknown = null;
+  // 明细收集器：handler 内调 taskDetail 的记录会随本次执行一起写进日志
+  const logCtx = createTaskLogContext();
   try {
-    await Promise.race([
-      Promise.resolve().then(() => task.handler()),
+    result = await Promise.race([
+      runInTaskLogContext(logCtx, () => Promise.resolve().then(() => task.handler())),
       new Promise<never>((_, reject) => {
         timeoutTimer = setTimeout(
           () => reject(new Error(`执行超时（超过 ${TASK_TIMEOUT_MS / 1000} 秒未返回）`)),
@@ -187,6 +200,7 @@ async function executeTask(task: SchedulerTask): Promise<void> {
     task.lastStatus = 'ok';
     task.lastError = null;
   } catch (err) {
+    failure = err;
     task.lastStatus = 'error';
     task.errorCount += 1;
     task.lastError = err instanceof Error ? err.message : String(err);
@@ -197,6 +211,21 @@ async function executeTask(task: SchedulerTask): Promise<void> {
     task.runCount += 1;
     task.lastRunAt = startedAt;
     task.lastDurationMs = Date.now() - startedAt;
+    // 执行日志落 data/logs/scheduler/<taskId>-<日期>.log（系统与插件任务同一格式）
+    const details = logCtx.lines.length > 0 ? `\n${formatTaskDetails(logCtx.lines)}` : '';
+    if (task.lastStatus === 'ok') {
+      const summary = summarizeResult(result);
+      void appendTaskLog(
+        task.id,
+        `[完成] ${task.name} 耗时 ${task.lastDurationMs} ms${summary ? ` 结果 ${summary}` : ' 无返回值'}${details}`
+      );
+    } else {
+      const stack = summarizeStack(failure);
+      void appendTaskLog(
+        task.id,
+        `[失败] ${task.name} 耗时 ${task.lastDurationMs} ms 错误 ${task.lastError}${stack ? `\n${stack}` : ''}${details}`
+      );
+    }
     // 先等回填完成再写回，保证库里是「历史累计 + 本次」而不是把历史覆盖掉
     if (task.hydrate) await task.hydrate;
     void persistTask(task);
@@ -258,6 +287,8 @@ export function startScheduler(): void {
   // 启动时先跑一轮：runOnStart 注册的任务无需等待首个节拍
   runDueTasks();
   scheduleNextTick();
+  // 清掉超过一天的旧日志（之后由每次写日志顺带清理）
+  void cleanupTaskLogs();
   console.log(`[Scheduler] 调度器已启动（节拍 ${SCHEDULER_TICK_MS / 1000} 秒）`);
 }
 

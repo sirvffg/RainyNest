@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, rename, rm, stat, writeFile, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { chunksDir } from '@/lib/paths';
+import { taskDetail } from '@/lib/scheduler/log';
 
 /** 分片临时目录（不对外暴露，位于数据根下） */
 export function chunksRoot(): string {
@@ -179,6 +180,7 @@ export async function cleanupStaleChunkSessions(maxAgeMs = 6 * 3600_000): Promis
       if (Date.now() - info.mtimeMs < maxAgeMs) continue;
       await rm(dir, { recursive: true, force: true });
       removed += 1;
+      taskDetail(`删除未完成分片会话 ${name}（最后写入 ${info.mtime.toLocaleString('zh-CN')}）`);
     } catch {
       /* 单个目录失败不影响其它清理 */
     }

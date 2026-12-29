@@ -292,3 +292,27 @@ export async function renderCommentContent(
     ? renderCommentHtml(content, options)
     : renderCommentMarkdown(content, options);
 }
+
+// 后台填写的富文本（友链申请条款等）：Markdown 与内联 HTML 同时生效，
+// 内联 HTML 先由 rehype-raw 解析，再走与评论一致的白名单清洗
+let richRenderer: Renderer | null = null;
+
+/** 渲染后台富文本：Markdown + HTML 混排，异常时降级为转义后的纯文本 */
+export async function renderRichText(content: string): Promise<string> {
+  const source = typeof content === 'string' ? content : '';
+  try {
+    if (!richRenderer) {
+      const final = unified()
+        .use(remarkParse)
+        .use(remarkGfm)
+        .use(remarkRehype, { allowDangerousHtml: true })
+        .use(rehypeRaw)
+        .use(rehypeCommentSanitize)
+        .use(rehypeStringify);
+      richRenderer = async (value: string) => String(await final.process(value));
+    }
+    return await richRenderer(source);
+  } catch {
+    return `<p class="markdown-fallback">${escapeHtml(source)}</p>`;
+  }
+}

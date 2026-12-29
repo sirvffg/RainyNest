@@ -191,6 +191,13 @@ function AttachmentsPageInner() {
     references: string[];
   } | null>(null);
   const [privateBusy, setPrivateBusy] = useState(false);
+  // 「使用中」弹窗：查看该附件被哪些内容引用
+  const [usageTarget, setUsageTarget] = useState<AttachmentItem | null>(null);
+  const [usageRefs, setUsageRefs] = useState<
+    { type: string; label: string; id: string; title?: string | null }[] | null
+  >(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState('');
   // 存储库弹窗：先列出现有策略，再从这里新建（权限由服务端校验）
   const [policyFormOpen, setPolicyFormOpen] = useState(false);
   /** list 查看现有策略 | create 新建向导 | edit 编辑向导 */
@@ -402,6 +409,23 @@ function AttachmentsPageInner() {
     } finally {
       setBatchBusy(false);
     }
+  }
+
+  /** 打开「使用中」弹窗：拉取该附件的引用清单 */
+  async function openUsage(item: AttachmentItem) {
+    setUsageTarget(item);
+    setUsageRefs(null);
+    setUsageError('');
+    setUsageLoading(true);
+    try {
+      const data = await api<{
+        references?: { type: string; label: string; id: string; title?: string | null }[];
+      }>(`/api/console/attachments/references?id=${encodeURIComponent(item.id)}`);
+      setUsageRefs(Array.isArray(data.references) ? data.references : []);
+    } catch (e) {
+      setUsageError(e instanceof Error ? e.message : '读取引用失败');
+    }
+    setUsageLoading(false);
   }
 
   /** 切换可见性：私有附件需要签名地址访问；仍被引用时先拦下来让用户确认 */
@@ -1317,9 +1341,14 @@ function AttachmentsPageInner() {
                       <td className="whitespace-nowrap px-3 py-2">
                         <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
                           {used && (
-                            <span className="shrink-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            <button
+                              type="button"
+                              onClick={() => void openUsage(item)}
+                              title="查看使用位置"
+                              className="shrink-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white transition-transform duration-200 hover:scale-105 active:scale-95"
+                            >
                               使用中
-                            </span>
+                            </button>
                           )}
                           {isPrivate && (
                             <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
@@ -1744,6 +1773,59 @@ function AttachmentsPageInner() {
         onConfirm={handleForcePrivate}
         onCancel={() => setPrivateConflict(null)}
       />
+
+      {/* 「使用中」弹窗：列出引用该附件的内容 */}
+      <Modal
+        open={!!usageTarget}
+        onClose={() => setUsageTarget(null)}
+        title="使用位置"
+        maxWidth="max-w-md"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setUsageTarget(null)}
+              className="rounded border border-line px-4 py-2 text-sm transition-all duration-200 hover:bg-bg-secondary active:scale-95"
+            >
+              关闭
+            </button>
+          </div>
+        }
+      >
+        {usageTarget && (
+          <div className="space-y-3">
+            <p className="truncate text-xs text-fg-muted" title={usageTarget.name}>
+              {usageTarget.name}
+            </p>
+            {usageLoading ? (
+              <div className="flex items-center gap-2 py-6 text-sm text-fg-muted">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                正在检查引用
+              </div>
+            ) : usageError ? (
+              <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
+                {usageError}
+              </p>
+            ) : usageRefs && usageRefs.length > 0 ? (
+              <ul className="anim-fade-in space-y-1.5">
+                {usageRefs.map((ref, index) => (
+                  <li
+                    key={`${ref.type}-${ref.id}-${index}`}
+                    className="anim-fade-in flex items-center gap-2 rounded border border-line bg-bg-secondary/50 px-3 py-2 text-sm transition-colors duration-200 hover:border-primary/40"
+                  >
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                    <span className="min-w-0 flex-1 truncate" title={ref.label}>
+                      {ref.label}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="py-6 text-center text-sm text-fg-muted">暂未找到引用该附件的内容</p>
+            )}
+          </div>
+        )}
+      </Modal>
 
       {/* 上传：一个入口，弹窗里选本地上传或 URL 下载 */}
       <UploadDialog

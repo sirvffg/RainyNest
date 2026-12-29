@@ -4,17 +4,15 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
-import { checkLink } from '@/lib/link/verify';
+import { checkLink, resolveBacklinkSiteUrl } from '@/lib/link/verify';
 import { discoverBacklinkPage } from '@/lib/link/backlink';
 import { parseDiscoverPaths } from '@/lib/link/discover-paths';
+import { isLocalUrl } from '@/lib/link/url';
 
 const verifySchema = z.object({
-  ids: z.array(z.string().min(1)).max(50).optional(),
+  ids: z.array(z.string().min(1)).max(500).optional(),
   all: z.boolean().optional(),
 });
-
-/** 单次手动检测上限，避免请求长时间挂起 */
-const MAX_MANUAL = 30;
 
 export async function POST(req: NextRequest) {
   const check = await requirePermission('link:verify');
@@ -36,14 +34,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '请选择要检测的链接' }, { status: 400 });
   }
 
-  const targets = await db.link.findMany({
-    where: all ? { status: 'PUBLISHED' } : { id: { in: ids } },
-    orderBy: [{ checkedAt: 'asc' }],
-    take: MAX_MANUAL,
-    select: { id: true, url: true, backlinkScanUrl: true, backlinkState: true },
-  });
+  // 不再限制单次条数：检测全部 / 检测本组都要覆盖完整列表；本地地址的友链不检测
+  const targets = (
+    await db.link.findMany({
+      where: all ? { status: 'PUBLISHED' } : { id: { in: ids } },
+      orderBy: [{ checkedAt: 'asc' }],
+      select: { id: true, url: true, backlinkScanUrl: true, backlinkState: true },
+    })
+  ).filter((link) => !isLocalUrl(link.url));
 
   const site = await getSiteSetting();
+  // 反链比对地址是 localhost / 内网时，对方页面不可能链接它，只做可达性检测
+  const ourSiteUrl = resolveBacklinkSiteUrl(site);
+  const siteUrlIsLocal = isLocalUrl(ourSiteUrl);
+  const backlinkEnabled = site.linkVerifyCheckBacklink && !siteUrlIsLocal;
   let accessible = 0;
   let inaccessible = 0;
   // 自动寻找友链页只在指定链接时做（单条请求量可控），全量检测交给定时任务
@@ -53,8 +57,8 @@ export async function POST(req: NextRequest) {
     const result = await checkLink(link.url, {
       // 后台关闭「检测站点可达性」时手动检测同样跳过可达性
       checkReachable: site.linkVerifyCheckReachable,
-      backlinkScanUrl: site.linkVerifyCheckBacklink ? link.backlinkScanUrl : null,
-      siteUrl: site.url,
+      backlinkScanUrl: backlinkEnabled ? link.backlinkScanUrl : null,
+      siteUrl: ourSiteUrl,
     });
 
     let scanUrl = link.backlinkScanUrl;
@@ -65,11 +69,12 @@ export async function POST(req: NextRequest) {
     if (
       !all &&
       discovered < 5 &&
+      backlinkEnabled &&
       site.linkVerifyDiscoverBacklink &&
       (!scanUrl || backlinkState === 'FAILED' || backlinkState === 'MISSING')
     ) {
       discovered += 1;
-      const found = await discoverBacklinkPage(link.url, site.url, {
+      const found = await discoverBacklinkPage(link.url, ourSiteUrl, {
         deadline: Date.now() + 20_000,
         maxCandidates: 8,
         timeoutMs: 5000,
@@ -97,7 +102,7 @@ export async function POST(req: NextRequest) {
             }
           : {}),
         checkedAt: new Date(),
-        ...(site.linkVerifyCheckBacklink
+        ...(backlinkEnabled
           ? {
               backlinkScanUrl: scanUrl || null,
               backlinkState,
@@ -111,11 +116,29 @@ export async function POST(req: NextRequest) {
     else if (result.checkState === 'INACCESSIBLE') inaccessible += 1;
   }
 
+  // 回传本次被检测链接的最新状态，前端就地更新卡片，不再整页重新拉取
+  const links = targets.length
+    ? await db.link.findMany({
+        where: { id: { in: targets.map((link) => link.id) } },
+        select: {
+          id: true,
+          checkState: true,
+          checkStatusCode: true,
+          checkError: true,
+          checkedAt: true,
+          backlinkScanUrl: true,
+          backlinkState: true,
+        },
+      })
+    : [];
+
   return NextResponse.json({
     ok: true,
     checked: targets.length,
     accessible,
     inaccessible,
-    truncated: all ? targets.length >= MAX_MANUAL : false,
+    /** 本站地址是本地地址，反链部分被跳过 */
+    backlinkSkipped: site.linkVerifyCheckBacklink && siteUrlIsLocal,
+    links,
   });
 }

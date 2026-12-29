@@ -13,12 +13,30 @@ export interface LinkCheckResult {
   statusCode: number | null;
   finalUrl: string | null;
   error: string | null;
+  /** 可达性检测耗时（毫秒），未检测为 null */
+  reachDurationMs: number | null;
   backlinkState: BacklinkState;
   backlinkMatchedUrl: string | null;
+  /** 实际抓取的反链页地址（未配置时为 null） */
+  backlinkScanUrl: string | null;
+  /** 反链页 HTTP 状态码 */
+  backlinkStatusCode: number | null;
+  /** 反链页里解析到的链接总数 */
+  backlinkLinkCount: number;
+  /** 反链页抓取 / 解析失败原因 */
+  backlinkError: string | null;
 }
 
 export function stripWww(host: string): string {
   return host.toLowerCase().replace(/^www\./, '');
+}
+
+/**
+ * 反链比对用的本站地址：优先「反链比对地址」，留空用站点地址。
+ * 本地开发时站点地址是 localhost，对方页面永远不可能链接它，需要在后台单独填线上域名。
+ */
+export function resolveBacklinkSiteUrl(site: { url: string; linkBacklinkSiteUrl?: string | null }): string {
+  return site.linkBacklinkSiteUrl?.trim() || site.url;
 }
 
 export function extractHrefs(html: string): string[] {
@@ -45,15 +63,22 @@ export async function checkLink(
     statusCode: null,
     finalUrl: null,
     error: null,
+    reachDurationMs: null,
     backlinkState: 'NOT_CONFIGURED',
     backlinkMatchedUrl: null,
+    backlinkScanUrl: null,
+    backlinkStatusCode: null,
+    backlinkLinkCount: 0,
+    backlinkError: null,
   };
 
   if (options.checkReachable !== false) {
     result.reachableChecked = true;
     result.checkState = 'INACCESSIBLE';
+    const startedAt = Date.now();
     try {
       const response = await safeFetch(url, { maxBytes: 64 * 1024, timeoutMs: 12000 });
+      result.reachDurationMs = Date.now() - startedAt;
       result.statusCode = response.status;
       result.finalUrl = response.url;
       if (response.status >= 400) {
@@ -62,6 +87,7 @@ export async function checkLink(
         result.checkState = 'ACCESSIBLE';
       }
     } catch (err) {
+      result.reachDurationMs = Date.now() - startedAt;
       result.error = (err as Error).message.slice(0, 300);
     }
   }
@@ -71,15 +97,20 @@ export async function checkLink(
   if (!scanUrl) {
     return result;
   }
+  result.backlinkScanUrl = scanUrl;
   if (!isHttpUrl(scanUrl)) {
     result.backlinkState = 'FAILED';
+    result.backlinkError = '扫描页地址不是 http(s) 地址';
     return result;
   }
 
   try {
     const page = await safeFetch(scanUrl, { maxBytes: 512 * 1024, timeoutMs: 8000 });
+    result.backlinkStatusCode = page.status;
+    const hrefs = extractHrefs(page.body);
+    result.backlinkLinkCount = hrefs.length;
     const targetHost = siteUrl && isHttpUrl(siteUrl) ? stripWww(new URL(siteUrl).host) : null;
-    const matched = extractHrefs(page.body)
+    const matched = hrefs
       .map((href) => {
         try {
           return new URL(href, page.url);
@@ -97,7 +128,8 @@ export async function checkLink(
     }
   } catch (err) {
     result.backlinkState = 'FAILED';
-    result.error = result.error ?? (err as Error).message.slice(0, 300);
+    result.backlinkError = (err as Error).message.slice(0, 300);
+    result.error = result.error ?? result.backlinkError;
   }
 
   return result;

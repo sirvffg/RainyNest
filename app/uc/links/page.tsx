@@ -27,6 +27,9 @@ export default async function UcLinksPage() {
       status: true,
       backlinkState: true,
       checkState: true,
+      // 友链页面（反链检测页）与 RSS 订阅地址，允许用户自行维护
+      backlinkScanUrl: true,
+      rssUrl: true,
     },
   });
 

@@ -14,8 +14,10 @@ import {
   findActiveIpBan,
   listUsersByIp,
   logBanAction,
+  isLoopbackIp,
   normalizeIp,
   purgeExpiredIpBans,
+  resolveStaleIpAppeals,
   unbanIpAddress,
   unbanUserAccount,
 } from '@/lib/ban';
@@ -36,6 +38,8 @@ const schema = z.discriminatedUnion('action', [
     // 封禁原因选填
     reason: z.string().trim().max(200).optional(),
     alsoIp: z.boolean().optional(),
+    // 管理员勾选要一起封禁的 IP（可多个），优先于 alsoIp
+    ips: z.array(z.string().trim().min(3)).max(10).optional(),
     // 封禁天数：0 / 不传为永久
     durationDays: z.number().int().min(0).max(3650).optional(),
   }),
@@ -63,6 +67,8 @@ const schema = z.discriminatedUnion('action', [
     appealId: z.string().min(1),
     reply: z.string().trim().min(1, '留言不能为空').max(500),
   }),
+  // 已处理完的申诉记录可以删除，待处理的不允许（先通过或驳回）
+  z.object({ action: z.literal('appeal-delete'), appealId: z.string().min(1) }),
 ]);
 
 type Action = z.infer<typeof schema>;
@@ -75,8 +81,13 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const status = sp.get('status') || '';
   const q = (sp.get('q') || '').trim();
-  const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
-  const size = Math.min(50, Math.max(1, parseInt(sp.get('size') || '20', 10) || 20));
+  // 四块列表各自分页，单页条数统一
+  const PAGE_SIZE = 10;
+  const pageOf = (key: string) => Math.max(1, parseInt(sp.get(key) || '1', 10) || 1);
+  const page = pageOf('page');
+  const ipPage = pageOf('ipPage');
+  const userPage = pageOf('userPage');
+  const logPage = pageOf('logPage');
 
   // 先清理已到期的封禁，避免后台把已失效的记录当成生效中
   await purgeExpiredIpBans();
@@ -86,6 +97,39 @@ export async function GET(req: NextRequest) {
       data: { bannedAt: null, banReason: null, bannedBy: null, banExpiresAt: null },
     })
     .catch(() => {});
+
+  // IP 已到期 / 已解封的申诉自动结案，避免管理员处理一堆没有可解封对象的待办
+  await resolveStaleIpAppeals().catch(() => {});
+  // 封禁弹窗：列出该账号关联的多个 IP，供管理员勾选要一起封禁的
+  const userIpsFor = sp.get('userIps');
+  if (userIpsFor) {
+    const [user, logs] = await Promise.all([
+      db.user.findUnique({ where: { id: userIpsFor }, select: { lastLoginIp: true } }),
+      db.loginLog.findMany({
+        where: { userId: userIpsFor, ip: { not: null } },
+        select: { ip: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
+    ]);
+    const seen = new Map<string, { ip: string; lastSeenAt: string }>();
+    const pushIp = (raw: string | null, at: Date) => {
+      const ip = normalizeIp(raw);
+      if (!ip || isLoopbackIp(ip) || seen.has(ip)) return;
+      seen.set(ip, { ip, lastSeenAt: at.toISOString() });
+    };
+    // 最近登录 IP 排在最前，前端默认勾选它
+    if (user?.lastLoginIp) pushIp(user.lastLoginIp, new Date());
+    for (const row of logs) pushIp(row.ip, row.createdAt);
+    const list = [...seen.values()].slice(0, 8);
+    const bannedRows = list.length
+      ? await db.ipBan.findMany({ where: { ip: { in: list.map((item) => item.ip) } }, select: { ip: true } })
+      : [];
+    const bannedSet = new Set(bannedRows.map((row) => row.ip));
+    return NextResponse.json({
+      ips: list.map((item) => ({ ...item, banned: bannedSet.has(item.ip) })),
+    });
+  }
 
   const statusWhere =
     status === 'PENDING' || status === 'APPROVED' || status === 'REJECTED' ? { status } : {};
@@ -100,33 +144,57 @@ export async function GET(req: NextRequest) {
         ],
       }
     : statusWhere;
+  const ipWhere = q ? { OR: [{ ip: { contains: q } }, { reason: { contains: q } }] } : {};
+  const userWhere = {
+    bannedAt: { not: null },
+    ...(q
+      ? {
+          OR: [
+            { username: { contains: q } },
+            { displayName: { contains: q } },
+            { lastLoginIp: { contains: q } },
+          ],
+        }
+      : {}),
+  };
+  const logWhere = q
+    ? {
+        OR: [
+          { targetName: { contains: q } },
+          { target: { contains: q } },
+          { reason: { contains: q } },
+        ],
+      }
+    : {};
 
-  const [total, appeals, ipBans, bannedUsers, pendingCount, logs] = await Promise.all([
+  const [
+    total,
+    appeals,
+    ipTotal,
+    ipBans,
+    userTotal,
+    bannedUsers,
+    logTotal,
+    logs,
+    pendingCount,
+  ] = await Promise.all([
     db.banAppeal.count({ where: appealWhere }),
     db.banAppeal.findMany({
       where: appealWhere,
       orderBy: { createdAt: 'desc' },
-      skip: (page - 1) * size,
-      take: size,
+      skip: (page - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
     }),
+    db.ipBan.count({ where: ipWhere }),
     db.ipBan.findMany({
-      where: q ? { OR: [{ ip: { contains: q } }, { reason: { contains: q } }] } : {},
+      where: ipWhere,
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      skip: (ipPage - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
     }),
+    db.user.count({ where: userWhere }),
     db.user.findMany({
-      where: {
-        bannedAt: { not: null },
-        ...(q
-          ? {
-              OR: [
-                { username: { contains: q } },
-                { displayName: { contains: q } },
-                { lastLoginIp: { contains: q } },
-              ],
-            }
-          : {}),
-      },
+      where: userWhere,
       select: {
         id: true,
         username: true,
@@ -137,10 +205,17 @@ export async function GET(req: NextRequest) {
         banExpiresAt: true,
       },
       orderBy: { bannedAt: 'desc' },
-      take: 100,
+      skip: (userPage - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
+    }),
+    db.banLog.count({ where: logWhere }),
+    db.banLog.findMany({
+      where: logWhere,
+      orderBy: { createdAt: 'desc' },
+      skip: (logPage - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
     }),
     db.banAppeal.count({ where: { status: 'PENDING' } }),
-    db.banLog.findMany({ orderBy: { createdAt: 'desc' }, take: 30 }),
   ]);
 
   // IP 封禁关联账号：解封前提示是否有账号还挂在这条封禁上
@@ -165,49 +240,105 @@ export async function GET(req: NextRequest) {
               ...(appealNames.length ? [{ username: { in: appealNames } }] : []),
             ],
           },
-          select: { id: true, username: true, displayName: true, avatar: true, bannedAt: true },
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatar: true,
+            bannedAt: true,
+            lastLoginIp: true,
+          },
         })
       : [];
   const userById = new Map(relatedUsers.map((u) => [u.id, u]));
   const userByName = new Map(relatedUsers.map((u) => [u.username, u]));
+  // 申诉对应的生效 IP 封禁：申诉提交 IP + 关联账号最近登录 IP，管理员能直接看到封的是哪个 IP
+  const appealIpCandidates = [
+    ...new Set(
+      appeals
+        .flatMap((a) => {
+          const account =
+            (a.userId ? userById.get(a.userId) : undefined) ||
+            (a.username ? userByName.get(a.username) : undefined);
+          return [normalizeIp(a.ip), normalizeIp(account?.lastLoginIp)];
+        })
+        .filter((v): v is string => Boolean(v)),
+    ),
+  ];
+  const activeIpRows = appealIpCandidates.length
+    ? await db.ipBan.findMany({
+        where: {
+          ip: { in: appealIpCandidates },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        select: { ip: true },
+      })
+    : [];
+  const activeIpSet = new Set(activeIpRows.map((row) => row.ip));
+  const bannedIpsOf = (a: (typeof appeals)[number]) => {
+    const account =
+      (a.userId ? userById.get(a.userId) : undefined) ||
+      (a.username ? userByName.get(a.username) : undefined);
+    return [...new Set([normalizeIp(a.ip), normalizeIp(account?.lastLoginIp)])].filter(
+      (ip): ip is string => Boolean(ip && activeIpSet.has(ip))
+    );
+  };
 
   return NextResponse.json({
     pendingCount,
-    total,
-    page,
-    size,
-    appeals: appeals.map((a) => {
-      const account = (a.userId ? userById.get(a.userId) : undefined) || (a.username ? userByName.get(a.username) : undefined);
-      return {
-        ...a,
-        displayName: account?.displayName ?? null,
-        accountBanned: Boolean(account?.bannedAt),
-        createdAt: a.createdAt.toISOString(),
-        handledAt: a.handledAt?.toISOString() ?? null,
-        updatedAt: a.updatedAt.toISOString(),
-      };
-    }),
-    ipBans: ipList.map((row) => ({
-      ...row,
-      createdAt: row.createdAt.toISOString(),
-      expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
-      users: row.users.map((u) => ({
-        id: u.id,
-        username: u.username,
-        displayName: u.displayName,
-        banned: Boolean(u.bannedAt),
+    appeals: {
+      total,
+      page,
+      size: PAGE_SIZE,
+      items: appeals.map((a) => {
+        const account = (a.userId ? userById.get(a.userId) : undefined) || (a.username ? userByName.get(a.username) : undefined);
+        return {
+          ...a,
+          displayName: account?.displayName ?? null,
+          accountBanned: Boolean(account?.bannedAt),
+          bannedIps: bannedIpsOf(a),
+          createdAt: a.createdAt.toISOString(),
+          handledAt: a.handledAt?.toISOString() ?? null,
+          updatedAt: a.updatedAt.toISOString(),
+        };
+      }),
+    },
+    ipBans: {
+      total: ipTotal,
+      page: ipPage,
+      size: PAGE_SIZE,
+      items: ipList.map((row) => ({
+        ...row,
+        createdAt: row.createdAt.toISOString(),
+        expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+        users: row.users.map((u) => ({
+          id: u.id,
+          username: u.username,
+          displayName: u.displayName,
+          banned: Boolean(u.bannedAt),
+        })),
       })),
-    })),
-    bannedUsers: bannedUsers.map((u) => ({
-      ...u,
-      bannedAt: u.bannedAt?.toISOString() ?? null,
-      banExpiresAt: u.banExpiresAt ? u.banExpiresAt.toISOString() : null,
-    })),
-    logs: logs.map((row) => ({
-      ...row,
-      createdAt: row.createdAt.toISOString(),
-      expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
-    })),
+    },
+    bannedUsers: {
+      total: userTotal,
+      page: userPage,
+      size: PAGE_SIZE,
+      items: bannedUsers.map((u) => ({
+        ...u,
+        bannedAt: u.bannedAt?.toISOString() ?? null,
+        banExpiresAt: u.banExpiresAt ? u.banExpiresAt.toISOString() : null,
+      })),
+    },
+    logs: {
+      total: logTotal,
+      page: logPage,
+      size: PAGE_SIZE,
+      items: logs.map((row) => ({
+        ...row,
+        createdAt: row.createdAt.toISOString(),
+        expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+      })),
+    },
   });
 }
 
@@ -240,6 +371,7 @@ export async function POST(req: NextRequest) {
           operatorId,
           // 默认不连带封 IP：lastLoginIp 可能是 NAT / 反代出口，一封会误伤大量无关访客
           alsoIp: input.alsoIp ?? false,
+          ipList: input.ips,
           expiresAt,
         });
         // 封禁通知：让用户在下次尝试登录前就知道原因与申诉方式
@@ -251,6 +383,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           ip: result.ip,
+          ips: result.ips,
           expiresAt: result.expiresAt ? result.expiresAt.toISOString() : null,
           // 回环地址 / 无登录 IP 时不会写 IP 封禁，前端据此提示
           ipBanned: Boolean(result.ip && (await findActiveIpBan(result.ip))),
@@ -307,6 +440,8 @@ export async function POST(req: NextRequest) {
             })
           : [];
         await unbanIpAddress(input.ip, operatorId);
+        // 解封后把「仅解封 IP」的待处理申诉自动结案
+        await resolveStaleIpAppeals();
         void notifyUnban({
           userIds: affected.map((u) => u.id),
           ip,
@@ -397,6 +532,24 @@ export async function POST(req: NextRequest) {
         const reply = mergeReply(appeal.reply, input.reply);
         await db.banAppeal.update({ where: { id: appeal.id }, data: { reply } });
         void notifyAppellant({ ...appeal, reply }, '站长给你留言了');
+        return NextResponse.json({ ok: true });
+      }
+      case 'appeal-delete': {
+        const appeal = await db.banAppeal.findUnique({ where: { id: input.appealId } });
+        if (!appeal) return NextResponse.json({ error: '申诉不存在' }, { status: 404 });
+        if (appeal.status === 'PENDING') {
+          return NextResponse.json({ error: '待处理的申诉不能删除 请先通过或驳回' }, { status: 400 });
+        }
+        await db.banAppeal.delete({ where: { id: appeal.id } });
+        // 记录删除动作：记录本身没了，但审计日志要能追溯谁删了什么
+        await logBanAction({
+          action: 'appeal-delete',
+          targetType: appeal.ip ? 'ip' : 'user',
+          target: appeal.ip || appeal.userId || appeal.id,
+          targetName: appeal.username ? `@${appeal.username}` : appeal.ip,
+          reason: `删除${appeal.status === 'APPROVED' ? '已通过' : '已驳回'}申诉`,
+          operatorId,
+        });
         return NextResponse.json({ ok: true });
       }
       default:

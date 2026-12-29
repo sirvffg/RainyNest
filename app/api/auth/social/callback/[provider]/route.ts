@@ -17,19 +17,12 @@ import {
 } from '@/lib/social-oauth-store';
 import { serializeProfileSnapshot } from '@/lib/identity-profile';
 import { invalidateUserAvatarCache } from '@/lib/avatar';
+import { resolveSiteOrigin } from '@/lib/site-origin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 type Params = { params: Promise<{ provider: string }> };
-
-function resolveOrigin(req: NextRequest): string {
-  const env = process.env.AUTH_URL || process.env.NEXTAUTH_URL;
-  if (env) return env.replace(/\/+$/, '');
-  const proto = req.headers.get('x-forwarded-proto') || req.nextUrl.protocol.replace(':', '');
-  const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || req.nextUrl.host;
-  return `${proto}://${host}`;
-}
 
 export async function GET(req: NextRequest, { params }: Params) {
   const { provider } = await params;
@@ -78,7 +71,7 @@ export async function GET(req: NextRequest, { params }: Params) {
   const site = await getSiteSetting();
   if (!isSocialProviderReady(site, provider)) return fail('social_unavailable', bindMode);
 
-  const redirectUri = `${resolveOrigin(req)}/api/auth/social/callback/${provider}`;
+  const redirectUri = `${resolveSiteOrigin(req, site.url)}/api/auth/social/callback/${provider}`;
   try {
     const profile = await completeSocialLogin(site, provider, {
       code,

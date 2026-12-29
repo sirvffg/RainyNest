@@ -17,6 +17,8 @@ interface ApplyConfig {
   requireLogin: boolean;
   /** 申请需要验证联系方式（登录用户同样需要验证） */
   requireContact?: boolean;
+  /** 申请条款：填写后表单先被条款覆盖，同意后才显示表单 */
+  terms?: string | null;
   viewer: { email: string; phone: string; emailVerified: boolean; phoneVerified: boolean } | null;
 }
 
@@ -95,6 +97,7 @@ export default function LinkApplyLauncher() {
               requireLogin={config.requireLogin}
               requireContact={config.requireContact === true}
               viewer={config.viewer}
+              terms={config.terms ?? null}
             />
           )}
         </div>

@@ -7,7 +7,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import type { ApplyContactVerify, ApplyFieldMode } from '@/components/link/LinkApplyForm';
-import { resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
+import { renderApplyTerms, resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,6 +19,8 @@ function pickMode(value: string): ApplyFieldMode {
 export async function GET() {
   const site = await getSiteSetting();
   const verify: ApplyContactVerify = resolveContactVerify(site);
+  // 条款原文：开关开启且填写了内容才算启用，渲染时替换变量并转成 HTML
+  const terms = await renderApplyTerms(site);
 
   let viewer: {
     email: string;
@@ -55,6 +57,8 @@ export async function GET() {
     verify,
     requireLogin: site.linkApplyRequireLogin,
     requireContact: requiresContactVerification(site),
+    // 申请条款：开关开启且填写了内容时前台先覆盖展示条款，同意后才显示表单（已渲染为 HTML）
+    terms,
     viewer,
   });
 }

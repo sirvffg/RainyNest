@@ -6,6 +6,7 @@
 // 两个保留时长都在每次任务执行时读取后台「设置 → 附件」，改完立即对下一轮生效。
 import 'server-only';
 import { registerTask } from '@/lib/scheduler';
+import { taskDetail } from '@/lib/scheduler/log';
 import { getSiteSetting } from '@/lib/site';
 import { cleanupStaleChunkSessions } from '@/lib/upload/chunk';
 import {
@@ -77,15 +78,22 @@ export async function runOrphanCleanup(
         const references = await findAttachmentReferences(row.url);
         if (references.length > 0) {
           result.kept += 1;
+          taskDetail(`保留 ${row.url}（仍被 ${references.length} 处内容引用）`);
           continue;
         }
         // 先移入回收站而不是直接删盘，给误判留恢复窗口
         const out = await deleteAttachment(row.id, { force: true });
-        if (out.ok) result.trashed += 1;
-        else result.kept += 1;
+        if (out.ok) {
+          result.trashed += 1;
+          taskDetail(`移入回收站 ${row.url}`);
+        } else {
+          result.kept += 1;
+          taskDetail(`处理失败保留 ${row.url}${out.error ? `：${out.error}` : ''}`);
+        }
       } catch (err) {
         console.error('[attachment-cleanup] 清理孤儿附件失败:', row.url, err);
         result.kept += 1;
+        taskDetail(`异常保留 ${row.url}：${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
@@ -119,6 +127,7 @@ export function startAttachmentScheduler(): void {
     handler: async () => {
       const retentionHours = await resolveTrashRetentionHours();
       const result = await purgeTrashedAttachments(retentionHours);
+      if (result.scanned === 0) taskDetail(`回收站里没有超过保留期（${retentionHours} 小时）的附件`);
       if (result.scanned > 0) {
         console.log(
           `[Scheduler] 回收站清理：扫描 ${result.scanned} 个，永久删除 ${result.purged} 个，自动恢复 ${result.restored} 个，豁免跳过 ${result.skipped} 个，失败 ${result.failed} 个`
@@ -136,6 +145,7 @@ export function startAttachmentScheduler(): void {
     source: 'system',
     handler: async () => {
       const result = await retryFailedDeletes(DELETE_RETRY_LIMIT);
+      if (result.scanned === 0) taskDetail('没有到期待重试的删除失败记录');
       if (result.failed > 0) {
         console.warn(
           `[Scheduler] 附件删除重试：到期 ${result.scanned} 个，成功 ${result.purged} 个，仍失败 ${result.failed} 个`
@@ -153,6 +163,7 @@ export function startAttachmentScheduler(): void {
     source: 'system',
     handler: async () => {
       const removed = await cleanupStaleChunkSessions();
+      if (removed === 0) taskDetail('没有超过 6 小时仍未完成的分片会话');
       return { removed };
     },
   });
@@ -165,6 +176,7 @@ export function startAttachmentScheduler(): void {
     source: 'system',
     handler: async () => {
       const result = await cleanupPendingAttachments();
+      if (result.scanned === 0) taskDetail('没有残留的 pending 上传记录');
       if (result.revived > 0 || result.removed > 0) {
         console.log(
           `[Scheduler] pending 附件清理：扫描 ${result.scanned} 个，复活 ${result.revived} 个，删除 ${result.removed} 个，失败 ${result.failed} 个`
@@ -182,7 +194,11 @@ export function startAttachmentScheduler(): void {
     // 启动即校准一次：首次部署 / 计数器缺失时不用等到次日
     runOnStart: true,
     source: 'system',
-    handler: async () => recalibrateStorageUsage(),
+    handler: async () => {
+      const result = await recalibrateStorageUsage();
+      taskDetail(`按附件记录重算已用存储：${result.usedBytes} 字节`);
+      return result;
+    },
   });
 
   // 引用索引：首次启动（或恢复备份后）自动做一次全量重建，完成后置为就绪
@@ -196,8 +212,14 @@ export function startAttachmentScheduler(): void {
     source: 'system',
     handler: async () => {
       const { isReferenceIndexReady, rebuildReferenceIndex } = await import('@/lib/upload/url-index');
-      if (await isReferenceIndexReady()) return { skipped: true };
+      if (await isReferenceIndexReady()) {
+        taskDetail('索引已就绪，本轮跳过重建');
+        return { skipped: true };
+      }
       const result = await rebuildReferenceIndex();
+      taskDetail(
+        `索引未就绪，已重建：文章 ${result.posts} 页面 ${result.pages} 说说 ${result.moments} 评论 ${result.comments}`
+      );
       console.log(
         `[Scheduler] 附件引用索引已重建：文章 ${result.posts} 页面 ${result.pages} 说说 ${result.moments} 评论 ${result.comments}`
       );

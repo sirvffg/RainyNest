@@ -27,6 +27,30 @@ export function isHttpUrl(raw: string | null | undefined): boolean {
   }
 }
 
+/**
+ * 本地 / 内网地址（localhost、127.x、192.168.x 等）。
+ * 站点自己的地址是这类地址时，反链比对永远匹配不到，检测与定时任务应当跳过反链部分。
+ */
+export function isLocalUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const host = new URL(withProtocol(raw.trim())).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** 去掉末尾斜杠、锚点与常见跟踪参数，用于判断「同一个站点」 */
 export function canonicalUrlKey(raw: string | null | undefined): string | null {
   if (!isHttpUrl(raw)) return null;

@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Camera, Images, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import ImageInput from '@/components/admin/ImageInput';
 import Select from '@/components/admin/Select';
+import { slugify } from '@/components/admin/utils';
 
 interface GalleryItem {
   id: string;
@@ -55,8 +57,15 @@ function GalleryContent() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  // 是否手动改过 slug：没改过时跟随标题自动生成
+  const [slugTouched, setSlugTouched] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GalleryItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // 顶部新建按钮渲染到控制台 header 右侧
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHeaderSlot(document.getElementById('console-header-actions'));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -74,14 +83,22 @@ function GalleryContent() {
     load();
   }, [load]);
 
+  // 未手动填写 slug 时根据标题自动生成
+  useEffect(() => {
+    if (slugTouched) return;
+    setForm((f) => ({ ...f, slug: slugify(f.title) }));
+  }, [form.title, slugTouched]);
+
   function openCreate() {
     setEditing(null);
     setForm(emptyForm);
+    setSlugTouched(false);
     setModalOpen(true);
   }
 
   async function openEdit(item: GalleryItem) {
     setEditing(item);
+    setSlugTouched(true);
     setForm({
       title: item.title,
       slug: item.slug,
@@ -123,15 +140,20 @@ function GalleryContent() {
 
   async function handleSave() {
     if (saving) return;
-    if (!form.title.trim() || !form.slug.trim()) {
-      toast('请填写标题与 slug', 'error');
+    if (!form.title.trim()) {
+      toast('请填写相册标题', 'error');
+      return;
+    }
+    const slug = form.slug.trim() || slugify(form.title);
+    if (!slug) {
+      toast('请填写标题或 slug', 'error');
       return;
     }
     setSaving(true);
     try {
       const body = {
         title: form.title,
-        slug: form.slug,
+        slug,
         description: form.description,
         coverImage: form.coverImage,
         status: form.status,
@@ -177,20 +199,22 @@ function GalleryContent() {
   return (
     <div className="space-y-6">
       {/* 页头 */}
-      <div className="flex flex-wrap items-center justify-end gap-3 anim-fade-in-up">
-        <button
-          type="button"
-          onClick={openCreate}
-          className="liquid-btn liquid-btn-sm inline-flex items-center gap-2"
-        >
-          <Plus className="h-4 w-4" />
-          新建相册
-        </button>
-      </div>
+      {headerSlot &&
+        createPortal(
+          <button
+            type="button"
+            onClick={openCreate}
+            className="liquid-btn liquid-btn-sm inline-flex items-center gap-1.5"
+          >
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">新建相册</span>
+          </button>,
+          headerSlot
+        )}
 
       {/* 列表 */}
       {loading ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           {[0, 1, 2].map((i) => (
             <div key={i} className="rounded-lg border border-line bg-bg p-3">
               <div className="skeleton aspect-video w-full" />
@@ -205,11 +229,11 @@ function GalleryContent() {
           <p className="mt-3 text-sm">还没有相册 点击右上角新建</p>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 stagger">
+        <div className="stagger grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           {list.map((item) => (
             <div
               key={item.id}
-              className="group overflow-hidden rounded-lg border border-line bg-bg transition-all duration-300 hover:-translate-y-0.5 hover:shadow-md"
+              className="group flex flex-col overflow-hidden rounded-lg border border-line bg-bg transition-all duration-300 hover:-translate-y-0.5 hover:shadow-md"
             >
               <Link href={`/console/gallery/${encodeURIComponent(item.slug)}/edit`} className="block overflow-hidden bg-bg-secondary">
                 {item.coverImage ? (
@@ -225,9 +249,9 @@ function GalleryContent() {
                   </div>
                 )}
               </Link>
-              <div className="p-4">
+              <div className="flex flex-1 flex-col p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="truncate font-semibold">{item.title}</h3>
+                  <h3 className="min-w-0 truncate font-semibold">{item.title}</h3>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
                       item.status === 'PUBLISHED' ? 'bg-emerald-50 text-emerald-600' : 'bg-bg-secondary text-fg-muted'
@@ -237,7 +261,7 @@ function GalleryContent() {
                   </span>
                 </div>
                 <p className="mt-1.5 line-clamp-1 text-xs text-fg-muted">{item.description || '暂无描述'}</p>
-                <div className="mt-3 flex items-center justify-between">
+                <div className="mt-auto flex items-center justify-between gap-2 pt-3">
                   <span className="inline-flex items-center gap-1 text-xs text-fg-muted">
                     <Images className="h-3.5 w-3.5" />
                     {item.photoCount} 张照片
@@ -314,12 +338,16 @@ function GalleryContent() {
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm text-fg-muted">Slug *</label>
+              <label className="text-sm text-fg-muted">Slug</label>
               <input
                 type="text"
                 value={form.slug}
-                onChange={(e) => setForm((f) => ({ ...f, slug: e.target.value }))}
-                placeholder="album-slug"
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setSlugTouched(value.trim().length > 0);
+                  setForm((f) => ({ ...f, slug: value }));
+                }}
+                placeholder="留空自动生成"
                 className={inputClass}
               />
             </div>

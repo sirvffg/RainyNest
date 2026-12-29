@@ -62,7 +62,7 @@ function empty(ip: string, internal = false): IpLocation {
   };
 }
 
-function isInternalIp(ip: string): boolean {
+export function isInternalIp(ip: string): boolean {
   if (ip === '::1' || ip === '::' || ip.startsWith('fe80') || ip.startsWith('fc') || ip.startsWith('fd')) {
     return true;
   }

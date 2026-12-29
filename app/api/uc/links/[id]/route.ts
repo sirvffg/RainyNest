@@ -1,4 +1,4 @@
-// app/api/uc/links/[id]/route.ts — 个人中心：维护自己的友链（只允许改名称 / 地址 / 图标 / 描述）
+// app/api/uc/links/[id]/route.ts — 个人中心：维护自己的友链（名称 / 地址 / 图标 / 描述 / 友链页面 / 订阅地址）
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
@@ -18,6 +18,10 @@ const schema = z.object({
   url: z.string().max(300).optional(),
   logo: z.string().max(2048).optional().nullable(),
   description: z.string().max(500).optional().nullable(),
+  // 友链页面：申请人站点上放置本站链接的页面，检测反链用
+  backlinkScanUrl: z.string().max(2048).optional().nullable(),
+  // RSS / Atom 订阅地址
+  rssUrl: z.string().max(2048).optional().nullable(),
 });
 
 export async function PATCH(req: NextRequest, { params }: Ctx) {
@@ -57,8 +61,29 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
 
   // 地址变化时同步反链检测页（原本就是站点地址的情况）并重置检测结果
   const urlChanged = nextUrl !== existing.url;
-  const backlinkScanUrl =
+  const fallbackScanUrl =
     urlChanged && existing.backlinkScanUrl === existing.url ? nextUrl : existing.backlinkScanUrl;
+
+  const nextBacklinkScanUrl =
+    data.backlinkScanUrl === undefined
+      ? fallbackScanUrl
+      : data.backlinkScanUrl?.trim()
+        ? normalizeHttpUrl(data.backlinkScanUrl)
+        : null;
+  if (data.backlinkScanUrl?.trim() && !nextBacklinkScanUrl) {
+    return NextResponse.json({ error: '友链页面地址格式不正确' }, { status: 400 });
+  }
+  const backlinkChanged = (nextBacklinkScanUrl ?? null) !== (existing.backlinkScanUrl ?? null);
+
+  const nextRssUrl =
+    data.rssUrl === undefined
+      ? existing.rssUrl
+      : data.rssUrl?.trim()
+        ? normalizeHttpUrl(data.rssUrl)
+        : null;
+  if (data.rssUrl?.trim() && !nextRssUrl) {
+    return NextResponse.json({ error: '订阅地址格式不正确' }, { status: 400 });
+  }
 
   const link = await db.link.update({
     where: { id },
@@ -67,14 +92,16 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       url: nextUrl,
       logo: nextLogo,
       description: data.description === undefined ? existing.description : data.description?.trim() || null,
-      backlinkScanUrl,
-      ...(urlChanged
+      backlinkScanUrl: nextBacklinkScanUrl,
+      rssUrl: nextRssUrl,
+      ...(urlChanged || backlinkChanged
         ? {
-            checkState: 'UNKNOWN',
-            checkStatusCode: null,
-            checkFinalUrl: null,
-            checkError: null,
-            checkedAt: null,
+            checkState: urlChanged ? 'UNKNOWN' : existing.checkState,
+            checkStatusCode: urlChanged ? null : existing.checkStatusCode,
+            checkFinalUrl: urlChanged ? null : existing.checkFinalUrl,
+            checkError: urlChanged ? null : existing.checkError,
+            checkedAt: urlChanged ? null : existing.checkedAt,
+            // 友链页面变了要重新检测反链
             backlinkState: 'NOT_CONFIGURED',
             backlinkMatchedUrl: null,
             backlinkCheckedAt: null,

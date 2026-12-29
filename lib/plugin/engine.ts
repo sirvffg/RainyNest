@@ -6,7 +6,8 @@ import { db } from '../prisma';
 import { analytics } from '../analytics';
 import { getSiteSetting } from '../site';
 import { getPluginDb } from '../plugin-db';
-import { listTasks, registerTask, unregisterTasksBySource } from '../scheduler';
+import { listTasks, registerTask, unregisterTasksBySource, type RegisterTaskOptions } from '../scheduler';
+import { taskDetail } from '../scheduler/log';
 import { ensurePluginConfigFile, getPluginConfigStore, getPluginJsonStore } from './json-store';
 import { createPluginEmojiApi } from './emoji-api';
 import { createPluginIpApi } from './ip-api';
@@ -142,10 +143,13 @@ function lazyPluginDb(slug: string): unknown {
 // 为单个插件生成定时任务 API（注册来源固定为 plugin:<slug>，重载时按来源清理）
 function createPluginScheduler(pluginSlug: string): import('./types').PluginContext['scheduler'] {
   const source = `plugin:${pluginSlug}`;
-  return {
-    register: (options) => registerTask({ ...options, source }),
+  const api = {
+    register: (options: RegisterTaskOptions) => registerTask({ ...options, source }),
     list: () => listTasks(),
+    // 任务执行中追加一条明细：写进该插件任务当天的日志（不在任务执行里调用时无副作用）
+    log: (line: string) => taskDetail(line),
   };
+  return api as import('./types').PluginContext['scheduler'];
 }
 
 // 扫描 + 加载所有插件

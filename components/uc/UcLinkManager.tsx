@@ -14,6 +14,10 @@ export interface UcLinkItem {
   status: string;
   backlinkState: string;
   checkState: string;
+  /** 友链页面：自己站点上放置本站链接的页面（反链检测用） */
+  backlinkScanUrl: string | null;
+  /** RSS / Atom 订阅地址 */
+  rssUrl: string | null;
 }
 
 const inputClass =
@@ -28,7 +32,14 @@ const STATE_TEXT: Record<string, string> = {
 export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkItem[] }) {
   const [links, setLinks] = useState(initialLinks);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState({ name: '', url: '', logo: '', description: '' });
+  const [form, setForm] = useState({
+    name: '',
+    url: '',
+    logo: '',
+    description: '',
+    backlinkScanUrl: '',
+    rssUrl: '',
+  });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
@@ -39,6 +50,8 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
       url: link.url,
       logo: link.logo ?? '',
       description: link.description ?? '',
+      backlinkScanUrl: link.backlinkScanUrl ?? '',
+      rssUrl: link.rssUrl ?? '',
     });
     setMessage(null);
   }
@@ -56,6 +69,8 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
           url: form.url.trim(),
           logo: form.logo.trim() || null,
           description: form.description.trim() || null,
+          backlinkScanUrl: form.backlinkScanUrl.trim() || null,
+          rssUrl: form.rssUrl.trim() || null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -69,6 +84,8 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
                 url: form.url.trim(),
                 logo: form.logo.trim() || null,
                 description: form.description.trim() || null,
+                backlinkScanUrl: form.backlinkScanUrl.trim() || null,
+                rssUrl: form.rssUrl.trim() || null,
               }
             : item
         )
@@ -86,7 +103,7 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
     <div className="space-y-5">
       <header className="anim-fade-in-up">
         <h1 className="text-xl font-bold">友链管理</h1>
-        <p className="mt-1 text-sm text-fg-muted">这里是你申请并通过审核的友链 可以直接修改站点名称 地址 图标与描述</p>
+        <p className="mt-1 text-sm text-fg-muted">这里是你申请并通过审核的友链 可以直接修改站点名称 地址 图标 描述 友链页面与订阅地址</p>
       </header>
 
       {message && (
@@ -183,6 +200,18 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
                     onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
                     placeholder="一句话介绍（可选）"
                     maxLength={500}
+                    className={inputClass}
+                  />
+                  <input
+                    value={form.backlinkScanUrl}
+                    onChange={(e) => setForm((f) => ({ ...f, backlinkScanUrl: e.target.value }))}
+                    placeholder="友链页面 您站上放置本站链接的地址（可选）"
+                    className={inputClass}
+                  />
+                  <input
+                    value={form.rssUrl}
+                    onChange={(e) => setForm((f) => ({ ...f, rssUrl: e.target.value }))}
+                    placeholder="RSS 订阅地址（可选 留空自动发现）"
                     className={inputClass}
                   />
                   <div className="sm:col-span-2 flex justify-end">

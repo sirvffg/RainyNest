@@ -18,6 +18,22 @@ export const DEFAULT_DISCOVER_PATHS = [
 /** 默认值文本（后台第一次打开时的内容） */
 export const DEFAULT_DISCOVER_PATHS_TEXT = DEFAULT_DISCOVER_PATHS.join('\n');
 
+/** 自动发现 RSS / Atom 订阅时的候选路径（对方首页没有 <link rel="alternate"> 时按顺序尝试） */
+export const DEFAULT_FEED_PATHS = [
+  '/feed',
+  '/rss',
+  '/rss.xml',
+  '/atom.xml',
+  '/feed.xml',
+  '/index.xml',
+  '/feed/',
+  '/rss/',
+  '/blog/feed',
+  '/posts/index.xml',
+];
+
+export const DEFAULT_FEED_PATHS_TEXT = DEFAULT_FEED_PATHS.join('\n');
+
 /** 路径数量上限：防止一个站点被请求太多路径 */
 export const MAX_DISCOVER_PATHS = 30;
 

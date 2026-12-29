@@ -31,7 +31,21 @@ export async function generateMetadata(): Promise<Metadata> {
       siteName: site?.title || 'RainyNest',
       url,
     },
-    icons: site?.favicon ? { icon: site.favicon } : undefined,
+    alternates: {
+      types: {
+        'application/rss+xml': [{ url: `${url}/rss.xml`, title: `${site?.title || 'RainyNest'} RSS` }],
+        'application/atom+xml': [{ url: `${url}/atom.xml`, title: `${site?.title || 'RainyNest'} Atom` }],
+      },
+    },
+    // 站点图标统一走 /favicon.webp：内联 data URI 阅读器 CSP 不认，本地 /uploads/favicon.* 也归一到固定地址
+    icons: site?.favicon
+      ? {
+          icon:
+            site.favicon.startsWith('data:') || site.favicon.startsWith('/uploads/favicon.')
+              ? '/favicon.webp'
+              : site.favicon,
+        }
+      : undefined,
   };
 }
 

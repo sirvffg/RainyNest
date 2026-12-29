@@ -7,6 +7,7 @@
 //   data/plugins-json   插件 JSON 数据
 //   data/upload-chunks  分片上传临时目录
 //   data/cache          主题模板等编译缓存
+//   data/logs           定时任务运行日志（只保留一天）
 //   data/backups        站点备份（可用 BACKUP_DIR 单独指定到其他磁盘）
 // 扩展代码（scripts/plugins、scripts/themes）不属于可变数据，仍留在代码目录。
 // 部署契约：Docker 只挂 /app/data 一个卷，Node 直连只需搬走/备份这一个目录。
@@ -57,6 +58,16 @@ export function cacheRoot(): string {
 /** 主题模板运行时编译缓存 */
 export function themeTemplatesDir(): string {
   return path.join(cacheRoot(), 'theme-templates');
+}
+
+/** 运行日志根目录（目前只有定时任务使用） */
+export function logsRoot(): string {
+  return path.join(dataRoot(), 'logs');
+}
+
+/** 定时任务日志目录：每个任务按天一个文件 */
+export function schedulerLogsDir(): string {
+  return path.join(logsRoot(), 'scheduler');
 }
 
 /** 备份目录：BACKUP_DIR 优先（建议指向与数据根不同的磁盘），默认数据根下 */

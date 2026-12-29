@@ -9,6 +9,7 @@ import { isMailChannelEnabled } from '@/lib/notify/inbox';
 import { sendVerificationCode, verifyCode } from '@/lib/verification';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { validateEmailPolicy } from '@/lib/email-policy';
+import { syncLinkContactForUser } from '@/lib/link/contact';
 import {
   hasCanonicalEmailConflict,
   isEmailTaken,
@@ -144,5 +145,7 @@ export async function PUT(req: NextRequest) {
     where: { id: userId },
     data: { email, emailVerified: verifiedAt },
   });
+  // 已关联归属的友链自动跟随新邮箱
+  void syncLinkContactForUser(userId);
   return NextResponse.json({ ok: true, email, emailVerified: verifiedAt.toISOString() });
 }

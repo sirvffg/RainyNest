@@ -4,7 +4,13 @@ import 'server-only';
 import type { ComponentType, ReactNode } from 'react';
 import { bootPlugins, getLoadedPlugins, fireExtensionPoint, collectPluginDefinitions } from './engine';
 import type { ResolvedDefinition } from './engine';
-import type { CommentFieldDef, ListItemOperationDef } from './types';
+import type {
+  CommentFieldDef,
+  ListItemOperationDef,
+  UserContentItemDef,
+  UserContentQuery,
+  UserContentSectionDef,
+} from './types';
 
 // 按当前登录用户权限过滤后台扩展点定义
 // 规则：用户权限含 '*' 全部通过；定义未声明 permissions（或空数组）视为公开；
@@ -334,6 +340,64 @@ export async function collectTabs(point: TabPoint, permissions?: string[]): Prom
       }
     }
     return tabs;
+  } catch {
+    return [];
+  }
+}
+
+// ── 用户详情「内容」分块（插件提交的内容）──
+// 插件声明 userContentSection 后，宿主在用户详情「内容」的系统六类之后追加同名分块
+export interface ResolvedContentSection {
+  pluginSlug: string;
+  /** 全局唯一键：`插件slug:插件内key` */
+  key: string;
+  label: string;
+  count: (userId: string) => Promise<number>;
+  list: (query: UserContentQuery) => Promise<{ items: UserContentItemDef[]; total: number }>;
+}
+
+export async function collectUserContentSections(
+  permissions?: string[]
+): Promise<ResolvedContentSection[]> {
+  try {
+    const defs = filterIfNeeded(await collectPluginDefinitions('userContentSection'), permissions);
+    const out: ResolvedContentSection[] = [];
+    for (const { pluginSlug, def } of defs) {
+      const d = def as Partial<UserContentSectionDef> | null | undefined;
+      if (!d || typeof d.key !== 'string' || !d.key.trim()) continue;
+      if (typeof d.label !== 'string' || !d.label.trim()) continue;
+      if (typeof d.count !== 'function' || typeof d.list !== 'function') {
+        console.error(`[Plugin] ${pluginSlug} userContentSection ${d.key} 缺少 count/list，已跳过`);
+        continue;
+      }
+      const key = `${pluginSlug}:${d.key.trim()}`;
+      // 同插件内 key 重复只保留第一个
+      if (out.some((section) => section.key === key)) continue;
+      const rawCount = d.count;
+      const rawList = d.list;
+      out.push({
+        pluginSlug,
+        key,
+        label: d.label.trim(),
+        // 数量异常按 0 处理：该分块不展示，不影响系统六类内容
+        count: async (userId) => {
+          try {
+            const value = Number(await rawCount(userId));
+            return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+          } catch (err) {
+            console.error(`[Plugin] ${pluginSlug} ${key} count failed:`, err);
+            return 0;
+          }
+        },
+        list: async (query) => {
+          const result = await rawList(query);
+          const items = Array.isArray(result?.items) ? result.items : [];
+          const total = Number(result?.total);
+          return { items, total: Number.isFinite(total) ? Math.max(0, Math.floor(total)) : items.length };
+        },
+      });
+    }
+    return out;
   } catch {
     return [];
   }

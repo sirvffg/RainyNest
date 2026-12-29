@@ -11,9 +11,34 @@ import { normalizeEmail, resolveUserIdByEmail, isUsernameTaken } from '@/lib/use
 import { grantLinkOwnerRole } from './owner-role';
 import { discoverBacklinkPage } from './backlink';
 import { parseDiscoverPaths } from './discover-paths';
+import { resolveBacklinkSiteUrl } from './verify';
 import type { SiteSetting } from '@prisma/client';
 import { normalizePhone } from '@/lib/sms';
 import { canonicalUrlKey, normalizeHttpUrl } from './url';
+import { renderRichText } from '@/lib/markdown/comment';
+
+/**
+ * 渲染友链申请条款：支持变量替换 + Markdown / HTML。
+ * 可用变量：{站点名称} {站点地址} {友链页} {站长邮箱}（站长邮箱取「站长」账号邮箱，未设置时回退站点联系邮箱）
+ * 开关关闭或内容为空时返回 null（前台不展示条款，直接显示表单）
+ */
+export async function renderApplyTerms(site: SiteSetting): Promise<string | null> {
+  if (!site.linkApplyTermsEnabled) return null;
+  const raw = site.linkApplyTerms?.trim() || '';
+  if (!raw) return null;
+
+  const owner = await getSiteOwnerContact();
+  const base = (site.url || '').replace(/\/+$/, '');
+  const vars: Record<string, string> = {
+    '{站点名称}': site.title || '',
+    '{站点地址}': base,
+    '{友链页}': base ? `${base}/links` : '',
+    '{站长邮箱}': owner.email || site.email || '',
+  };
+  let text = raw;
+  for (const [key, value] of Object.entries(vars)) text = text.split(key).join(value);
+  return renderRichText(text);
+}
 
 export const APPLICATION_STATUS = {
   PENDING: 'PENDING',
@@ -270,7 +295,7 @@ async function generateOwnerUsername(email: string): Promise<string> {
  * 审核通过时为申请人绑定站点账号：
  * - 已有账号（同邮箱）→ 直接绑定并追加「友链管理」角色
  * - 没有账号 → 自动建号（访客 + 友链管理），邮件告知账号与初始密码
- * 仅在开启「申请需要登录」或「申请需要验证联系方式」时生效
+ * 仅在开启「申请需要登录」或「申请需要验证联系方式」时生效；「审核通过自动建号」关闭时只绑定已有账号
  */
 async function resolveApplicationOwner(
   application: { name: string; email: string | null; emailVerified: boolean; applicantUserId?: string | null },
@@ -300,15 +325,30 @@ async function resolveApplicationOwner(
     return existingId;
   }
 
-  const username = await generateOwnerUsername(email);
+  // 只有强制验证联系方式（邮箱可信）且「审核通过自动建号」开启时才新建账号
+  if (!requiresContactVerification(site) || !site.linkApplyAutoCreateAccount) return null;
+  return createLinkOwnerAccount({ email, displayName: application.name, emailVerified: application.emailVerified });
+}
+
+/**
+ * 为友链归属创建站点账号（访客 + 友链管理），并邮件告知账号与初始密码。
+ * 邮件通道未开启时静默跳过通知；返回新用户 id，失败返回 null。
+ */
+export async function createLinkOwnerAccount(input: {
+  email: string;
+  displayName?: string | null;
+  emailVerified?: boolean;
+}): Promise<string | null> {
+  const site = await getSiteSetting();
+  const username = await generateOwnerUsername(input.email);
   const password = randomBytes(9).toString('base64url');
   try {
     const user = await db.user.create({
       data: {
         username,
-        displayName: shorten(application.name, 50) ?? username,
-        email,
-        emailVerified: application.emailVerified ? new Date() : null,
+        displayName: shorten(input.displayName, 50) ?? username,
+        email: input.email,
+        emailVerified: input.emailVerified ? new Date() : null,
         passwordHash: await bcrypt.hash(password, 10),
         bio: '通过友链申请自动创建的账号',
       },
@@ -334,7 +374,7 @@ async function resolveApplicationOwner(
           password,
           loginUrl,
         });
-        await sendMail(email, { ...rendered, scene: 'link-account-created' });
+        await sendMail(input.email, { ...rendered, scene: 'link-account-created' });
       })().catch(() => undefined);
     }
     return user.id;
@@ -408,7 +448,7 @@ export async function approveLinkApplication(
     void (async () => {
       try {
         if (!site.linkVerifyDiscoverBacklink) return;
-        const found = await discoverBacklinkPage(link.url, site.url, {
+        const found = await discoverBacklinkPage(link.url, resolveBacklinkSiteUrl(site), {
           deadline: Date.now() + 20_000,
           maxCandidates: 8,
           timeoutMs: 5000,

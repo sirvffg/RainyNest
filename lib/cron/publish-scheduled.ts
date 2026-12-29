@@ -1,6 +1,7 @@
 // lib/cron/publish-scheduled.ts — 定时发布：把到点的 SCHEDULED 文章改为 PUBLISHED
 import { revalidatePath } from 'next/cache';
 import { db } from '../prisma';
+import { taskDetail } from '../scheduler/log';
 
 export async function publishScheduledPosts(): Promise<number> {
   const now = new Date();
@@ -12,7 +13,10 @@ export async function publishScheduledPosts(): Promise<number> {
     },
     select: { id: true, slug: true },
   });
-  if (due.length === 0) return 0;
+  if (due.length === 0) {
+    taskDetail('本轮没有到点的定时文章');
+    return 0;
+  }
 
   await db.post.updateMany({
     where: { id: { in: due.map((p) => p.id) }, status: 'SCHEDULED' },
@@ -30,5 +34,6 @@ export async function publishScheduledPosts(): Promise<number> {
   }
 
   console.log(`[Cron] ✓ 定时发布 ${due.length} 篇文章：${due.map((p) => p.slug).join(', ')}`);
+  for (const post of due) taskDetail(`发布文章 /blog/${post.slug}（id ${post.id}）`);
   return due.length;
 }

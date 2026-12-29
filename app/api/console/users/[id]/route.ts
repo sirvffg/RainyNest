@@ -12,6 +12,7 @@ import { revokeAllSessions } from '@/lib/session-store';
 import { clearUserLoginFailures } from '@/lib/login-guard';
 import { isPlaceholderEmail, normalizeEmail } from '@/lib/user-lookup';
 import bcrypt from 'bcryptjs';
+import { syncLinkContactForUser } from '@/lib/link/contact';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -261,6 +262,10 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     }
     if (input.password || (input.status && input.status !== 'ENABLED')) {
       await revokeAllSessions(id);
+    }
+    // 邮箱 / 手机被管理员改动后，同步到其归属友链的联系方式
+    if (data.email !== undefined || data.phone !== undefined) {
+      void syncLinkContactForUser(id);
     }
     return NextResponse.json(user);
   } catch (err) {

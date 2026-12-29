@@ -17,19 +17,13 @@ import {
 } from '@/lib/social-oauth-store';
 import { serializeProfileSnapshot } from '@/lib/identity-profile';
 import { invalidateUserAvatarCache } from '@/lib/avatar';
+import { getSiteSetting } from '@/lib/site';
+import { resolveSiteOrigin } from '@/lib/site-origin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 type Params = { params: Promise<{ slug: string; key: string }> };
-
-function resolveOrigin(req: NextRequest): string {
-  const env = process.env.AUTH_URL || process.env.NEXTAUTH_URL;
-  if (env) return env.replace(/\/+$/, '');
-  const proto = req.headers.get('x-forwarded-proto') || req.nextUrl.protocol.replace(':', '');
-  const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || req.nextUrl.host;
-  return `${proto}://${host}`;
-}
 
 export async function GET(req: NextRequest, { params }: Params) {
   const { slug, key } = await params;
@@ -83,7 +77,8 @@ export async function GET(req: NextRequest, { params }: Params) {
   if (!provider || provider.group !== 'oauth2') return fail('plugin_invalid', bindMode);
   if (!provider.enabled || !provider.ready) return fail('plugin_unavailable', bindMode);
 
-  const redirectUri = `${resolveOrigin(req)}/api/auth/plugin/${slug}/${key}/callback`;
+  const site = await getSiteSetting();
+  const redirectUri = `${resolveSiteOrigin(req, site.url)}/api/auth/plugin/${slug}/${key}/callback`;
   const extraParams: Record<string, string> = {};
   query.forEach((value, name) => {
     if (name !== 'state' && name !== 'code') extraParams[name] = value;

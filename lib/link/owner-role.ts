@@ -60,3 +60,15 @@ export async function grantLinkOwnerRole(userId: string): Promise<void> {
     create: { userId, roleId: role.id },
   });
 }
+
+/**
+ * 收回「友链管理」角色：仅当该用户名下已没有任何友链时执行。
+ * 用于换绑好友链归属后清理原账号，还有其它友链则保留权限。
+ */
+export async function revokeLinkOwnerRoleIfUnused(userId: string): Promise<void> {
+  const remaining = await db.link.count({ where: { ownerUserId: userId } });
+  if (remaining > 0) return;
+  const role = await db.role.findUnique({ where: { name: LINK_OWNER_ROLE }, select: { id: true } });
+  if (!role) return;
+  await db.userRole.deleteMany({ where: { userId, roleId: role.id } });
+}

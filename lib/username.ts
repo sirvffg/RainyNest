@@ -2,6 +2,7 @@
 // 站点所有关联（文章 / 页面 / 评论 / 会话）都通过 userId 外键，改用户名只需更新 User 表
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
+import { taskDetail } from '@/lib/scheduler/log';
 
 export const USERNAME_RE = /^[\u4e00-\u9fffA-Za-z0-9_-]{3,20}$/;
 
@@ -98,9 +99,23 @@ export async function renameUser(id: string, rawUsername: string): Promise<Renam
 export async function pruneUsernameHistory(): Promise<{ removed: number; keepDays: number }> {
   const site = await getSiteSetting();
   const keepDays = Number(site.usernameHistoryKeepDays ?? 10);
-  if (!Number.isFinite(keepDays) || keepDays <= 0) return { removed: 0, keepDays: 0 };
+  if (!Number.isFinite(keepDays) || keepDays <= 0) {
+    taskDetail('站点设置为永久保留旧用户名，本轮不清理');
+    return { removed: 0, keepDays: 0 };
+  }
 
   const cutoff = new Date(Date.now() - keepDays * 24 * 60 * 60 * 1000);
+  const stale = await db.usernameHistory.findMany({
+    where: { changedAt: { lt: cutoff } },
+    orderBy: { changedAt: 'asc' },
+    select: { username: true, changedAt: true },
+    take: 30,
+  });
   const result = await db.usernameHistory.deleteMany({ where: { changedAt: { lt: cutoff } } });
+  for (const row of stale) {
+    taskDetail(`删除旧用户名 ${row.username}（改于 ${row.changedAt.toLocaleDateString('zh-CN')}，保留期 ${keepDays} 天）`);
+  }
+  if (result.count > stale.length) taskDetail(`… 本轮共删除 ${result.count} 条`);
+  if (stale.length === 0) taskDetail(`没有超过保留期（${keepDays} 天）的旧用户名`);
   return { removed: result.count, keepDays };
 }

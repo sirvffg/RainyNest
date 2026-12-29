@@ -32,7 +32,11 @@ export async function GET(req: NextRequest) {
 
   const list = await db.link.findMany({
     where,
-    include: { group: { select: { id: true, name: true } } },
+    include: {
+      group: { select: { id: true, name: true } },
+      // 归属账号：后台卡片显示已关联用户名
+      owner: { select: { id: true, username: true } },
+    },
     orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
   });
   return NextResponse.json({ list });

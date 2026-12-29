@@ -1,7 +1,7 @@
 'use client';
 
 // components/admin/link/LinkBadge.tsx — 友链徽章（仿 Halo 链接卡片：图标 + 名称 + 地址 + 状态行）
-import { Activity, ExternalLink, Globe, Link2, Mail, Pencil, Star, Trash2 } from 'lucide-react';
+import { Activity, ExternalLink, Globe, Link2, Mail, Pencil, Star, Trash2, UserRound } from 'lucide-react';
 
 export interface LinkBadgeData {
   id: string;
@@ -18,6 +18,8 @@ export interface LinkBadgeData {
   backlinkState: string;
   /** 精选友链 */
   featured?: boolean;
+  /** 归属账号：已关联时显示用户名 */
+  owner?: { id: string; username: string } | null;
 }
 
 interface Props {
@@ -27,6 +29,12 @@ interface Props {
   onToggle?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
+  /** 未关联账号时点击：打开绑定 / 新建用户弹窗 */
+  onBindOwner?: () => void;
+  /** 已关联账号时点击用户名：查看用户 / 换绑 */
+  onOwnerClick?: () => void;
+  /** 点击反链状态：单独检测这条友链 */
+  onVerify?: () => void;
 }
 
 function accessMeta(link: LinkBadgeData) {
@@ -51,7 +59,17 @@ function backlinkMeta(link: LinkBadgeData) {
   return { label: '反链待检', className: 'text-fg-muted', title: '尚未检测反链' };
 }
 
-export default function LinkBadge({ link, selectMode, selected, onToggle, onEdit, onDelete }: Props) {
+export default function LinkBadge({
+  link,
+  selectMode,
+  selected,
+  onToggle,
+  onEdit,
+  onDelete,
+  onBindOwner,
+  onOwnerClick,
+  onVerify,
+}: Props) {
   const access = accessMeta(link);
   const backlink = backlinkMeta(link);
 
@@ -122,17 +140,71 @@ export default function LinkBadge({ link, selectMode, selected, onToggle, onEdit
           <Activity className="h-3 w-3 opacity-80" />
           {access.label}
         </span>
-        {backlink && (
-          <span className={`inline-flex items-center gap-1 ${backlink.className}`} title={backlink.title}>
-            <Link2 className="h-3 w-3 opacity-80" />
-            {backlink.label}
-          </span>
-        )}
+        {backlink &&
+          (!selectMode && onVerify ? (
+            <button
+              type="button"
+              title={`${backlink.title} 点击立即检测这条友链`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onVerify();
+              }}
+              className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-all duration-200 hover:bg-bg active:scale-95 ${backlink.className}`}
+            >
+              <Link2 className="h-3 w-3 opacity-80" />
+              {backlink.label}
+            </button>
+          ) : (
+            <span className={`inline-flex items-center gap-1 ${backlink.className}`} title={backlink.title}>
+              <Link2 className="h-3 w-3 opacity-80" />
+              {backlink.label}
+            </span>
+          ))}
         {link.contact && (
           <span className="inline-flex min-w-0 items-center gap-1 text-fg-muted" title={`联系方式：${link.contact}`}>
             <Mail className="h-3 w-3 shrink-0 opacity-80" />
             <span className="max-w-[9rem] truncate">{link.contact}</span>
           </span>
+        )}
+        {link.owner ? (
+          !selectMode && onOwnerClick ? (
+            <button
+              type="button"
+              title={`已关联账号：${link.owner.username} 点击查看或换绑`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOwnerClick();
+              }}
+              className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-fg-muted transition-all duration-200 hover:bg-bg hover:text-primary active:scale-95"
+            >
+              <UserRound className="h-3 w-3 shrink-0 opacity-80" />
+              <span className="max-w-[7rem] truncate">{link.owner.username}</span>
+            </button>
+          ) : (
+            <span
+              className="inline-flex min-w-0 items-center gap-1 text-fg-muted"
+              title={`已关联账号：${link.owner.username}`}
+            >
+              <UserRound className="h-3 w-3 shrink-0 opacity-80" />
+              <span className="max-w-[7rem] truncate">{link.owner.username}</span>
+            </span>
+          )
+        ) : (
+          !selectMode &&
+          onBindOwner && (
+            <button
+              type="button"
+              title="未关联账号 点击绑定已有用户或用联系方式新建"
+              onClick={(e) => {
+                e.stopPropagation();
+                onBindOwner();
+              }}
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-fg-muted transition-all duration-200 hover:bg-bg hover:text-primary active:scale-95"
+            >
+              <UserRound className="h-3 w-3 opacity-80" />
+              未关联
+            </button>
+          )
         )}
         {!selectMode && (
           <span className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">

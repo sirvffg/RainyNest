@@ -195,6 +195,9 @@ function FeedsContent() {
 
   const activeSource = useMemo(() => sources.find((source) => source.id === sourceId) ?? null, [sourceId, sources]);
 
+  // 「全部订阅」始终显示所有来源合计（sources 不随选中来源收缩），counts.total 只代表当前来源
+  const allTotal = useMemo(() => sources.reduce((sum, source) => sum + source.total, 0), [sources]);
+
   const tabs: { key: Filter; label: string; count: number }[] = [
     { key: 'all', label: '全部', count: counts.total },
     { key: 'unread', label: '未读', count: counts.unread },
@@ -253,7 +256,7 @@ function FeedsContent() {
               }`}
             >
               <span className="truncate">全部订阅</span>
-              <span className="text-[11px] tabular-nums">{counts.total}</span>
+              <span className="text-[11px] tabular-nums">{allTotal}</span>
             </button>
             {sources.map((source) => (
               <button

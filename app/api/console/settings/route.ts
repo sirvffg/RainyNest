@@ -130,11 +130,13 @@ const settingSchema = z
     enableWikiLink: z.boolean().optional(),
     enableEmailProtection: z.boolean().optional(),
     linkPageTitle: z.string().max(50).optional(),
+    linkPageSubtitle: z.string().max(100).optional(),
     linkApplicationEnabled: z.boolean().optional(),
     linkApplicationCapacity: z.number().int().min(1).max(10000).optional(),
     linkSelfSubmissionEnabled: z.boolean().optional(),
     linkApplyRequireLogin: z.boolean().optional(),
     linkApplyRequireContact: z.boolean().optional(),
+    linkApplyAutoCreateAccount: z.boolean().optional(),
     linkApplicationNotify: z.boolean().optional(),
     linkNotifyApplicantOnApprove: z.boolean().optional(),
     linkNotifyApplicantOnReject: z.boolean().optional(),
@@ -142,6 +144,7 @@ const settingSchema = z
     linkVerifyIntervalHours: z.number().int().min(1).max(720).optional(),
     linkVerifyMaxPerRun: z.number().int().min(1).max(500).optional(),
     linkVerifyCheckBacklink: z.boolean().optional(),
+    linkBacklinkSiteUrl: z.string().max(500).optional().nullable(),
     linkVerifyCheckReachable: z.boolean().optional(),
     linkVerifyDiscoverBacklink: z.boolean().optional(),
     linkDiscoverPaths: z.string().max(2000).optional(),
@@ -149,6 +152,7 @@ const settingSchema = z
     linkRssIntervalHours: z.number().int().min(1).max(720).optional(),
     linkRssMaxPerRun: z.number().int().min(1).max(500).optional(),
     linkRssPublic: z.boolean().optional(),
+    linkFeedDiscoverPaths: z.string().max(2000).optional(),
     linkCommentApplyEnabled: z.boolean().optional(),
     linkCommentsEnabled: z.boolean().optional(),
     captchaEnabled: z.boolean().optional(),
@@ -255,6 +259,9 @@ const settingSchema = z
     registerAgreementTitle: z.string().max(100).optional().nullable(),
     registerAgreementContent: z.string().max(20000).optional().nullable(),
     linkApplyPhoneField: z.enum(['hidden', 'optional', 'required']).optional(),
+    linkApplyTermsEnabled: z.boolean().optional(),
+    linkApplyTerms: z.string().max(20000).optional().nullable(),
+    linkApplyMode: z.enum(['page', 'modal']).optional(),
     primaryColor: z.string().optional().nullable(),
     ipSource: z.enum(['auto', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'direct', 'custom']).optional(),
     ipCustomHeader: z.string().max(100).optional().nullable(),
@@ -358,6 +365,12 @@ export async function PUT(req: NextRequest) {
       const value = data[key];
       if (value === undefined) continue;
       if (value === null || (typeof value === 'string' && value.trim() === '')) delete data[key];
+    }
+
+    // 友链自动建号跟随「申请需要验证联系方式」：未开启联系方式验证时不允许保留建号
+    if (data.linkApplyRequireContact === false) data.linkApplyAutoCreateAccount = false;
+    else if (data.linkApplyRequireContact === true && data.linkApplyAutoCreateAccount === undefined) {
+      data.linkApplyAutoCreateAccount = true;
     }
 
     // 自定义上传扩展名：规范化去重，非法/危险后缀直接拒绝

@@ -5,7 +5,7 @@
   "description": "RainyNest 博客系统 — Next.js 15 + Prisma + SQLite，插件/主题可扩展",
   "scripts": {
     "predev": "node scripts/ensure-extensions.js && node scripts/generate-theme-registry.js && node scripts/sync-momark.js && node scripts/sync-monaco.js",
-    "dev": "next dev",
+    "dev": "node scripts/dev.js",
     "prebuild": "node scripts/ensure-extensions.js && node scripts/generate-theme-registry.js && node scripts/sync-momark.js && node scripts/sync-monaco.js",
     "build": "next build --turbopack",
     "prestart": "node scripts/ensure-extensions.js && node scripts/generate-theme-registry.js && node scripts/sync-momark.js && node scripts/sync-monaco.js",
@@ -82,7 +82,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@rainynest/plugin-types": "^0.14.0",
+    "@rainynest/plugin-types": "^0.15.0",
     "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.15.0",

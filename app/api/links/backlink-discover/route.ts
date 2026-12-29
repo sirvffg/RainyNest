@@ -8,6 +8,7 @@ import { getSiteSetting } from '@/lib/site';
 import { normalizeHttpUrl } from '@/lib/link/url';
 import { discoverBacklinkPage } from '@/lib/link/backlink';
 import { parseDiscoverPaths } from '@/lib/link/discover-paths';
+import { resolveBacklinkSiteUrl } from '@/lib/link/verify';
 import { UnsafeUrlError } from '@/lib/link/safe-fetch';
 
 export async function POST(req: NextRequest) {
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
   const site = await getSiteSetting();
   try {
     // 手动点一次可以多等一会：慢站点单页就要 10 秒以上（首页 + 候选页两跳）
-    const found = await discoverBacklinkPage(url, site.url, {
+    const found = await discoverBacklinkPage(url, resolveBacklinkSiteUrl(site), {
       deadline: Date.now() + 35_000,
       maxCandidates: 8,
       timeoutMs: 15_000,

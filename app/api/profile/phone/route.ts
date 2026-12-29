@@ -10,6 +10,7 @@ import { normalizePhone } from '@/lib/sms';
 import { sendVerificationCode, verifyCode } from '@/lib/verification';
 import { isRateLimited } from '@/lib/comment/rate-limit';
 import { requireStepUp } from '@/lib/step-up';
+import { syncLinkContactForUser } from '@/lib/link/contact';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -91,5 +92,7 @@ export async function PUT(req: NextRequest) {
     where: { id: userId },
     data: { phone, phoneVerified: new Date() },
   });
+  // 已关联归属的友链自动跟随新手机号（有邮箱时仍以邮箱为准）
+  void syncLinkContactForUser(userId);
   return NextResponse.json({ ok: true, phone });
 }

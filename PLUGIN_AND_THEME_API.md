@@ -266,6 +266,7 @@ interface PluginJsonStore {
 | `postListItemOperation` / `pageListItemOperation` / `commentListItemOperation` / `replyListItemOperation` / `pluginListItemOperation` / `themeListItemOperation` / `attachmentListItemOperation` / `backupListItemOperation` | `ListItemOperationDef[]` | 后台各列表的每行操作按钮 |
 | `postListItemField` / `pageListItemField` / `pluginListItemField` | `ListItemFieldDef[]` | 后台列表追加列 |
 | `pluginDetailTab` / `themeListTab` / `attachmentSelectorTab` / `pluginInstallTab` / `backupTab` / `userDetailTab` | `TabDef[]` | 后台详情页 Tab |
+| `userContentSection` | `UserContentSectionDef[]` | 后台用户详情「内容」分块：插件提交的内容（收藏 / 投稿等）排在系统六类之后，数量与分页由宿主渲染 |
 | `customAdminRoutes` | `(AdminRouteDef \| AdminNestedNavDef)[]` | 后台自定义页面（自动挂到 `/console/plugin-ext/<slug>/...`）；可用 `parent` 塞进侧栏嵌套折叠项，或用 `AdminNestedNavDef` 自建嵌套项 |
 | `customFrontendRoutes` | `FrontendRouteDef[]` | 前台自定义页面 |
 | `customUcRoutes` | `UcRouteDef[]` | 个人中心自定义页面（`/uc/p/<slug>/<path>`，按权限点控制） |
