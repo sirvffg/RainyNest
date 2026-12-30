@@ -6,6 +6,8 @@ import { ArrowLeft, ArrowRight, CloudRain, User } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import { resolveUserAvatar } from '@/lib/avatar';
 import PhotoLightbox from '@/components/gallery/PhotoLightbox';
+import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 import {
   resolveSystemTemplate,
   type MomentTemplateProps,
@@ -51,12 +53,12 @@ export default async function MomentDetailPage({ params }: Props) {
     images: string | null;
     createdAt: Date;
     status: string;
-    user: { id: string; displayName: string; avatar: string | null };
+    user: { id: string; displayName: string; avatar: string | null; siteOwner: boolean };
   } | null = null;
   try {
     moment = await db.moment.findUnique({
       where: { id },
-      include: { user: { select: { id: true, displayName: true, avatar: true } } },
+      include: { user: { select: { id: true, displayName: true, avatar: true, siteOwner: true } } },
     });
   } catch { /* 数据库未就绪 */ }
 
@@ -142,7 +144,10 @@ export default async function MomentDetailPage({ params }: Props) {
             </span>
           )}
           <div className="min-w-0">
-            <p className="text-sm font-semibold leading-tight">{moment.user.displayName}</p>
+            <p className="flex items-center gap-1 text-sm font-semibold leading-tight">
+              {moment.user.displayName}
+              {moment.user.siteOwner && <SiteOwnerBadge />}
+            </p>
             <time dateTime={moment.createdAt.toISOString()} className="text-xs text-fg-muted">
               {moment.createdAt.toLocaleString('zh-CN', {
                 year: 'numeric',
@@ -155,10 +160,11 @@ export default async function MomentDetailPage({ params }: Props) {
           </div>
         </div>
 
-        {/* 正文 */}
-        <p className="mt-4 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-          {moment.content}
-        </p>
+        {/* 正文（Markdown 渲染） */}
+        <MarkdownRenderer
+          content={moment.content}
+          className="mt-4 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+        />
 
         {/* 图片预览 */}
         {lightboxNode}

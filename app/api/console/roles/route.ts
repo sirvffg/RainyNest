@@ -5,6 +5,7 @@ import { db } from '@/lib/prisma';
 import { requirePermission } from '@/lib/api-auth';
 import { getPluginPermissionMap } from '@/lib/plugin/manifest';
 import { ensureLinkOwnerRole } from '@/lib/link/owner-role';
+import { ensureCorePermissions } from '@/lib/permission/bootstrap';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,8 @@ export async function GET() {
 
   // 内置「友链管理」角色按需创建，保证角色页能直接分配
   await ensureLinkOwnerRole().catch(() => undefined);
+  // 补齐代码已校验但老库缺注册的权限点，并按内置矩阵授予对应角色
+  await ensureCorePermissions().catch(() => undefined);
 
   const [list, permissions, templates] = await Promise.all([
     db.role.findMany({

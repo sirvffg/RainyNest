@@ -63,6 +63,8 @@ export interface TemplatePost {
 export interface TemplateMenuItem {
   name: string;
   url: string;
+  /** 子菜单（后台菜单里归入父级的条目） */
+  children?: TemplateMenuItem[];
 }
 
 // ── 各页面模板 Props 契约 ───────────────────────────────────────
@@ -242,7 +244,7 @@ export interface TemplateMoment {
   content: string;
   images: string[];
   createdAt: Date;
-  user: { displayName: string; avatar: string | null };
+  user: { displayName: string; avatar: string | null; siteOwner?: boolean };
 }
 
 /** 友链 */

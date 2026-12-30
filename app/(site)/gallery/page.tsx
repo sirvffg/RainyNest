@@ -9,11 +9,19 @@ export const revalidate = 300;
 export default async function GalleryListPage() {
   let galleries: GalleryCardData[] = [];
   try {
-    galleries = await db.gallery.findMany({
+    const rows = await db.gallery.findMany({
       where: { status: 'PUBLISHED' },
       orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { photos: true } } },
+      include: {
+        _count: { select: { photos: true } },
+        photos: { take: 1, orderBy: { createdAt: 'asc' }, select: { url: true } },
+      },
     });
+    // 没设封面时回退到第一张照片
+    galleries = rows.map(({ photos, ...g }) => ({
+      ...g,
+      coverImage: g.coverImage || photos[0]?.url || null,
+    }));
   } catch { /* 数据库未就绪 */ }
 
   const listNode =

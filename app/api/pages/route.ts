@@ -2,7 +2,9 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
+import type { Prisma } from '@prisma/client';
 import { requireSession, requirePermission } from '@/lib/api-auth';
+import { viewScope } from '@/lib/permission/scope';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
@@ -10,10 +12,18 @@ import { resolveUserAvatars } from '@/lib/avatar';
 
 export async function GET() {
   const session = await requireSession();
-  // 未登录只能看已发布
+  // 未登录只能看已发布；登录后按「查看全部 / 查看自己」决定能看到哪些页面
+  const scope = viewScope(session, 'page');
+  const where: Prisma.PageWhereInput = !session
+    ? { status: 'PUBLISHED' }
+    : scope === 'all'
+      ? {}
+      : scope === 'own'
+        ? { authorId: session.user.id }
+        : { status: 'PUBLISHED' };
   // 按创建时间倒序自动排列，不再使用手动排序权重
   const list = await db.page.findMany({
-    where: session ? {} : { status: 'PUBLISHED' },
+    where,
     orderBy: { createdAt: 'desc' },
     include: { author: { select: { id: true, username: true, displayName: true, avatar: true } } },
   });

@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import type { Prisma } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { canEditResource, viewScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { removeContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
@@ -20,11 +21,7 @@ type Ctx = { params: Promise<{ id: string }> };
 
 const UC_STATUS = ['DRAFT', 'PENDING_REVIEW', 'PUBLISHED'] as const;
 
-async function findOwnPost(id: string, userId: string) {
-  return db.post.findFirst({ where: { id, authorId: userId } });
-}
-
-// 详情：只能看自己的文章（含草稿 / 待审核）
+// 详情：查看全部可读任意文章（含草稿 / 待审核），查看自己只能读自己的
 export async function GET(_req: NextRequest, { params }: Ctx) {
   const session = await auth();
   if (!session?.user?.id) {
@@ -33,7 +30,10 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
 
   const post = await db.post.findFirst({
-    where: { id, authorId: session.user.id },
+    where: {
+      id,
+      ...(viewScope(session, 'post') === 'all' ? {} : { authorId: session.user.id }),
+    },
     include: {
       tags: { include: { tag: true } },
       category: true,
@@ -62,13 +62,13 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (!session?.user?.id) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
   }
-  if (!hasPermission(session, 'post:update')) {
-    return NextResponse.json({ error: '没有编辑文章的权限' }, { status: 403 });
-  }
 
   const { id } = await params;
-  const existing = await findOwnPost(id, session.user.id);
+  const existing = await db.post.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
+  if (!canEditResource(session, 'post', existing.authorId)) {
+    return NextResponse.json({ error: '没有编辑该文章的权限' }, { status: 403 });
+  }
 
   const canPublish = hasPermission(session, 'post:publish');
   if (existing.status === 'PUBLISHED' && !canPublish) {
@@ -186,19 +186,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
 }
 
-// 删除：只能删自己的文章；需要编辑或删除权限
+// 删除：能编辑该文章即可删除（编辑自己只能删自己的）
 export async function DELETE(_req: NextRequest, { params }: Ctx) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
   }
-  if (!hasPermission(session, 'post:update') && !hasPermission(session, 'post:delete')) {
-    return NextResponse.json({ error: '没有删除文章的权限' }, { status: 403 });
-  }
 
   const { id } = await params;
-  const existing = await findOwnPost(id, session.user.id);
+  const existing = await db.post.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
+  if (!canEditResource(session, 'post', existing.authorId)) {
+    return NextResponse.json({ error: '没有删除该文章的权限' }, { status: 403 });
+  }
 
   try {
     await fireExtensionPoint('beforeDeletePost', id);

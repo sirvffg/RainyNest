@@ -30,6 +30,7 @@ import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import Toggle from '@/components/admin/Toggle';
 import FullscreenLoading from '@/components/admin/FullscreenLoading';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 import { ProviderIcon } from '@/app/console/users/auth-providers/icons';
 import type { ProviderKey } from '@/app/console/users/auth-providers/meta';
 
@@ -286,18 +287,7 @@ function statusBadge(status: string) {
   return { text: '已禁用', cls: 'bg-bg-secondary text-fg-muted' };
 }
 
-/** 站长标签：全站仅一位，用于区分站长通知的接收人 */
-function OwnerBadge() {
-  return (
-    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
-      <Crown className="h-3 w-3" />
-      站长
-    </span>
-  );
-}
-
-export default function UsersPage() {
-  return (
+export default function UsersPage() {  return (
     <ToastProvider>
       <UsersContent />
     </ToastProvider>
@@ -1195,7 +1185,7 @@ function UsersContent() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <p className="truncate font-medium">{user.displayName || user.username}</p>
-                                {user.siteOwner && <OwnerBadge />}
+                                {user.siteOwner && <SiteOwnerBadge />}
                               </div>
                               <p className="truncate text-xs text-fg-muted">@{user.username}</p>
                             </div>
@@ -1378,7 +1368,7 @@ function UsersContent() {
                     {detailData?.user.displayName || detailUser.displayName || detailUser.username}
                   </span>
                   <span className="truncate text-xs text-fg-muted">@{detailUser.username}</span>
-                  {detailData?.user.siteOwner && <OwnerBadge />}
+                  {detailData?.user.siteOwner && <SiteOwnerBadge />}
                   <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge(detailData?.user.status ?? detailUser.status).cls}`}>
                     {statusBadge(detailData?.user.status ?? detailUser.status).text}
                   </span>

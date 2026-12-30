@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { requireSession, requirePermission, hasPermission, slugify } from '@/lib/api-auth';
+import { viewScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
@@ -23,10 +24,12 @@ export async function GET(req: NextRequest) {
   const page = Math.max(1, parseInt(sp.get('page') || '1', 10) || 1);
   const size = Math.min(100, Math.max(1, parseInt(sp.get('size') || '10', 10) || 10));
 
-  // 未登录只能看已发布；登录后可按 status 筛选（含草稿）
+  // 未登录与没有查看权限的账号只能看已发布；查看自己时只返回自己创作的文章
+  const scope = viewScope(session, 'post');
   return listPosts({
     keyword,
-    status: session ? status : 'PUBLISHED',
+    status: session && scope !== 'none' ? status : 'PUBLISHED',
+    authorId: session && scope === 'own' ? session.user.id : undefined,
     page,
     size,
     permissions: session?.user?.permissions,
@@ -36,11 +39,13 @@ export async function GET(req: NextRequest) {
 async function listPosts(opts: {
   keyword: string;
   status: string;
+  authorId?: string;
   page: number;
   size: number;
   permissions?: string[];
 }) {
   const where: Prisma.PostWhereInput = {};
+  if (opts.authorId) where.authorId = opts.authorId;
   if (opts.status && opts.status !== 'ALL') where.status = opts.status;
   if (opts.keyword) {
     where.OR = [

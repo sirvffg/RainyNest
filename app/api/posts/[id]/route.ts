@@ -3,7 +3,8 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
-import { requireSession, requirePermission, hasPermission, slugify } from '@/lib/api-auth';
+import { requireSession, hasPermission, slugify } from '@/lib/api-auth';
+import { canEditResource } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
@@ -85,12 +86,15 @@ async function upsertTags(names: string[]): Promise<string[]> {
 }
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('post:update');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.post.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
+  if (!canEditResource(session, 'post', existing.authorId)) {
+    return NextResponse.json({ error: '没有编辑该文章的权限' }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -233,15 +237,18 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
 // 删除（PostTag 由 onDelete: Cascade 级联删除）
 export async function DELETE(_req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('post:delete');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.post.findUnique({
     where: { id },
-    select: { id: true, content: true, coverImage: true },
+    select: { id: true, authorId: true, content: true, coverImage: true },
   });
   if (!existing) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
+  if (!canEditResource(session, 'post', existing.authorId)) {
+    return NextResponse.json({ error: '没有删除该文章的权限' }, { status: 403 });
+  }
 
   try {
     await fireExtensionPoint('beforeDeletePost', id);

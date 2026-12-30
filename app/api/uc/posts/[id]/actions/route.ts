@@ -1,9 +1,10 @@
 // app/api/uc/posts/[id]/actions/route.ts — 个人中心文章动作：提交审核 / 发布 / 撤回为草稿
-// 每种动作都在服务端单独校验：提交审核=post:update，发布/撤回=post:publish，且只能操作自己的文章
+// 每种动作都在服务端单独校验：提交审核需要编辑范围，发布/撤回=post:publish，且必须能编辑该文章
 import { NextResponse, type NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { canEditResource } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { createInAppNotification, getSiteOwnerContact } from '@/lib/notify';
 
@@ -27,13 +28,13 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: '未知操作' }, { status: 400 });
   }
 
-  const post = await db.post.findFirst({ where: { id, authorId: session.user.id } });
+  const post = await db.post.findUnique({ where: { id } });
   if (!post) return NextResponse.json({ error: '文章不存在' }, { status: 404 });
+  if (!canEditResource(session, 'post', post.authorId)) {
+    return NextResponse.json({ error: '没有操作该文章的权限' }, { status: 403 });
+  }
 
   if (action === 'submit') {
-    if (!hasPermission(session, 'post:update')) {
-      return NextResponse.json({ error: '没有提交审核的权限' }, { status: 403 });
-    }
     if (post.status === 'PUBLISHED') {
       return NextResponse.json({ error: '已发布文章无需提交审核' }, { status: 400 });
     }

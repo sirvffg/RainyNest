@@ -1,8 +1,8 @@
 // app/api/console/system/scheduler/stream/route.ts — 定时任务实时快照（SSE）
 // 每 2 秒推送一次调度器任务列表与心跳状态；单连接最长 30 分钟，客户端自动重连。
-// 鉴权与 /console 页面网关一致：管理员或持有 console:login 权限的用户才可读取。
+// 鉴权：需要 scheduler:manage 权限。
 import { NextResponse } from 'next/server';
-import { hasPermission, requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { getSchedulerStatus, listTasks } from '@/lib/scheduler';
 
 export const runtime = 'nodejs';
@@ -14,15 +14,8 @@ const INTERVAL_MS = 2 * 1000;
 const MAX_DURATION_MS = 30 * 60 * 1000;
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
-  const allowed =
-    (session.user.roles || []).includes('administrator') || hasPermission(session, 'console:login');
-  if (!allowed) {
-    return NextResponse.json({ error: '没有访问后台的权限' }, { status: 403 });
-  }
+  const check = await requirePermission('scheduler:manage');
+  if (check) return check;
 
   const encoder = new TextEncoder();
   // 由 start 内部赋值，cancel 时调用以释放定时器

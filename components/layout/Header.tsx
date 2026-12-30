@@ -3,13 +3,15 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Search, Menu as MenuIcon, X, CloudRain } from 'lucide-react';
+import { Search, Menu as MenuIcon, X, CloudRain, ChevronDown } from 'lucide-react';
 import UserMenu from './UserMenu';
 import MobileNav from './MobileNav';
 
 export interface NavItem {
   name: string;
   url: string;
+  /** 子菜单（后台菜单里归入父级的条目） */
+  children?: NavItem[];
 }
 
 // 插件 injectHeaderAction 注入的顶栏按钮（仅渲染带 href 的项）
@@ -50,6 +52,42 @@ export default function Header({
         {/* 桌面导航 */}
         <nav className="hidden md:flex items-center gap-1">
           {menus.map((item) => {
+            if (item.children && item.children.length > 0) {
+              const active =
+                pathname === item.url || item.children.some((c) => c.url === pathname);
+              return (
+                <div key={item.url} className="group relative">
+                  <Link
+                    href={item.url}
+                    className={`flex items-center gap-1 px-3 py-1.5 rounded text-sm transition-all duration-200 active:scale-95 hover:bg-bg-secondary ${
+                      active ? 'text-primary font-medium bg-bg-secondary' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    {item.name}
+                    <ChevronDown className="h-3.5 w-3.5 transition-transform duration-200 group-hover:rotate-180" />
+                  </Link>
+                  {/* 下拉子菜单 */}
+                  <div className="invisible absolute left-0 top-full z-10 w-max min-w-[9rem] translate-y-1 pt-2 opacity-0 transition-all duration-200 group-focus-within:visible group-focus-within:translate-y-0 group-focus-within:opacity-100 group-hover:visible group-hover:translate-y-0 group-hover:opacity-100">
+                    <div className="rounded-lg border border-line bg-bg p-1 shadow-xl">
+                      {item.children.map((child) => {
+                        const childActive = pathname === child.url;
+                        return (
+                          <Link
+                            key={child.url}
+                            href={child.url}
+                            className={`block whitespace-nowrap rounded px-3 py-1.5 text-sm transition-all duration-200 active:scale-[0.98] hover:bg-bg-secondary ${
+                              childActive ? 'text-primary font-medium' : 'text-fg-muted hover:text-fg'
+                            }`}
+                          >
+                            {child.name}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
             const active = pathname === item.url;
             return (
               <Link

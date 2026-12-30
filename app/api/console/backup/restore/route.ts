@@ -1,4 +1,4 @@
-// app/api/console/backup/restore/route.ts — 从 .db / 备份 zip 恢复（仅管理员）
+// app/api/console/backup/restore/route.ts — 从 .db / 备份 zip 恢复（需 backup:manage 权限）
 // 备份恢复属于专用导入流程（不走统一上传接口），也不设固定大小上限：
 // 请求体流式落临时文件后解析，避免整包驻留内存；磁盘空间不足会直接报错。
 import { NextResponse, NextRequest } from 'next/server';
@@ -8,7 +8,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { requireSession } from '@/lib/api-auth';
+import { requireSession, hasPermission } from '@/lib/api-auth';
 import { BACKUP_DIR, restoreFromFile, restoreFromUpload } from '@/lib/backup';
 
 export const runtime = 'nodejs';
@@ -26,9 +26,8 @@ export async function POST(req: NextRequest) {
   if (!session?.user) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
   }
-  const perms = session.user.permissions || [];
-  if (!perms.includes('*')) {
-    return NextResponse.json({ error: '只有管理员可以恢复备份' }, { status: 403 });
+  if (!hasPermission(session, 'backup:manage')) {
+    return NextResponse.json({ error: '没有备份与恢复的权限' }, { status: 403 });
   }
 
   await mkdir(BACKUP_DIR, { recursive: true });

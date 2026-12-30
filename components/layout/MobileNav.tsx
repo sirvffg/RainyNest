@@ -28,16 +28,34 @@ export default function MobileNav({
   return (
     <nav className="md:hidden border-t border-line bg-bg px-4 py-2 anim-scale-in">
       {menus.map((item) => (
-        <Link
-          key={item.url}
-          href={item.url}
-          onClick={onClose}
-          className={`block px-3 py-2.5 rounded text-sm transition-colors duration-200 ${
-            pathname === item.url ? 'text-primary bg-bg-secondary font-medium' : 'text-fg-muted'
-          }`}
-        >
-          {item.name}
-        </Link>
+        <div key={item.url}>
+          <Link
+            href={item.url}
+            onClick={onClose}
+            className={`block px-3 py-2.5 rounded text-sm transition-colors duration-200 ${
+              pathname === item.url ? 'text-primary bg-bg-secondary font-medium' : 'text-fg-muted'
+            }`}
+          >
+            {item.name}
+          </Link>
+          {/* 子菜单：缩进展示，与桌面端下拉内容一致 */}
+          {item.children && item.children.length > 0 && (
+            <div className="ml-3 border-l border-line pl-2">
+              {item.children.map((child) => (
+                <Link
+                  key={child.url}
+                  href={child.url}
+                  onClick={onClose}
+                  className={`block px-3 py-2 rounded text-sm transition-colors duration-200 ${
+                    pathname === child.url ? 'text-primary bg-bg-secondary font-medium' : 'text-fg-muted'
+                  }`}
+                >
+                  {child.name}
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
       ))}
 
       {/* 插件顶栏按钮（移动端收入菜单） */}

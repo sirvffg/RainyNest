@@ -2,7 +2,7 @@
 // scope=frontend（PageView）/ console（ConsoleView），分页 + 全字段模糊搜索
 // 搜索覆盖：路径、IP、归属地、User-Agent、来源，以及用户名 / 昵称命中的用户
 import { NextResponse } from 'next/server';
-import { requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { analytics } from '@/lib/analytics';
 
@@ -23,10 +23,8 @@ interface RawVisit {
 }
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  const check = await requirePermission('stats:view');
+  if (check) return check;
 
   const url = new URL(req.url);
   const scope = url.searchParams.get('scope') === 'console' ? 'console' : 'frontend';

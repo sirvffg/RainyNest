@@ -11,11 +11,18 @@ export async function GET() {
   const session = await requireSession();
   const list = await db.gallery.findMany({
     where: session ? {} : { status: 'PUBLISHED' },
-    include: { _count: { select: { photos: true } } },
+    include: {
+      _count: { select: { photos: true } },
+      photos: { take: 1, orderBy: { createdAt: 'asc' }, select: { url: true } },
+    },
     orderBy: { createdAt: 'desc' },
   });
   return NextResponse.json({
-    list: list.map(({ _count, ...g }) => ({ ...g, photoCount: _count.photos })),
+    list: list.map(({ _count, photos, ...g }) => ({
+      ...g,
+      coverImage: g.coverImage || photos[0]?.url || null,
+      photoCount: _count.photos,
+    })),
   });
 }
 
@@ -55,11 +62,14 @@ export async function POST(req: NextRequest) {
   }
 
   const { photos, ...fields } = parsed.data;
+  // 未指定封面时自动取第一张照片
+  const coverImage = fields.coverImage?.trim() ? fields.coverImage : photos?.[0]?.url ?? null;
 
   try {
     const gallery = await db.gallery.create({
       data: {
         ...fields,
+        coverImage,
         photos: { create: (photos || []).map((p) => ({ url: p.url, title: p.title ?? null, width: p.width ?? null, height: p.height ?? null })) },
       },
       include: { photos: true },

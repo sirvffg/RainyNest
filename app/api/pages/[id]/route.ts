@@ -3,7 +3,8 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
-import { requirePermission } from '@/lib/api-auth';
+import { requireSession } from '@/lib/api-auth';
+import { canEditResource, viewScope } from '@/lib/permission/scope';
 import { findPageMenuRefs } from '@/lib/menu-refs';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
@@ -14,6 +15,14 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const page = await db.page.findUnique({ where: { id } });
   if (!page) return NextResponse.json({ error: '页面不存在' }, { status: 404 });
+
+  // 草稿只有「查看全部」或「查看自己且是自己创建的」账号能读
+  if (page.status !== 'PUBLISHED') {
+    const session = await requireSession();
+    const scope = viewScope(session, 'page');
+    const allowed = scope === 'all' || (scope === 'own' && page.authorId === session?.user?.id);
+    if (!allowed) return NextResponse.json({ error: '页面不存在' }, { status: 404 });
+  }
   return NextResponse.json(page);
 }
 
@@ -28,12 +37,15 @@ const putSchema = z.object({
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('page:update');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.page.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '页面不存在' }, { status: 404 });
+  if (!canEditResource(session, 'page', existing.authorId)) {
+    return NextResponse.json({ error: '没有编辑该页面的权限' }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -69,12 +81,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 }
 
 export async function DELETE(req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('page:delete');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.page.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '页面不存在' }, { status: 404 });
+  if (!canEditResource(session, 'page', existing.authorId)) {
+    return NextResponse.json({ error: '没有删除该页面的权限' }, { status: 403 });
+  }
 
   // ?menus=delete 时一并清理菜单里指向该页面的项，否则菜单会留下死链
   const refs = req.nextUrl.searchParams.get('menus') === 'delete'

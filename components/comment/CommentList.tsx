@@ -27,6 +27,7 @@ import { commentPlainText } from '@/lib/comment/text';
 import CommentForm from './CommentForm';
 import CommentEditor, { type CommentEditorHandle } from './CommentEditor';
 import { copyText, formatDateTime, parseUa, timeAgo } from './utils';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 
 const UPVOTED_KEY = 'rn-comment-upvoted';
 
@@ -370,6 +371,7 @@ function CommentItem({
               <span className="max-w-full break-all text-sm font-semibold">{comment.author.name}</span>
             )}
 
+            {comment.author.siteOwner && <SiteOwnerBadge />}
             {comment.hidden && (config.showPrivateBadge || viewer.canManage) && (
               <Badge icon={Lock}>私密</Badge>
             )}

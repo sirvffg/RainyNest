@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { editScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import PostEditor, { type PostEditorInitial } from '@/components/admin/PostEditor';
 import UcForbidden from '@/components/uc/UcForbidden';
@@ -14,16 +15,18 @@ export const dynamic = 'force-dynamic';
 export default async function UcEditPostPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const session = await auth();
-  // 编辑文章必须拥有编辑权限，前端隐藏之外服务端再拦一次
-  if (!hasPermission(session, 'post:update')) {
-    return <UcForbidden title="无法编辑文章" message="当前账号没有编辑文章的权限。" permission="post:update" />;
+  // 编辑文章必须拥有编辑范围，前端隐藏之外服务端再拦一次
+  const scope = editScope(session, 'post');
+  if (scope === 'none') {
+    return <UcForbidden title="无法编辑文章" message="当前账号没有编辑文章的权限。" permission="post:edit:own" />;
   }
   const canPublish = hasPermission(session, 'post:publish');
 
   let initial: PostEditorInitial | null = null;
   if (session?.user?.id) {
     const post = await db.post.findFirst({
-      where: { id, authorId: session.user.id },
+      // 编辑全部可打开任意文章，编辑自己只能打开自己的
+      where: { id, ...(scope === 'all' ? {} : { authorId: session.user.id }) },
       include: { tags: { include: { tag: true } } },
     });
     if (post) {

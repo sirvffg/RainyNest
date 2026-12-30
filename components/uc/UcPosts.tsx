@@ -50,7 +50,17 @@ const TABS = [
 const BTN =
   'inline-flex items-center gap-1 rounded border border-line px-2.5 py-1.5 text-xs transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-60';
 
-export default function UcPosts({ canPublish }: { canPublish: boolean }) {
+export default function UcPosts({
+  canPublish,
+  canCreate = true,
+  canViewAll = false,
+}: {
+  canPublish: boolean;
+  /** 没有创建权限时不展示新建入口 */
+  canCreate?: boolean;
+  /** 拥有「查看文章（全部）」时列表不再只包含自己 */
+  canViewAll?: boolean;
+}) {
   const [tab, setTab] = useState('');
   const [input, setInput] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -142,18 +152,24 @@ export default function UcPosts({ canPublish }: { canPublish: boolean }) {
     <div className="space-y-4">
       <div className="anim-fade-in-up flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">我的文章</h1>
+          <h1 className="text-xl font-bold">{canViewAll ? '内容管理' : '我的文章'}</h1>
           <p className="mt-1 text-sm text-fg-muted">
-            {canPublish ? '当前角色可直接发布文章' : '保存草稿后提交审核 审核通过后自动发布'}
+            {canViewAll
+              ? '当前角色可查看全部文章'
+              : canPublish
+                ? '当前角色可直接发布文章'
+                : '保存草稿后提交审核 审核通过后自动发布'}
           </p>
         </div>
-        <Link
-          href="/uc/posts/new"
-          className="inline-flex items-center gap-1.5 rounded bg-primary px-3.5 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
-        >
-          <Plus className="h-4 w-4" />
-          新建文章
-        </Link>
+        {canCreate && (
+          <Link
+            href="/uc/posts/new"
+            className="inline-flex items-center gap-1.5 rounded bg-primary px-3.5 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
+          >
+            <Plus className="h-4 w-4" />
+            新建文章
+          </Link>
+        )}
       </div>
 
       {/* 筛选 */}
@@ -209,15 +225,17 @@ export default function UcPosts({ canPublish }: { canPublish: boolean }) {
         <div className="anim-fade-in-up rounded-xl border border-dashed border-line bg-bg p-12 text-center">
           <Inbox className="mx-auto h-10 w-10 text-slate-300" strokeWidth={1.5} />
           <p className="mt-3 text-sm text-fg-muted">
-            {keyword || tab ? '没有符合条件的文章' : '还没有文章 开始你的第一篇创作'}
+            {keyword || tab ? '没有符合条件的文章' : canCreate ? '还没有文章 开始你的第一篇创作' : '还没有文章'}
           </p>
-          <Link
-            href="/uc/posts/new"
-            className="mt-4 inline-flex items-center gap-1.5 rounded bg-primary px-3.5 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
-          >
-            <Plus className="h-4 w-4" />
-            新建文章
-          </Link>
+          {canCreate && (
+            <Link
+              href="/uc/posts/new"
+              className="mt-4 inline-flex items-center gap-1.5 rounded bg-primary px-3.5 py-2 text-sm font-medium text-white transition-all duration-200 hover:bg-primary-hover active:scale-95"
+            >
+              <Plus className="h-4 w-4" />
+              新建文章
+            </Link>
+          )}
         </div>
       ) : (
         <>
@@ -245,7 +263,7 @@ export default function UcPosts({ canPublish }: { canPublish: boolean }) {
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${meta.badge}`}>
+                        <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${meta.badge}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
                           {meta.label}
                         </span>

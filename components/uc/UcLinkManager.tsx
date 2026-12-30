@@ -141,7 +141,7 @@ export default function UcLinkManager({ initialLinks }: { initialLinks: UcLinkIt
                   <p className="inline-flex items-center gap-1.5 text-sm font-medium">
                     <span className="truncate">{link.name}</span>
                     {link.featured && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
                         <Star className="h-2.5 w-2.5 fill-current" />
                         精选
                       </span>

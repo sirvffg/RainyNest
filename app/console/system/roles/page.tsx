@@ -3,7 +3,22 @@
 // app/console/system/roles/page.tsx — 角色管理（列表 / 创建 / 编辑 / 删除 + 权限勾选）
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2, Pencil, Plus, ShieldCheck, Trash2, Users } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  FileText,
+  Loader2,
+  Monitor,
+  Package,
+  Pencil,
+  Plus,
+  Puzzle,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Users,
+  Wrench,
+} from 'lucide-react';
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 
@@ -43,6 +58,61 @@ function isSuperAdminRole(role: RoleItem | null): boolean {
   return role.name === 'administrator' || role.permissions.some((p) => p.permission.name === '*');
 }
 
+/** 权限名前缀 → 资源名：组内再按资源分区，避免所有条目挤在一排 */
+const RESOURCE_LABELS: Record<string, string> = {
+  post: '文章',
+  page: '页面',
+  category: '分类',
+  tag: '标签',
+  moment: '说说',
+  gallery: '相册',
+  link: '友链',
+  feed: '订阅',
+  comment: '评论',
+  guestbook: '留言板',
+  photo: '附件',
+  menu: '菜单',
+  emoji: '表情库',
+  user: '用户',
+  role: '角色',
+  ban: '封禁',
+  settings: '设置',
+  scheduler: '定时任务',
+  plugin: '插件',
+  theme: '主题',
+  tool: '维护工具',
+  stats: '统计',
+  backup: '备份',
+  console: '后台访问',
+};
+
+/** 分组图标：内置组按组名取，插件组统一用 Package */
+const GROUP_ICONS: Record<string, typeof Users> = {
+  内容: FileText,
+  用户: Users,
+  系统: Settings,
+  扩展: Puzzle,
+  工具: Wrench,
+  控制台: Monitor,
+};
+
+/** 内容组资源顺序：文章下紧跟分类标签，其余对齐后台侧栏菜单（评论 留言板 页面 说说 附件 表情库 相册 友链 订阅 菜单） */
+const CONTENT_RESOURCE_ORDER = [
+  'post',
+  'category',
+  'tag',
+  'comment',
+  'guestbook',
+  'page',
+  'moment',
+  'photo',
+  'emoji',
+  'gallery',
+  'link',
+  'feed',
+  'menu',
+];
+
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
 
@@ -77,6 +147,12 @@ function RolesContent() {
     permissionIds: [] as string[],
     templateId: '',
   });
+  // 权限分组折叠状态：默认全部展开
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  function toggleGroup(key: string) {
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -97,7 +173,7 @@ function RolesContent() {
   }, [load]);
 
   // 权限分组：内置权限按 group 分；插件权限按插件单独一组
-  // 组内顺序固定为 config（插件配置）→ page（插件页面）→ 其他动作权限
+  // 组内再按资源（权限名前缀）分区，组内顺序固定为 config（插件配置）→ page（插件页面）→ 其他动作权限
   const permissionGroups = useMemo(() => {
     const groups = new Map<string, { key: string; title: string; pluginSlug: string | null; items: PermissionInfo[] }>();
     permissions.forEach((p) => {
@@ -114,10 +190,35 @@ function RolesContent() {
     const actionOrder = (name: string) => (name.endsWith(':config') ? 0 : name.endsWith(':page') ? 1 : 2);
     return [...groups.values()]
       .sort((a, b) => (a.pluginSlug ? 1 : 0) - (b.pluginSlug ? 1 : 0))
-      .map((g) => ({
-        ...g,
-        items: [...g.items].sort((x, y) => actionOrder(x.name) - actionOrder(y.name) || x.name.localeCompare(y.name)),
-      }));
+      .map((g) => {
+        const items = [...g.items].sort(
+          (x, y) => actionOrder(x.name) - actionOrder(y.name) || x.name.localeCompare(y.name)
+        );
+        const resources: { key: string; label: string; items: PermissionInfo[] }[] = [];
+        items.forEach((p) => {
+          // 插件权限已按插件成组，组内不再按前缀拆散；订阅动态是友链下的独立入口，单独成区
+          const prefix = g.pluginSlug
+            ? 'plugin'
+            : p.name === 'link:view'
+              ? 'feed'
+              : p.name.split(':')[0];
+          let bucket = resources.find((r) => r.key === prefix);
+          if (!bucket) {
+            bucket = { key: prefix, label: RESOURCE_LABELS[prefix] ?? prefix, items: [] };
+            resources.push(bucket);
+          }
+          bucket.items.push(p);
+        });
+        // 内容组按后台侧栏菜单顺序排列，其余组保持权限名顺序
+        if (!g.pluginSlug && g.title === '内容') {
+          const rank = (key: string) => {
+            const index = CONTENT_RESOURCE_ORDER.indexOf(key);
+            return index === -1 ? CONTENT_RESOURCE_ORDER.length : index;
+          };
+          resources.sort((a, b) => rank(a.key) - rank(b.key));
+        }
+        return { ...g, items, resources };
+      });
   }, [permissions]);
 
   function openCreate() {
@@ -403,40 +504,105 @@ function RolesContent() {
                 <span className="text-xs text-fg-muted">已选 {form.permissionIds.length} 项</span>
               )}
             </div>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto rounded border border-line p-3">
+            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1">
               {permissionGroups.length === 0 ? (
                 <p className="py-4 text-center text-xs text-fg-muted">暂无权限数据</p>
               ) : (
-                permissionGroups.map((group) => (
-                  <div key={group.key} className="space-y-2">
-                    <div>
-                      <p className="text-xs font-medium text-fg-muted">{group.title}</p>
-                      {group.pluginSlug && (
-                        <p className="mt-0.5 text-[11px] text-fg-muted/70">由 {group.pluginSlug} 提供</p>
+                permissionGroups.map((group, groupIndex) => {
+                  const locked = isSuperAdminRole(editing);
+                  const Icon = group.pluginSlug ? Package : GROUP_ICONS[group.title] ?? ShieldCheck;
+                  const picked = group.items.filter((p) => form.permissionIds.includes(p.id)).length;
+                  const open = !collapsedGroups[group.key];
+                  return (
+                    <section
+                      key={group.key}
+                      className="anim-fade-in-up overflow-hidden rounded-lg border border-line bg-bg"
+                      style={{ animationDelay: `${groupIndex * 0.02}s` }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.key)}
+                        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors duration-200 hover:bg-bg-secondary/60"
+                      >
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                            {group.title}
+                            {group.pluginSlug && (
+                              <span className="rounded-full border border-line px-1.5 py-0.5 text-[10px] font-normal text-fg-muted">
+                                由 {group.pluginSlug} 提供
+                              </span>
+                            )}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] text-fg-muted">
+                            {picked} / {group.items.length} 项已选
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ${
+                            open ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {open && (
+                        <div className="space-y-3.5 border-t border-line px-3.5 pb-3.5 pt-3">
+                          {group.resources.map((resource) => (
+                            <div key={resource.key} className="space-y-1.5">
+                              {!group.pluginSlug && (
+                                <p className="text-[11px] font-medium tracking-wide text-fg-muted">
+                                  {resource.label}
+                                </p>
+                              )}
+                              <div className="grid gap-1.5 sm:grid-cols-2">
+                                {resource.items.map((p) => {
+                                  const selected = form.permissionIds.includes(p.id);
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      disabled={locked}
+                                      onClick={() => togglePermission(p.id)}
+                                      className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 ${
+                                        selected
+                                          ? 'border-primary/60 bg-primary/5'
+                                          : 'border-line hover:border-fg-muted/50 hover:bg-bg-secondary/40'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all duration-200 ${
+                                          selected
+                                            ? 'border-primary bg-primary text-white'
+                                            : 'border-line bg-bg'
+                                        }`}
+                                      >
+                                        {selected && <Check className="h-3 w-3" strokeWidth={3} />}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span
+                                          className={`block truncate text-xs ${
+                                            selected ? 'text-fg' : 'text-fg-muted'
+                                          }`}
+                                        >
+                                          {p.displayName || p.name}
+                                        </span>
+                                        <span className="block truncate text-[10px] text-fg-muted/60">
+                                          {p.name}
+                                        </span>
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       )}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {group.items.map((p) => {
-                        const selected = form.permissionIds.includes(p.id);
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            disabled={isSuperAdminRole(editing)}
-                            onClick={() => togglePermission(p.id)}
-                            className={`rounded-full border px-3 py-1 text-xs transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 ${
-                              selected
-                                ? 'border-primary bg-primary/10 text-primary'
-                                : 'border-line text-fg-muted hover:border-fg-muted hover:text-fg'
-                            }`}
-                          >
-                            {p.displayName || p.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
+                    </section>
+                  );
+                })
               )}
             </div>
           </div>

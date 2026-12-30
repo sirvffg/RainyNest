@@ -1,5 +1,5 @@
 // app/api/console/bans/route.ts — 封禁管理：封禁 / 解封账号与 IP、审核申诉、给申诉人留言
-// 全部写操作都在服务端校验 user:update 权限（不依赖前端隐藏按钮）
+// 全部写操作都在服务端校验 ban:manage 权限（不依赖前端隐藏按钮）
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
@@ -75,7 +75,7 @@ type Action = z.infer<typeof schema>;
 
 /** 封禁概览：待处理申诉、IP 封禁、被封账号、最近操作日志 */
 export async function GET(req: NextRequest) {
-  const check = await requirePermission('user:update');
+  const check = await requirePermission('ban:manage');
   if (check) return check;
 
   const sp = req.nextUrl.searchParams;
@@ -343,7 +343,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const check = await requirePermission('user:update');
+  const check = await requirePermission('ban:manage');
   if (check) return check;
 
   const session = await auth();

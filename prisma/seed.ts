@@ -4,114 +4,13 @@ import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { DEMO_PAGES } from './seed-pages';
 import { DEFAULT_LINK_GROUPS } from '../lib/link/default-groups';
+import { CORE_PERMISSIONS, CORE_ROLE_PERMISSIONS } from '../lib/permission/registry';
 
 const db = new PrismaClient();
 
-// ═══════════════ 权限清单（资源:动作，只保留代码里真正校验的权限点）═══════════════
-const PERMISSIONS: { name: string; displayName: string; group: string }[] = [
-  // 内容
-  { name: 'post:create', displayName: '创建文章', group: '内容' },
-  { name: 'post:update', displayName: '更新文章', group: '内容' },
-  { name: 'post:delete', displayName: '删除文章', group: '内容' },
-  { name: 'post:publish', displayName: '发布文章（免审核）', group: '内容' },
-  { name: 'post:review', displayName: '审核文章投稿', group: '内容' },
-  { name: 'page:get', displayName: '查看页面（含草稿预览）', group: '内容' },
-  { name: 'page:create', displayName: '创建页面', group: '内容' },
-  { name: 'page:update', displayName: '更新页面', group: '内容' },
-  { name: 'page:delete', displayName: '删除页面', group: '内容' },
-  { name: 'category:create', displayName: '创建分类', group: '内容' },
-  { name: 'category:update', displayName: '更新分类', group: '内容' },
-  { name: 'category:delete', displayName: '删除分类', group: '内容' },
-  { name: 'tag:create', displayName: '创建标签', group: '内容' },
-  { name: 'tag:update', displayName: '更新标签', group: '内容' },
-  { name: 'tag:delete', displayName: '删除标签', group: '内容' },
-  { name: 'moment:create', displayName: '发布说说', group: '内容' },
-  { name: 'moment:update', displayName: '更新说说', group: '内容' },
-  { name: 'moment:delete', displayName: '删除说说', group: '内容' },
-  { name: 'gallery:create', displayName: '创建相册', group: '内容' },
-  { name: 'gallery:update', displayName: '更新相册', group: '内容' },
-  { name: 'gallery:delete', displayName: '删除相册', group: '内容' },
-  { name: 'link:create', displayName: '创建友链', group: '内容' },
-  { name: 'link:update', displayName: '更新友链', group: '内容' },
-  { name: 'link:delete', displayName: '删除友链', group: '内容' },
-  { name: 'link:group:manage', displayName: '管理友链分组', group: '内容' },
-  { name: 'link:import', displayName: '批量导入友链', group: '内容' },
-  { name: 'link:verify', displayName: '检测友链状态', group: '内容' },
-  { name: 'link:application:review', displayName: '审核友链申请', group: '内容' },
-  { name: 'link:self:manage', displayName: '管理自己的友链', group: '内容' },
-  { name: 'comment:approve', displayName: '通过评论', group: '内容' },
-  { name: 'comment:reject', displayName: '拒绝评论', group: '内容' },
-  { name: 'comment:delete', displayName: '删除评论', group: '内容' },
-  { name: 'photo:upload', displayName: '上传图片', group: '内容' },
-  { name: 'photo:delete', displayName: '删除图片', group: '内容' },
-  { name: 'menu:create', displayName: '创建菜单', group: '内容' },
-  { name: 'menu:update', displayName: '更新菜单', group: '内容' },
-  { name: 'menu:delete', displayName: '删除菜单', group: '内容' },
-  { name: 'emoji:manage', displayName: '管理表情库', group: '内容' },
-  // 用户系统
-  { name: 'user:list', displayName: '用户列表', group: '用户' },
-  { name: 'user:create', displayName: '创建用户', group: '用户' },
-  { name: 'user:update', displayName: '更新用户', group: '用户' },
-  { name: 'user:delete', displayName: '删除用户', group: '用户' },
-  { name: 'user:reset-password', displayName: '重置密码', group: '用户' },
-  { name: 'user:assign-role', displayName: '分配角色', group: '用户' },
-  { name: 'role:list', displayName: '角色列表', group: '用户' },
-  { name: 'role:create', displayName: '创建角色', group: '用户' },
-  { name: 'role:update', displayName: '更新角色', group: '用户' },
-  { name: 'role:delete', displayName: '删除角色', group: '用户' },
-  // 系统
-  { name: 'settings:view', displayName: '访问设置界面', group: '系统' },
-  { name: 'settings:update', displayName: '更改设置', group: '系统' },
-  // 扩展
-  { name: 'plugin:install', displayName: '安装插件', group: '扩展' },
-  { name: 'plugin:uninstall', displayName: '卸载插件', group: '扩展' },
-  { name: 'plugin:activate', displayName: '启用插件', group: '扩展' },
-  { name: 'plugin:deactivate', displayName: '禁用插件', group: '扩展' },
-  { name: 'plugin:config', displayName: '插件配置', group: '扩展' },
-  { name: 'theme:install', displayName: '安装主题', group: '扩展' },
-  { name: 'theme:uninstall', displayName: '卸载主题', group: '扩展' },
-  { name: 'theme:config', displayName: '主题配置', group: '扩展' },
-  { name: 'theme:activate', displayName: '激活主题', group: '扩展' },
-  // 工具
-  { name: 'tool:maintenance', displayName: '维护操作（清缓存 重建索引）', group: '工具' },
-  // 控制台
-  { name: 'console:login', displayName: '访问后台', group: '控制台' },
-  { name: 'console:access', displayName: '调用后台接口', group: '控制台' },
-];
-
-// ═══════════════ 内置角色权限矩阵 ═══════════════
-const ROLE_PERMISSIONS: Record<string, string[]> = {
-  editor: [
-    'post:create', 'post:update', 'post:delete',
-    'post:publish', 'post:review',
-    'page:get', 'page:create', 'page:update', 'page:delete',
-    'category:create', 'category:update', 'category:delete',
-    'tag:create', 'tag:update', 'tag:delete',
-    'moment:create', 'moment:update', 'moment:delete',
-    'gallery:create', 'gallery:update', 'gallery:delete',
-    'link:create', 'link:update', 'link:delete',
-    'link:group:manage', 'link:import', 'link:verify', 'link:application:review',
-    'comment:approve', 'comment:reject', 'comment:delete',
-    'photo:upload', 'photo:delete',
-    'menu:create', 'menu:update', 'menu:delete',
-    'emoji:manage',
-    'settings:view',
-    'console:login', 'console:access',
-  ],
-  author: [
-    'post:create', 'post:update',
-    'photo:upload',
-    'console:login', 'console:access',
-  ],
-  // 信任作者：免审核，可直接发布自己的文章（个人中心投稿）
-  trusted_author: [
-    'post:create', 'post:update', 'post:publish',
-    'photo:upload',
-  ],
-  viewer: [],
-  // 友链管理：友链申请审核通过后自动建号时授予，只能维护自己的友链
-  'link-owner': ['link:self:manage'],
-};
+// 权限清单与内置角色矩阵在 lib/permission/registry.ts 维护，这里只负责写库
+const PERMISSIONS = CORE_PERMISSIONS;
+const ROLE_PERMISSIONS = CORE_ROLE_PERMISSIONS;
 
 async function main() {
   console.log('[Seed] 开始写入种子数据...');
@@ -326,8 +225,9 @@ async function main() {
       { name: '说说', url: '/moments', order: 2 },
       { name: '友链', url: '/links', order: 3 },
       { name: '相册', url: '/gallery', order: 4 },
-      { name: '归档', url: '/archive', order: 5 },
-      { name: '标签', url: '/tags', order: 6 },
+      { name: '留言板', url: '/guestbook', order: 5 },
+      { name: '归档', url: '/archive', order: 6 },
+      { name: '标签', url: '/tags', order: 7 },
     ];
     for (const m of menus) {
       await db.menu.create({ data: m });

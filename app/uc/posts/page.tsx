@@ -2,6 +2,7 @@
 import type { Metadata } from 'next';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { hasResourceEntry } from '@/lib/permission/scope';
 import UcPosts from '@/components/uc/UcPosts';
 import UcForbidden from '@/components/uc/UcForbidden';
 
@@ -10,8 +11,9 @@ export const dynamic = 'force-dynamic';
 
 export default async function UcPostsPage() {
   const session = await auth();
-  // 访客等无创作权限的角色不能进入文章管理页
-  if (!hasPermission(session, 'post:create') && !hasPermission(session, 'post:update')) {
+  const canCreate = hasPermission(session, 'post:create');
+  // 访客等既不能创作也没有文章查看范围的账号不能进入文章管理页
+  if (!canCreate && !hasResourceEntry(session, 'post')) {
     return (
       <UcForbidden
         title="无法访问文章管理"
@@ -20,5 +22,11 @@ export default async function UcPostsPage() {
       />
     );
   }
-  return <UcPosts canPublish={hasPermission(session, 'post:publish')} />;
+  return (
+    <UcPosts
+      canCreate={canCreate}
+      canPublish={hasPermission(session, 'post:publish')}
+      canViewAll={hasPermission(session, 'post:view:all')}
+    />
+  );
 }

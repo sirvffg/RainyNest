@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { hasResourceEntry } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { getPluginUcRoutes, pluginUcHref } from '@/lib/plugin/uc-routes';
 import { resolveUserAvatar } from '@/lib/avatar';
@@ -47,9 +48,11 @@ export default async function UcLayout({ children }: { children: React.ReactNode
 
   const canConsole =
     session.user.roles?.includes('administrator') || hasPermission(session, 'console:login');
-  // 有创作 / 编辑权限才展示「文章」入口
-  const canPosts =
-    hasPermission(session, 'post:create') || hasPermission(session, 'post:update');
+  // 有创作权限或内容查看 / 编辑范围才展示对应入口
+  const canPosts = hasPermission(session, 'post:create') || hasResourceEntry(session, 'post');
+  const canPages = hasPermission(session, 'page:create') || hasResourceEntry(session, 'page');
+  const canMoments = hasPermission(session, 'moment:create') || hasResourceEntry(session, 'moment');
+  const canGuestbook = hasResourceEntry(session, 'guestbook');
   // 自己的友链管理（友链申请通过后自动授予）
   const canManageLinks = hasPermission(session, 'link:self:manage');
 
@@ -83,6 +86,9 @@ export default async function UcLayout({ children }: { children: React.ReactNode
         canConsole,
       }}
       canPosts={canPosts}
+      canPages={canPages}
+      canMoments={canMoments}
+      canGuestbook={canGuestbook}
       canManageLinks={canManageLinks}
       pluginNav={pluginNav}
     >

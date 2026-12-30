@@ -19,6 +19,38 @@ import type { NavItem } from '@/components/layout/Header';
 
 export const revalidate = 3600;
 
+/** 平铺菜单按 parentId 组树（父级缺失或成环的条目降级为顶级，避免菜单丢失） */
+function buildMenuTree(
+  rows: { id: string; name: string; url: string; parentId: string | null }[],
+): NavItem[] {
+  const nodes = new Map<string, NavItem>();
+  for (const m of rows) nodes.set(m.id, { name: m.name, url: m.url });
+  const rowsById = new Map(rows.map((m) => [m.id, m]));
+
+  // 沿 parentId 向上走，遇到自身/环则视为顶级
+  const hasCycle = (row: (typeof rows)[number]) => {
+    const seen = new Set([row.id]);
+    let cur = row;
+    while (cur.parentId) {
+      if (seen.has(cur.parentId)) return true;
+      seen.add(cur.parentId);
+      const next = rowsById.get(cur.parentId);
+      if (!next) return false;
+      cur = next;
+    }
+    return false;
+  };
+
+  const roots: NavItem[] = [];
+  for (const m of rows) {
+    const node = nodes.get(m.id)!;
+    const parent = m.parentId && !hasCycle(m) ? nodes.get(m.parentId) : undefined;
+    if (parent) (parent.children ??= []).push(node);
+    else roots.push(node);
+  }
+  return roots;
+}
+
 export default async function WebLayout({ children }: { children: React.ReactNode }) {
   const site = await getSiteSetting();
 
@@ -27,12 +59,11 @@ export default async function WebLayout({ children }: { children: React.ReactNod
     { name: '博客', url: '/blog' },
     { name: '说说', url: '/moments' },
     { name: '友链', url: '/links' },
+    { name: '留言板', url: '/guestbook' },
   ];
   try {
     const dbMenus = await db.menu.findMany({ orderBy: { order: 'asc' } });
-    if (dbMenus.length > 0) {
-      menus = dbMenus.map((m) => ({ name: m.name, url: m.url }));
-    }
+    if (dbMenus.length > 0) menus = buildMenuTree(dbMenus);
   } catch { /* 数据库未就绪用默认 */ }
 
   // 插件扩展点：injectFooter（页脚统计脚本 / 备案补充等）

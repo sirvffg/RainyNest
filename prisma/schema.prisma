@@ -382,6 +382,36 @@ model Comment {
 }
 
 // ═══════════════════════════════════════════════════════════
+// 留言板（独立于评论系统：自有数据表 接口与页面，不挂 Comment）
+// ═══════════════════════════════════════════════════════════
+
+model GuestbookEntry {
+  id        String   @id @default(cuid())
+  // 登录用户留言时写入账号 id（不建外键，用户删除后保留留言）
+  userId    String?
+  nickname  String
+  email     String?
+  website   String?
+  // 匿名留言者标识（cookie 随机值的 SHA-256），用于访客删除自己的留言
+  guestId   String?
+  content   String
+  status    String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  pinned    Boolean  @default(false)
+  // 站长回复（单条，可再次编辑覆盖）
+  reply     String?
+  repliedAt DateTime?
+  repliedBy String? // 回复人账号 id
+  ip        String?
+  userAgent String?
+  ipLocation String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([guestId])
+}
+
+// ═══════════════════════════════════════════════════════════
 // 表情库（评论动态表情：内置库可开关排序，自建库可上传/批量导入）
 // ═══════════════════════════════════════════════════════════
 
@@ -776,6 +806,13 @@ model SiteSetting {
   commentModeration  Boolean @default(true)
   // 全站评论总开关：关闭后前台只读展示历史评论 发表评论 评论验证码与评论图片上传一律拒绝
   commentsEnabled    Boolean @default(true)
+  // 留言板：独立于评论系统（自有数据表 / 接口 / 页面）
+  guestbookEnabled        Boolean @default(true)
+  guestbookModeration     Boolean @default(true)  // 新留言先审后发
+  guestbookAllowAnonymous Boolean @default(true)  // 允许未登录访客留言
+  guestbookCaptchaEnabled Boolean @default(true)  // 留言人机验证场景开关（受全站总开关约束）
+  guestbookPageTitle      String  @default("留言板")
+  guestbookPageSubtitle   String  @default("想说什么都可以留在这里")
   enableSitemap      Boolean @default(true)
 
   // 友链：页面标题、申请、检测、RSS 订阅、评论识别

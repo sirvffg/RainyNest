@@ -101,10 +101,13 @@ export default function PageEditor({
   mode,
   pageId,
   initial,
+  basePath = '/console',
 }: {
   mode: 'create' | 'edit';
   pageId?: string;
   initial?: PageEditorInitial | null;
+  /** 列表与返回链接的基础路径：后台 /console，个人中心 /uc */
+  basePath?: string;
 }) {
   const router = useRouter();
   const notFound = mode === 'edit' && !initial;
@@ -218,7 +221,7 @@ export default function PageEditor({
       } else {
         await api(`/api/pages/${pageId}`, { method: 'PUT', body: JSON.stringify(body) });
       }
-      router.push('/console/pages');
+      router.push(`${basePath}/pages`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败 请重试');
       setSaving(false);
@@ -231,7 +234,7 @@ export default function PageEditor({
         <Inbox className="mx-auto h-10 w-10 text-slate-300" strokeWidth={1.5} />
         <p className="mt-3 text-sm text-fg-muted">页面不存在或加载失败</p>
         <Link
-          href="/console/pages"
+          href={`${basePath}/pages`}
           className="liquid-btn liquid-btn-sm mt-4 inline-flex items-center gap-1.5"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -247,7 +250,7 @@ export default function PageEditor({
         createPortal(
           <div className="flex items-center gap-2">
             <Link
-              href="/console/pages"
+              href={`${basePath}/pages`}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-line px-3 text-sm leading-none text-fg-muted transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
             >
               <ArrowLeft className="h-4 w-4" />

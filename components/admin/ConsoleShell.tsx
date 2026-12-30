@@ -30,6 +30,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  MessageSquareText,
   Paperclip,
   Palette,
   Plus,
@@ -85,6 +86,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/console/posts', title: '文章', icon: FileText },
       { href: '/console/comments', title: '评论', icon: MessageSquare },
+      { href: '/console/guestbook', title: '留言板', icon: MessageSquareText },
       { href: '/console/pages', title: '页面', icon: FileStack },
       { href: '/console/moments', title: '说说', icon: Sparkles },
       { href: '/console/attachments', title: '附件', icon: Paperclip },
@@ -98,8 +100,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/console/links', title: '友链', icon: Link2 },
       { href: '/console/feeds', title: '订阅', icon: Rss },
       { href: '/console/system/menu', title: '菜单', icon: ListTree },
-      { href: '/console/system/themes', title: '主题', icon: Palette },
-      { href: '/console/system/plugins', title: '插件', icon: Puzzle },
     ],
   },
   {
@@ -117,6 +117,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
           { href: '/console/users/auth-providers', title: '身份认证', icon: KeyRound },
         ],
       },
+      { href: '/console/system/themes', title: '主题', icon: Palette },
+      { href: '/console/system/plugins', title: '插件', icon: Puzzle },
       {
         // 嵌套折叠项：低频入口收进「更多」，不新增分组
         title: '更多',

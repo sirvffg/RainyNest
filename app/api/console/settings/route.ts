@@ -123,6 +123,13 @@ const settingSchema = z
     allowRegister: z.boolean().optional(),
     commentModeration: z.boolean().optional(),
     commentsEnabled: z.boolean().optional(),
+    // 留言板（独立于评论系统）
+    guestbookEnabled: z.boolean().optional(),
+    guestbookModeration: z.boolean().optional(),
+    guestbookAllowAnonymous: z.boolean().optional(),
+    guestbookCaptchaEnabled: z.boolean().optional(),
+    guestbookPageTitle: z.string().max(50).optional(),
+    guestbookPageSubtitle: z.string().max(100).optional(),
     // 评论功能配置（对象形式提交，服务端归一化后存为 JSON 文本）
     commentConfig: z.record(z.unknown()).optional(),
     enableSitemap: z.boolean().optional(),

@@ -1,7 +1,7 @@
 'use client';
 
 // app/console/system/bans/page.tsx — 封禁管理：审核申诉 / 封禁与解封 IP / 解封账号
-// 所有写操作都走 /api/console/bans（服务端校验 user:update 权限）
+// 所有写操作都走 /api/console/bans（服务端校验 ban:manage 权限）
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,

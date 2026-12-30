@@ -1,7 +1,7 @@
 // app/api/console/stats/bots/route.ts — 机器人访问统计
 // 只读前台 PageView 里 isBot = true 的明细：总量、占比、爬虫种类、抓取最多的页面
 import { NextResponse } from 'next/server';
-import { requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { analytics } from '@/lib/analytics';
 import { botName } from '@/lib/analytics/ua';
 
@@ -10,10 +10,8 @@ export const runtime = 'nodejs';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  const check = await requirePermission('stats:view');
+  if (check) return check;
 
   const url = new URL(req.url);
   const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 30));

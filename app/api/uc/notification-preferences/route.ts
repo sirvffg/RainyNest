@@ -40,11 +40,14 @@ async function resolveViewerRoles(session: SessionLike): Promise<ViewerRoles> {
     select: { siteOwner: true },
   });
   const canAuthorPost =
-    hasPermission(session, 'post:create') || hasPermission(session, 'post:update');
+    hasPermission(session, 'post:create') ||
+    hasPermission(session, 'post:edit:all') ||
+    hasPermission(session, 'post:edit:own');
   const canAuthorContent =
     canAuthorPost ||
     hasPermission(session, 'page:create') ||
-    hasPermission(session, 'page:update');
+    hasPermission(session, 'page:edit:all') ||
+    hasPermission(session, 'page:edit:own');
   return {
     isSuperAdmin: hasPermission(session, '*'),
     isOwner: !!user?.siteOwner,

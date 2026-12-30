@@ -127,6 +127,8 @@ export interface CommentAuthor {
   website?: string | null;
   isGuest: boolean;
   userId?: string | null;
+  /** 站长标识：前台评论里的站长评论会挂一个站长标 */
+  siteOwner?: boolean;
 }
 
 /** 前端渲染用评论节点 */

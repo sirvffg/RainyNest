@@ -4,7 +4,7 @@
 // 不带 userId / anonymous 时：返回访客列表（PV / 页面数 / 最近访问 / 最常访问路径）
 // 带 userId 或 anonymous=1 时：返回该访客的路径明细
 import { NextResponse } from 'next/server';
-import { requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
 import { analytics } from '@/lib/analytics';
 
@@ -25,10 +25,8 @@ interface VisitorRow {
 }
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  const check = await requirePermission('stats:view');
+  if (check) return check;
 
   const url = new URL(req.url);
   const userId = url.searchParams.get('userId');

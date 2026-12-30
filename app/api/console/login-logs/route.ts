@@ -1,20 +1,18 @@
 // app/api/console/login-logs/route.ts — 后台「访问统计 → 登录记录」
-// 鉴权：登录即可（与 /api/console/stats 一致，只读、不返回会话 token）
+// 鉴权：stats:view 权限（工具 → 查看访问统计与登录记录），只读、不返回会话 token
 // 数据来源：访问库 LoginLog —— 所有用户、成功与失败的全量历史，永久保留
 // 支持按用户名 / IP 前缀检索与分页；今日成功 / 失败计数不受检索条件影响
 // 前缀匹配（不是 %x%）是为了让查询走 LoginLog 的 username / ip 索引
 import { NextResponse } from 'next/server';
-import { requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { analytics } from '@/lib/analytics';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
+  const check = await requirePermission('stats:view');
+  if (check) return check;
 
   const sp = new URL(req.url).searchParams;
   const username = (sp.get('username') || '').trim().slice(0, 64);

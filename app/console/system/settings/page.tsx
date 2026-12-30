@@ -11,6 +11,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MessageSquareText,
   MessagesSquare,
   Database,
   Palette,
@@ -60,6 +61,7 @@ const TABS = [
   { key: 'user', label: '用户', icon: UserRound },
   { key: 'links', label: '友链', icon: Link2 },
   { key: 'comment', label: '评论', icon: MessagesSquare },
+  { key: 'guestbook', label: '留言板', icon: MessageSquareText },
   { key: 'markdown', label: 'Markdown', icon: FileCode2 },
   { key: 'smtp', label: '通知', icon: Mail },
   { key: 'captcha', label: '安全验证', icon: ScanFace },
@@ -1505,6 +1507,23 @@ function SettingsContent() {
                   </p>
                 </div>
               )}
+            </>
+          )}
+
+          {activeTab === 'guestbook' && (
+            <>
+              <p className="text-sm font-medium">留言板</p>
+              {toggleRow('guestbookEnabled', '开启留言板', '关闭后前台 /guestbook 显示关闭提示 提交与删除接口同时拒绝')}
+              {toggleRow('guestbookAllowAnonymous', '允许匿名留言', '关闭后未登录访客只能浏览 提交接口返回 401 登录用户不受影响')}
+              {toggleRow('guestbookModeration', '留言先审后发', '新留言需审核通过后展示 超级管理员留言免审')}
+              {toggleRow('guestbookCaptchaEnabled', '留言启用人机验证', '受「安全验证」总开关约束 关闭后留言提交不再校验')}
+              <div className="grid gap-4 sm:grid-cols-2">
+                {text('guestbookPageTitle', '留言板标题', '前台 /guestbook 页面的标题')}
+                {text('guestbookPageSubtitle', '留言板副标题', '显示在标题下方 留空则不显示')}
+              </div>
+              <p className="rounded border border-line bg-bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+                留言板独立于评论系统 使用单独的数据表与接口 后台管理入口在「内容 → 留言板」
+              </p>
             </>
           )}
 

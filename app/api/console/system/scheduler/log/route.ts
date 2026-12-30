@@ -1,23 +1,16 @@
 // app/api/console/system/scheduler/log/route.ts — 读取单个定时任务的当天运行日志
-// 只读接口：鉴权与 /console 页面网关一致（管理员或持有 console:login 权限），
+// 只读接口：需要 scheduler:manage 权限，
 // 只读取 data/logs/scheduler 下的文件，不接受任意路径。
 import { NextResponse } from 'next/server';
-import { hasPermission, requireSession } from '@/lib/api-auth';
+import { requirePermission } from '@/lib/api-auth';
 import { readTaskLog } from '@/lib/scheduler/log';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  const session = await requireSession();
-  if (!session?.user) {
-    return NextResponse.json({ error: '未登录' }, { status: 401 });
-  }
-  const allowed =
-    (session.user.roles || []).includes('administrator') || hasPermission(session, 'console:login');
-  if (!allowed) {
-    return NextResponse.json({ error: '没有访问后台的权限' }, { status: 403 });
-  }
+  const check = await requirePermission('scheduler:manage');
+  if (check) return check;
 
   const url = new URL(req.url);
   const taskId = (url.searchParams.get('taskId') || '').trim();

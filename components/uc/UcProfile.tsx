@@ -1033,7 +1033,7 @@ export default function UcProfile({
             {profile?.roles.map((role) => (
               <span
                 key={role}
-                className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
+                className="whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
               >
                 {role}
               </span>
@@ -1149,7 +1149,7 @@ export default function UcProfile({
                   <span className="truncate">{profile?.email || '未设置'}</span>
                   {profile?.email && !profile?.isSuperAdmin && (
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                      className={`shrink-0 whitespace-nowrap whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                         profile.emailVerified
                           ? 'bg-primary/10 text-primary'
                           : 'bg-bg-secondary text-fg-muted'
@@ -1166,7 +1166,7 @@ export default function UcProfile({
                   <span className="truncate">{profile?.phone || '未绑定'}</span>
                   {profile?.phone && !profile?.isSuperAdmin && (
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                      className={`shrink-0 whitespace-nowrap whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                         profile.phoneVerified
                           ? 'bg-primary/10 text-primary'
                           : 'bg-bg-secondary text-fg-muted'
@@ -1488,7 +1488,7 @@ export default function UcProfile({
               Authenticator 验证器
             </h2>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] ${
+              className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                 authList.length > 0 ? 'bg-primary/10 text-primary' : 'bg-bg-secondary text-fg-muted'
               }`}
             >
@@ -1625,7 +1625,7 @@ export default function UcProfile({
                 LDAP 登录
               </h2>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] ${
+              className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                 ldapBindings.length > 0
                   ? 'bg-primary/10 text-primary'
                   : 'bg-bg-secondary text-fg-muted'
@@ -1763,7 +1763,7 @@ export default function UcProfile({
               第三方账号
             </h2>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] ${
+              className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                 socialProviders.some((item) => item.bound) ||
                 pluginProviders.some((item) => item.bound)
                   ? 'bg-primary/10 text-primary'
@@ -1836,15 +1836,15 @@ export default function UcProfile({
                             : provider.title}
                         </span>
                         {provider.bound ? (
-                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                          <span className="whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
                             已绑定
                           </span>
                         ) : provider.ready ? (
-                          <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                          <span className="whitespace-nowrap rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
                             未绑定
                           </span>
                         ) : (
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
+                          <span className="whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-600">
                             站点未开启
                           </span>
                         )}
@@ -1927,11 +1927,11 @@ export default function UcProfile({
                                     : provider.title}
                                 </span>
                                 {provider.bound ? (
-                                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                                  <span className="whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
                                     已绑定
                                   </span>
                                 ) : (
-                                  <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                                  <span className="whitespace-nowrap rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
                                     未绑定
                                   </span>
                                 )}
@@ -2043,9 +2043,9 @@ export default function UcProfile({
               <table className="min-w-full text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs text-fg-muted">
-                    <th className="py-2.5 pr-3 font-medium">通知类型</th>
+                    <th className="whitespace-nowrap py-2.5 pr-3 font-medium">通知类型</th>
                     {prefChannels.map((channel) => (
-                      <th key={channel.key} className="px-2 py-2.5 text-center font-medium">
+                      <th key={channel.key} className="whitespace-nowrap px-2 py-2.5 text-center font-medium">
                         {channel.label}
                       </th>
                     ))}
@@ -2055,7 +2055,7 @@ export default function UcProfile({
                   {prefTypes.map((type) => (
                     <tr key={type.key} className="transition-colors duration-150 hover:bg-bg-secondary/50">
                       <td className="py-3 pr-3">
-                        <p className="font-medium">{type.label}</p>
+                        <p className="whitespace-nowrap font-medium">{type.label}</p>
                         <p className="mt-0.5 text-xs text-fg-muted">{type.description}</p>
                       </td>
                       {prefChannels.map((channel) => {
@@ -2138,12 +2138,12 @@ export default function UcProfile({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{item.device || '未知设备'}</span>
                       {item.loginMethod && (
-                        <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                        <span className="whitespace-nowrap rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
                           {formatLoginMethod(item.loginMethod, oauthNames)}
                         </span>
                       )}
                       {item.current && (
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                        <span className="whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
                           当前设备
                         </span>
                       )}

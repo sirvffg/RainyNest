@@ -2,13 +2,15 @@
 import Link from 'next/link';
 import { ArrowRight, User } from 'lucide-react';
 import PhotoLightbox from '@/components/gallery/PhotoLightbox';
+import MarkdownRenderer from '@/components/markdown/MarkdownRenderer';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 
 export interface MomentCardData {
   id: string;
   content: string;
   images: string | null;
   createdAt: Date;
-  user: { displayName: string; avatar: string | null };
+  user: { displayName: string; avatar: string | null; siteOwner?: boolean };
 }
 
 function parseImages(raw: string | null): string[] {
@@ -45,7 +47,10 @@ export default function MomentCard({ moment, index = 0 }: { moment: MomentCardDa
             </span>
           )}
           <div className="min-w-0">
-            <p className="text-sm font-semibold leading-tight">{moment.user.displayName}</p>
+            <p className="flex items-center gap-1 text-sm font-semibold leading-tight">
+              {moment.user.displayName}
+              {moment.user.siteOwner && <SiteOwnerBadge />}
+            </p>
             <time
               dateTime={moment.createdAt.toISOString()}
               className="text-xs text-fg-muted"
@@ -55,10 +60,11 @@ export default function MomentCard({ moment, index = 0 }: { moment: MomentCardDa
           </div>
         </div>
 
-        {/* 内容 */}
-        <p className="mt-3 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-          {moment.content}
-        </p>
+        {/* 内容（Markdown 渲染，与文章正文同一套管线） */}
+        <MarkdownRenderer
+          content={moment.content}
+          className="mt-3 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+        />
 
         {/* 图片网格（可点击进入 lightbox） */}
         {images.length > 0 && (

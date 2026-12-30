@@ -3,10 +3,12 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { db } from '@/lib/prisma';
-import { requirePermission } from '@/lib/api-auth';
+import { requireSession } from '@/lib/api-auth';
+import { canEditResource } from '@/lib/permission/scope';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 import { resolveUserAvatar } from '@/lib/avatar';
+import { renderMarkdown } from '@/lib/markdown/processor';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -17,12 +19,15 @@ const putSchema = z.object({
 });
 
 export async function PUT(req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('moment:update');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.moment.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '说说不存在' }, { status: 404 });
+  if (!canEditResource(session, 'moment', existing.userId)) {
+    return NextResponse.json({ error: '没有编辑该说说的权限' }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -61,16 +66,21 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
   revalidatePath('/', 'layout');
   const avatar = await resolveUserAvatar(moment.user.id, moment.user.avatar);
-  return NextResponse.json({ ...moment, user: { ...moment.user, avatar } });
+  // 顺带返回渲染结果，后台保存后无需重新拉列表
+  const html = await renderMarkdown(moment.content);
+  return NextResponse.json({ ...moment, user: { ...moment.user, avatar }, html });
 }
 
 export async function DELETE(_req: NextRequest, { params }: Ctx) {
-  const check = await requirePermission('moment:delete');
-  if (check) return check;
+  const session = await requireSession();
+  if (!session?.user) return NextResponse.json({ error: '未登录' }, { status: 401 });
 
   const { id } = await params;
   const existing = await db.moment.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '说说不存在' }, { status: 404 });
+  if (!canEditResource(session, 'moment', existing.userId)) {
+    return NextResponse.json({ error: '没有删除该说说的权限' }, { status: 403 });
+  }
 
   await db.moment.delete({ where: { id } });
   // 删除后清理正文与 images 引用的附件（仍被其它内容引用时保留）

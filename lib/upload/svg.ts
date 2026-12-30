@@ -76,6 +76,63 @@ export interface SvgSanitizeResult {
   reason?: string;
 }
 
+// SVG 标签与属性名大小写敏感：白名单用小写比对，输出时必须还原成规范写法，
+// 否则 clipPath / viewBox 这类名字在 XML 解析（<img src="*.svg">）下会失效。
+const TAG_CASE: Record<string, string> = {
+  clippath: 'clipPath',
+  lineargradient: 'linearGradient',
+  radialgradient: 'radialGradient',
+  textpath: 'textPath',
+  feblend: 'feBlend',
+  fecolormatrix: 'feColorMatrix',
+  fecomponenttransfer: 'feComponentTransfer',
+  fecomposite: 'feComposite',
+  feconvolvematrix: 'feConvolveMatrix',
+  fediffuselighting: 'feDiffuseLighting',
+  fedisplacementmap: 'feDisplacementMap',
+  fedropshadow: 'feDropShadow',
+  feflood: 'feFlood',
+  fegaussianblur: 'feGaussianBlur',
+  feimage: 'feImage',
+  femerge: 'feMerge',
+  femergenode: 'feMergeNode',
+  femorphology: 'feMorphology',
+  feoffset: 'feOffset',
+  fespecularlighting: 'feSpecularLighting',
+  fetile: 'feTile',
+  feturbulence: 'feTurbulence',
+};
+
+const ATTR_CASE: Record<string, string> = {
+  viewbox: 'viewBox',
+  preserveaspectratio: 'preserveAspectRatio',
+  gradientunits: 'gradientUnits',
+  gradienttransform: 'gradientTransform',
+  spreadmethod: 'spreadMethod',
+  patternunits: 'patternUnits',
+  patterncontentunits: 'patternContentUnits',
+  patterntransform: 'patternTransform',
+  clippathunits: 'clipPathUnits',
+  maskunits: 'maskUnits',
+  maskcontentunits: 'maskContentUnits',
+  filterunits: 'filterUnits',
+  primitiveunits: 'primitiveUnits',
+  stddeviation: 'stdDeviation',
+  repeatcount: 'repeatCount',
+  calcmode: 'calcMode',
+  keytimes: 'keyTimes',
+  keysplines: 'keySplines',
+  attributename: 'attributeName',
+  textlength: 'textLength',
+  lengthadjust: 'lengthAdjust',
+  startoffset: 'startOffset',
+  markerwidth: 'markerWidth',
+  markerheight: 'markerHeight',
+  markerunits: 'markerUnits',
+  refx: 'refX',
+  refy: 'refY',
+};
+
 const TAG_RE = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:_-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)\s*>/g;
 const ATTR_RE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)')/g;
 
@@ -201,16 +258,17 @@ export function sanitizeSvg(input: string): SvgSanitizeResult {
         const value = attr[3] ?? attr[4] ?? '';
         if (!ALLOWED_ATTRS.has(attrName)) continue;
         if (!isSafeAttrValue(attrName, value)) continue;
-        attrs.push(`${attrName}="${escapeAttr(value)}"`);
+        attrs.push(`${ATTR_CASE[attrName] ?? attrName}="${escapeAttr(value)}"`);
       }
     }
 
+    const outName = TAG_CASE[name] ?? name;
     if (isClosing) {
-      output += `</${name}>`;
+      output += `</${outName}>`;
       continue;
     }
     const attrText = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
-    output += selfClosing ? `<${name}${attrText}/>` : `<${name}${attrText}>`;
+    output += selfClosing ? `<${outName}${attrText}/>` : `<${outName}${attrText}>`;
   }
   pushText(source.slice(lastIndex));
 

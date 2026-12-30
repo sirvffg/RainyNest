@@ -7,13 +7,8 @@ import { requirePermission } from '@/lib/api-auth';
 
 // 列表（按 order 升序，平铺返回，含 parentId 供前端组树）
 export async function GET() {
-  const list = await db.menu.findMany({
-    orderBy: { order: 'asc' },
-    include: { children: { orderBy: { order: 'asc' } } },
-  });
-  // 只返回顶级 + children 嵌套结构（顶级菜单自身 parentId 为空）
-  const topLevel = list.filter((m) => !m.parentId);
-  return NextResponse.json({ list: topLevel });
+  const list = await db.menu.findMany({ orderBy: { order: 'asc' } });
+  return NextResponse.json({ list });
 }
 
 const createSchema = z.object({

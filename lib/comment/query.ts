@@ -17,11 +17,13 @@ export interface CommentViewer {
 export type CommentTarget = { postId: string } | { pageId: string } | { targetKey: string };
 
 type RowWithUser = CommentRow & {
-  user: Pick<User, 'id' | 'username' | 'displayName' | 'avatar' | 'email'> | null;
+  user: Pick<User, 'id' | 'username' | 'displayName' | 'avatar' | 'email' | 'siteOwner'> | null;
 };
 
 const USER_SELECT = {
-  user: { select: { id: true, username: true, displayName: true, avatar: true, email: true } },
+  user: {
+    select: { id: true, username: true, displayName: true, avatar: true, email: true, siteOwner: true },
+  },
 } satisfies Prisma.CommentInclude;
 
 function visibleStatus(viewer: CommentViewer): Prisma.CommentWhereInput {
@@ -107,6 +109,7 @@ async function toView(
       website: row.guestWebsite || null,
       isGuest,
       userId: row.userId ?? null,
+      siteOwner: Boolean(row.user?.siteOwner),
     },
     hidden: row.hidden,
     pinned: row.pinned,

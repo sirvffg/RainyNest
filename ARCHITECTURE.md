@@ -356,7 +356,9 @@ model UserRole {
 }
 
 // ========== ⭐ RBAC 权限 ==========
-// 权限格式：资源:动作  例如 "post:create" "post:list" "plugin:config"
+// 权限格式：资源:动作  例如 "post:create" "plugin:config"
+// 内容类资源（文章 / 页面 / 说说 / 留言）用三段式：资源:动作:范围
+//   例如 "post:view:all"（查看全部） "post:edit:own"（只能编辑自己的）
 model Permission {
   id           String   @id @default(cuid())
   name         String   @unique             // 唯一标识，如 "post:create" "console:plugin:config"
@@ -416,17 +418,27 @@ model RoleTemplatePermission {
 //   → 拥有所有权限（在权限检查时特殊处理：admin 直接放行，不逐条检查）
 //
 // editor（编辑）
-//   → post:list/create/update/delete/page:list/create/update/delete
-//   → comment:list/approve/reject/delete
-//   → media:list/upload/delete
+//   → post:create / publish / review + post:view:all / edit:all
+//   → page:create + page:view:all / edit:all
+//   → moment:create + moment:view:all / edit:all
+//   → guestbook:view:all / edit:all
+//   → category / tag / gallery / link / comment / menu / emoji 管理
+//   → console:login + console:access
 //
 // author（作者）
-//   → post:list/create（只能改自己的）
-//   → comment:list/create
+//   → post:create
+//   → 四类内容的 view:own / edit:own（只能看 / 改自己的）
+//   → 不进后台（无 console:login，middleware 直接挡回前台）
+//
+// trusted_author（信任作者）
+//   → 与 author 相同，额外有 post:publish（个人中心投稿免审核）
 //
 // viewer（访客用户）
 //   → 登录用户默认角色
 //   → forbidConsole = true（只能进前台 + 个人中心 UC）
+//
+// link-owner（友链管理）
+//   → link:self:manage（只能维护自己的友链）
 //
 // 插件可以声明 roleTemplates → 后台"基于模板创建角色" → 自动带好权限
 
@@ -475,38 +487,46 @@ model Session {
 }
 
 // ========== ⭐ 权限系统辅助 ==========
-// 权限定义列表（种子数据，内置）
-// 格式：资源:动作
+// 权限定义列表（种子数据，内置，唯一来源是 lib/permission/registry.ts）
+// 格式：资源:动作；内容类资源另有资源:动作:范围
 //
 // 内容：
-//   post:list / get / create / update / delete / publish / unpublish
-//   page:list / get / create / update / delete
-//   category:list / get / create / update / delete
-//   tag:list / get / create / update / delete
-//   moment:list / get / create / update / delete
-//   gallery:list / get / create / update / delete
-//   link:list / get / create / update / delete
-//   comment:list / get / approve / reject / delete
-//   photo:list / upload / delete
-//   menu:list / create / update / delete
+//   post:create / publish / review
+//   post:view:all / view:own / edit:all / edit:own
+//   page:create
+//   page:view:all / view:own / edit:all / edit:own
+//   moment:create
+//   moment:view:all / view:own / edit:all / edit:own
+//   guestbook:view:all / view:own / edit:all / edit:own
+//   category:create / update / delete
+//   tag:create / update / delete
+//   gallery:create / update / delete
+//   link:create / update / delete / view / group:manage / import / verify
+//   link:application:review / link:self:manage
+//   comment:approve / reject / delete
+//   photo:upload / delete
+//   menu:create / update / delete
+//   emoji:manage
 //
 // 用户系统：
 //   user:list / create / update / delete / reset-password / assign-role
-//   role:list / create / update / delete / assign-permission
+//   role:list / create / update / delete
+//   ban:manage
 //
 // 系统：
-//   site:config / seo:config / smtp:config / menu:config / theme:activate
+//   settings:view / settings:update
+//   scheduler:manage
 //
 // 插件/主题：
-//   plugin:list / install / uninstall / activate / deactivate / config
-//   theme:list / install / uninstall / activate / preview / config
+//   plugin:install / uninstall / activate / deactivate / config
+//   theme:install / uninstall / activate / config
 //
 // 工具：
-//   analytics:view / analytics:export / backup:create / restore:restore
+//   tool:maintenance / stats:view / backup:manage
 //
 // 控制台：
 //   console:login（是否允许进后台）
-//   uc:login（是否允许进个人中心，所有登录用户都有）
+//   console:access（后台框架级读取：插件侧栏、仪表盘小组件、编辑器组件清单）
 ```
 
 ### 3.8 Halo 风格用户系统详解
@@ -673,7 +693,7 @@ export default function githubOAuthPlugin(ctx: PluginContext): ExtensionHandlers
       "description": "只能查看 SEO 分析结果",
       "permissions": [
         "plugin:seo-helper:view",
-        "analytics:view"
+        "stats:view"
       ]
     },
     {
@@ -727,25 +747,39 @@ POST /api/console/roles/from-template
 
 #### 3.8.4 内置角色权限矩阵
 
-| 权限 \ 角色                 | administrator | editor |  author  | viewer（默认，forbidConsole） |
-| ----------------------- | :-----------: | :----: | :------: | :----------------------: |
-| **所有权限**                |     ✅ 全放行     |    -   |     -    |             -            |
-| post:list               |       ✅       |    ✅   | ✅（只能自己的） |             -            |
-| post:create             |       ✅       |    ✅   |     ✅    |             -            |
-| post:update/delete      |       ✅       |    ✅   | ✅（只能自己的） |             -            |
-| post:publish            |       ✅       |    ✅   |     ❌    |             -            |
-| page:list/create/update |       ✅       |    ✅   |     ❌    |             -            |
-| category/tag:管理         |       ✅       |    ✅   |     ❌    |             -            |
-| comment:approve/reject  |       ✅       |    ✅   |     ❌    |             -            |
-| media:upload            |       ✅       |    ✅   |     ✅    |             -            |
-| user:list/create/update |       ✅       |    ❌   |     ❌    |             -            |
-| role:管理                 |       ✅       |    ❌   |     ❌    |             -            |
-| site:config             |       ✅       |    ❌   |     ❌    |             -            |
-| plugin:install/config   |       ✅       |    ❌   |     ❌    |             -            |
-| theme:activate/config   |       ✅       |    ❌   |     ❌    |             -            |
-| analytics:view          |       ✅       |    ✅   |     ❌    |             -            |
-| console:login           |       ✅       |    ✅   |     ✅    |     ❌（forbidConsole）     |
-| uc:login（个人中心）          |       ✅       |    ✅   |     ✅    |             ✅            |
+内容类资源按「查看 / 编辑 × 全部 / 自己」分工：`view:all` 看全部（含他人草稿、未发布、待审核），`view:own` 只看自己的；`edit:all` 改删全部，`edit:own` 只改删自己的。删除并入编辑范围，不再单独设 `*:delete`。
+
+| 权限 \ 角色 | administrator | editor | author | trusted_author | viewer（默认，forbidConsole） | link-owner |
+| ----------------------- | :-----------: | :----: | :------: | :------: | :----------------------: | :--------: |
+| **所有权限** | ✅ 全放行 | - | - | - | - | - |
+| post:create | ✅ | ✅ | ✅ | ✅ | - | - |
+| post:publish | ✅ | ✅ | ❌ | ✅ | - | - |
+| post:review | ✅ | ✅ | ❌ | ❌ | - | - |
+| post:view:all / post:edit:all | ✅ | ✅ | - | - | - | - |
+| post:view:own / post:edit:own | ✅ | -（全部已覆盖） | ✅ | ✅ | - | - |
+| page:create | ✅ | ✅ | ❌ | ❌ | - | - |
+| page:view:all / page:edit:all | ✅ | ✅ | - | - | - | - |
+| page:view:own / page:edit:own | ✅ | -（全部已覆盖） | ✅ | ✅ | - | - |
+| moment:create | ✅ | ✅ | ❌ | ❌ | - | - |
+| moment:view:all / moment:edit:all | ✅ | ✅ | - | - | - | - |
+| moment:view:own / moment:edit:own | ✅ | -（全部已覆盖） | ✅ | ✅ | - | - |
+| guestbook:view:all / guestbook:edit:all | ✅ | ✅ | - | - | - | - |
+| guestbook:view:own / guestbook:edit:own | ✅ | -（全部已覆盖） | ✅ | ✅ | - | - |
+| category/tag:管理 | ✅ | ✅ | ❌ | ❌ | - | - |
+| comment:approve/reject/delete | ✅ | ✅ | ❌ | ❌ | - | - |
+| link:管理（含审核申请） | ✅ | ✅ | ❌ | ❌ | - | ❌ |
+| link:self:manage（自己的友链） | ✅ | ❌ | ❌ | ❌ | - | ✅ |
+| photo:upload | ✅ | ✅ | ✅ | ✅ | - | - |
+| user:list/create/update | ✅ | ❌ | ❌ | ❌ | - | - |
+| role:管理 | ✅ | ❌ | ❌ | ❌ | - | - |
+| settings:view | ✅ | ✅ | ❌ | ❌ | - | - |
+| plugin:install/config | ✅ | ❌ | ❌ | ❌ | - | - |
+| theme:activate/config | ✅ | ❌ | ❌ | ❌ | - | - |
+| stats:view / scheduler:manage | ✅ | ✅ | ❌ | ❌ | - | - |
+| console:login（进后台） | ✅ | ✅ | ❌ | ❌ | ❌（forbidConsole） | ❌ |
+| 个人中心（/uc，只要求登录） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+权限判定统一走 `lib/permission/scope.ts`：`viewScope()` 决定列表能看到哪些（all / own / none），`canEditResource()` 决定能否改写某条内容（all 放行，own 要求作者是本人）。
 
 #### 3.8.5 后台用户管理界面（Halo 风格）
 
@@ -810,20 +844,23 @@ POST /api/console/roles/from-template
 首次启动时自动生成：
 
 ```
-// 4 个内置角色
+// 6 个内置角色（插件角色模板可再扩展）
 INSERT INTO Role (name, displayName, builtIn, forbidConsole) VALUES
   ('administrator', '超级管理员', true, false),
   ('editor', '编辑', true, false),
   ('author', '作者', true, false),
-  ('viewer', '访客用户', true, true);
+  ('trusted_author', '信任作者', true, true),
+  ('viewer', '访客用户', true, true),
+  ('link-owner', '友链管理', true, true);
 
-// ~50 个内置权限（资源:动作 格式）
+// 内置权限（资源:动作；内容类为 资源:动作:范围）
 INSERT INTO Permission (name, displayName, "group") VALUES
-  ('post:list', '文章列表', '内容'),
   ('post:create', '创建文章', '内容'),
-  ('post:update', '更新文章', '内容'),
-  ('post:delete', '删除文章', '内容'),
-  ('post:publish', '发布文章', '内容'),
+  ('post:publish', '发布文章（免审核）', '内容'),
+  ('post:view:all', '查看文章（全部）', '内容'),
+  ('post:view:own', '查看文章（仅自己）', '内容'),
+  ('post:edit:all', '编辑文章（全部）', '内容'),
+  ('post:edit:own', '编辑文章（仅自己）', '内容'),
   ...;
 
 // 管理员账号（首次初始化向导创建）
@@ -5735,6 +5772,7 @@ Tailwind 类名覆盖方案更复杂（要在运行时注入新的 Tailwind clas
 
 | 版本 | 日期 | 改动 |
 |------|------|------|
+| **v2.3** | 2026-12-30 | **内容权限拆分为「查看 / 编辑 × 全部 / 自己」**：文章、页面、说说、留言四类资源各新增 `view:all` / `view:own` / `edit:all` / `edit:own` 四个权限点，旧 `post:update` / `page:get` / `page:update` / `moment:update` / `guestbook:review` 与 `*:delete` 下线（删除并入编辑范围）；作者 / 信任作者改为只持自己的内容并收回后台入口；权限矩阵表、权限清单、种子示例同步更新 |
 | **v2.2** | 2026-11-20 | **功能补齐与文档对齐**：新增第十五节，记录运行时目录（`scripts/plugins`、`scripts/themes`）、数据模型迁移、实际 SPI 扩展点与宿主接入、8 个内置插件、部署文件（Dockerfile/vercel/PM2/Nginx）、Markdown 新管线与已知边界；修正前文 `vendor/` 路径描述 |
 | **v2.1** | 2026-11-13 | **架构审计修复**：3 个 P0 严重缺陷（动态 import vendor 目录→esbuild 预编译；Prisma 双 Client output/import 不一致；环境变量 3 vs 4 矛盾）、6 个 P1 中等缺陷（middleware.ts 缺失 + Next.js 15 Edge Runtime 约束；NextAuth 5 API；权限 session 缓存；定时聚合任务自托管 vs serverless 双方案 + 分布式锁；lib/mailer.ts 邮件通知模块；SQLite FTS5 默认搜索）、6 个 P2 小缺陷 + **访问统计不阻塞写入**（客户端 sendBeacon + `/api/analytics/pv` 立即响应 + 进程内队列 100ms flush + 批量 createMany + SQLite WAL 模式优化 + SIGTERM 安全退出 flush） |
 | **v2.0** | 2026-11-13 | Halo 风格完整设计：双库架构、RBAC 用户系统、Halo 扩展点插件系统、动态配置主题系统、Firefly Markdown 完整移植 |

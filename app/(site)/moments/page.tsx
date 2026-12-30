@@ -28,7 +28,7 @@ export default async function MomentsPage() {
     const rows = await db.moment.findMany({
       where: { status: 'PUBLISHED' },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: { id: true, displayName: true, avatar: true } } },
+      include: { user: { select: { id: true, displayName: true, avatar: true, siteOwner: true } } },
     });
     // 没配置头像的作者回退使用已绑定第三方账号的头像
     const avatarMap = await resolveUserAvatars(

@@ -1,20 +1,19 @@
 // app/api/console/backup/route.ts — 备份管理（列表 / 创建 / 删除 / 下载）
 import { NextResponse, NextRequest } from 'next/server';
-import { requireSession } from '@/lib/api-auth';
+import { requireSession, hasPermission } from '@/lib/api-auth';
 import { createBackup, deleteBackup, listBackups, zipBackupStream } from '@/lib/backup';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// 仅超级管理员（permissions 含 '*'）可操作备份
+// 需要 backup:manage 权限（超级管理员 '*' 自动通过）
 async function requireAdmin() {
   const session = await requireSession();
   if (!session?.user) {
     return { error: NextResponse.json({ error: '未登录' }, { status: 401 }) };
   }
-  const perms = session.user.permissions || [];
-  if (!perms.includes('*')) {
-    return { error: NextResponse.json({ error: '只有管理员可以操作备份' }, { status: 403 }) };
+  if (!hasPermission(session, 'backup:manage')) {
+    return { error: NextResponse.json({ error: '没有备份与恢复的权限' }, { status: 403 }) };
   }
   return { session };
 }

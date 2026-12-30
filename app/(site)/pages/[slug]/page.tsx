@@ -52,6 +52,7 @@ export default async function CustomPage({ params }: Props) {
     status: string;
     contentFormat: string;
     allowComment: boolean;
+    authorId: string | null;
   } | null = null;
   try {
     page = await db.page.findUnique({
@@ -64,16 +65,21 @@ export default async function CustomPage({ params }: Props) {
         status: true,
         contentFormat: true,
         allowComment: true,
+        authorId: true,
       },
     });
   } catch { /* 数据库未就绪 */ }
 
   if (!page) notFound();
-  // 草稿页面：只有具备页面查看权限的账号（含超级管理员）可预览 其他人 404
+  // 草稿页面：查看全部可预览任意草稿 查看自己只能预览自己创建的 其他人 404
   if (page.status !== 'PUBLISHED') {
     const session = await auth();
     const perms = session?.user?.permissions;
-    const canPreview = Array.isArray(perms) && (perms.includes('*') || perms.includes('page:get'));
+    const canPreview =
+      Array.isArray(perms) &&
+      (perms.includes('*') ||
+        perms.includes('page:view:all') ||
+        (perms.includes('page:view:own') && page.authorId === session?.user?.id));
     if (!canPreview) notFound();
   }
 

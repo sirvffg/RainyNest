@@ -56,7 +56,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   try {
     const gallery = await db.$transaction(async (tx) => {
-      const updated = await tx.gallery.update({ where: { id }, data: fields });
+      // 封面：显式填写优先，否则取第一张照片，没有照片则保留原封面
+      let coverImage = fields.coverImage?.trim()
+        ? fields.coverImage
+        : (photos?.[0]?.url ?? existing.coverImage ?? null);
+      // 原封面是本相册里被删掉的照片时，改指向剩余的第一张
+      if (photos !== undefined && coverImage) {
+        const oldUrls = (await tx.photo.findMany({ where: { galleryId: id }, select: { url: true } })).map((p) => p.url);
+        if (!photos.some((p) => p.url === coverImage) && oldUrls.includes(coverImage)) {
+          coverImage = photos[0]?.url ?? null;
+        }
+      }
+
+      const updated = await tx.gallery.update({ where: { id }, data: { ...fields, coverImage } });
       // 照片整体替换：先删后建
       if (photos !== undefined) {
         await tx.photo.deleteMany({ where: { galleryId: id } });

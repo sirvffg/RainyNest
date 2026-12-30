@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import type { Prisma } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { viewScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
@@ -18,14 +19,15 @@ export const dynamic = 'force-dynamic';
 
 const UC_STATUS = ['DRAFT', 'PENDING_REVIEW', 'PUBLISHED'] as const;
 
-// 我的文章：只返回自己的内容，附带各状态数量供标签页使用
+// 我的文章：按「查看全部 / 查看自己」决定范围，附带各状态数量供标签页使用
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
   }
-  // 文章管理列表要求创作 / 编辑权限，访客角色即使登录也不返回数据
-  if (!hasPermission(session, 'post:create') && !hasPermission(session, 'post:update')) {
+  // 文章管理列表要求创作或查看权限，访客角色即使登录也不返回数据
+  const scope = viewScope(session, 'post');
+  if (scope === 'none' && !hasPermission(session, 'post:create')) {
     return NextResponse.json({ error: '没有内容创作权限' }, { status: 403 });
   }
 
@@ -35,7 +37,7 @@ export async function GET(req: NextRequest) {
   const keyword = (sp.get('keyword') || '').trim();
   const status = sp.get('status') || '';
 
-  const baseWhere: Prisma.PostWhereInput = { authorId: session.user.id };
+  const baseWhere: Prisma.PostWhereInput = scope === 'all' ? {} : { authorId: session.user.id };
   const where: Prisma.PostWhereInput = {
     ...baseWhere,
     ...(UC_STATUS.includes(status as (typeof UC_STATUS)[number]) ? { status } : {}),

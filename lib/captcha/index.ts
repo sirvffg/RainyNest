@@ -35,6 +35,7 @@ const CORE_SCENES: Array<{
   key:
     | 'linkApplyCaptchaEnabled'
     | 'commentCaptchaEnabled'
+    | 'guestbookCaptchaEnabled'
     | 'loginCaptchaEnabled'
     | 'registerCaptchaEnabled'
     | 'forgotPasswordCaptchaEnabled'
@@ -51,6 +52,12 @@ const CORE_SCENES: Array<{
     label: '评论提交',
     description: '文章 页面 友链页的评论表单',
     key: 'commentCaptchaEnabled',
+  },
+  {
+    id: 'guestbook',
+    label: '留言板',
+    description: '前台留言板的留言表单',
+    key: 'guestbookCaptchaEnabled',
   },
   {
     id: 'login',

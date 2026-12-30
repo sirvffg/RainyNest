@@ -14,6 +14,7 @@ import {
   Clock,
   CloudRain,
   FileText,
+  FileStack,
   Globe,
   Heart,
   Home,
@@ -21,6 +22,7 @@ import {
   Link2,
   LogOut,
   MessageSquare,
+  MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
   Puzzle,
@@ -97,6 +99,9 @@ function isActive(pathname: string, href: string) {
 export default function UcShell({
   user,
   canPosts = true,
+  canPages = false,
+  canMoments = false,
+  canGuestbook = false,
   canManageLinks = false,
   pluginNav = [],
   children,
@@ -104,6 +109,12 @@ export default function UcShell({
   user: UcUser;
   /** 是否有内容创作权限：无权限时隐藏「文章」入口（页面本身也会服务端拦截） */
   canPosts?: boolean;
+  /** 页面管理权限（page:create 或 page:view|edit:*） */
+  canPages?: boolean;
+  /** 说说管理权限（moment:create 或 moment:view|edit:*） */
+  canMoments?: boolean;
+  /** 留言板权限（guestbook:view|edit:*） */
+  canGuestbook?: boolean;
   /** 是否有自己的友链管理权限（友链申请通过后自动授予） */
   canManageLinks?: boolean;
   pluginNav?: UcPluginNavItem[];
@@ -116,9 +127,12 @@ export default function UcShell({
   const userMenuRef = useRef<HTMLDivElement>(null);
   // 桌面端侧栏收缩状态
   const [collapsed, setCollapsed] = useState(false);
-  // 访客等无创作权限的角色不显示「文章」导航；友链管理按权限显示
+  // 访客等无创作权限的角色不显示「文章」导航；页面 / 说说 / 留言板 / 友链管理按权限显示
   const navItems = [
     ...(canPosts ? NAV : NAV.filter((item) => item.href !== '/uc/posts')),
+    ...(canPages ? [{ href: '/uc/pages', label: '页面', icon: FileStack }] : []),
+    ...(canMoments ? [{ href: '/uc/moments', label: '说说', icon: Sparkles }] : []),
+    ...(canGuestbook ? [{ href: '/uc/guestbook', label: '留言板', icon: MessageSquareText }] : []),
     ...(canManageLinks ? [{ href: '/uc/links', label: '友链', icon: Link2 }] : []),
   ];
 
@@ -165,7 +179,11 @@ export default function UcShell({
   }, [pathname]);
 
   // 编辑器页面走沉浸式布局：铺满宽度与高度，不套内容最大宽度
-  const immersive = pathname === '/uc/posts/new' || /^\/uc\/posts\/[^/]+\/edit$/.test(pathname);
+  const immersive =
+    pathname === '/uc/posts/new' ||
+    /^\/uc\/posts\/[^/]+\/edit$/.test(pathname) ||
+    pathname === '/uc/pages/new' ||
+    /^\/uc\/pages\/[^/]+\/edit$/.test(pathname);
 
   const nav = (
     <nav className="flex flex-col gap-1">
