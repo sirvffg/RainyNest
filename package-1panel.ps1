@@ -282,16 +282,18 @@ if [ ! -f .next/BUILD_ID ]; then
 fi
 
 echo "[boot] 执行数据库迁移与初始化"
+# 迁移是照着既有库增量补写的，部分迁移假设列已存在（如 Attachment.scene），
+# 空库逐条 migrate deploy 必然失败：先用 schema 直接建表，再标记历史迁移已应用
+DB_FILE="$(node -e "console.log(require('./scripts/lib/data-root.cjs').dbDir() + '/blog.db')")"
+if [ ! -f "$DB_FILE" ]; then
+  echo "[boot] 空库初始化：按 schema 直接建表"
+  npx prisma db push --skip-generate --schema=prisma/schema.prisma
+  node scripts/baseline-migrations.js
+fi
 npx prisma migrate deploy --schema=prisma/schema.prisma
 npx prisma migrate deploy --schema=prisma-analytics/analytics.prisma
 node scripts/init-analytics-db.js
 node scripts/init-fts.js
-
-if [ ! -f data/.seeded ]; then
-  echo "[boot] 首次启动，写入种子数据（管理员 admin / admin123）"
-  npm run db:seed || echo "[boot] 种子写入失败，可稍后手动执行 npm run db:seed"
-  touch data/.seeded
-fi
 
 echo "[boot] 启动 Next.js：0.0.0.0:$PORT"
 exec node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
@@ -324,13 +326,19 @@ RainyNest 1Panel 部署包
   7. 创建反向代理网站，代理到 http://127.0.0.1:3000
 
 首次启动自动执行
-  prisma generate -> prisma migrate deploy -> 统计库 / 全文索引初始化 -> 种子数据
+  prisma generate -> 空库按 schema 建表并标记历史迁移 -> migrate deploy -> 统计库 / 全文索引初始化
+  说明：prisma/migrations 是照着既有库增量补写的，空库逐条 deploy 会失败，所以首次用 db push 建表
   会话密钥：NEXTAUTH_SECRET / AUTH_SECRET 在包内留空，boot.sh 首次启动生成 32 字节随机值
   并写回 .env，之后每次重启沿用同一份，不会让用户掉登录
-  管理员账号：admin    初始密码：admin123
+
+首次访问会进入安装向导
+  访问站点根地址会自动跳到 /install，按四步完成：环境自检 -> 站点信息 -> 管理员账号 -> 完成
+  安装成功后写入 data/.installed 标记，之后不再出现向导
+  数据库里已有站长用户的站点（例如用 -WithDatabase 迁移过来的）会被直接放行，不弹安装页
+  忘记管理员密码时删除 data/.installed 无效，用 npm run db:seed 重置为 admin / admin123
 
 上线后必须处理
-  1. 修改管理员密码
+  1. 建议在后台改一次管理员密码
   2. 用域名访问时把 .env 里的 NEXTAUTH_URL 改成 https://你的域名，或直接删掉这一行
      （AUTH_TRUST_HOST=true 会按请求的 Host 自动判断）。保持 http://localhost:3000
      的话登录成功会跳转到 localhost，域名访问会失败
@@ -414,5 +422,5 @@ Write-Host "  2) Node 版本 20.x，端口 3000" -ForegroundColor Gray
 Write-Host "  3) 安装依赖：npm install --include=dev" -ForegroundColor Gray
 Write-Host "  4) 启动命令：bash boot.sh" -ForegroundColor Gray
 Write-Host "  5) 反向代理到 http://127.0.0.1:3000" -ForegroundColor Gray
-Write-Host "`n首次启动自动建表、写种子数据，并生成会话密钥写入 .env（管理员 admin / admin123）" -ForegroundColor Yellow
+Write-Host "`n首次访问站点会自动进入安装向导，按步骤设置站点信息与管理员账号" -ForegroundColor Yellow
 Write-Host "用域名访问时记得把 .env 里的 NEXTAUTH_URL 改成你的域名，否则登录会跳回 localhost" -ForegroundColor Yellow

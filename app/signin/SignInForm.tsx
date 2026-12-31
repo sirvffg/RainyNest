@@ -793,6 +793,13 @@ export default function SignInForm({
             <h1 className="mt-3 text-xl font-bold">登录 RainyNest</h1>
           </div>
 
+          {/* 安装向导跳转过来时的提示 */}
+          {searchParams.get('installed') === '1' && (
+            <p className="anim-fade-in-up mt-4 rounded border border-primary/30 bg-primary/5 px-3 py-2 text-center text-xs text-primary">
+              安装完成 用刚设置的管理员账号登录
+            </p>
+          )}
+
           {/* 登录方式切换：对应消息通道关闭时不提供验证码登录 二次验证步骤中隐藏避免重复 */}
           {!twoFactorStep && showModeTabs && (
           <div className={`mt-6 grid ${tabCols} gap-1 rounded border border-line p-1`}>

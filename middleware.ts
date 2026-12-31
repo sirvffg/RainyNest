@@ -5,6 +5,7 @@ import NextAuth from 'next-auth';
 import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import { authConfig } from '@/lib/auth.config';
 import { getSiteSetting } from '@/lib/site';
+import { getInstallState } from '@/lib/install/state';
 import { getUserUnverifiedFlags } from '@/lib/account-restriction';
 import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache';
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
@@ -344,6 +345,28 @@ export default async function middleware(req: NextRequest, event: NextFetchEvent
       res.headers.set('Content-Disposition', 'attachment');
     }
     return res;
+  }
+
+  // ① 安装向导：未安装时全站引导到 /install，已安装后 /install 回首页
+  // 状态来自 data/.installed 与站长用户，带短 TTL 缓存，不随进程重启失效
+  if (!pathname.startsWith('/_next') && !pathname.startsWith('/uploads/')) {
+    const isInstallPath = pathname === '/install' || pathname.startsWith('/install/');
+    const isInstallApi = pathname === '/api/install' || pathname.startsWith('/api/install/');
+    const isStaticAsset = pathname === '/favicon.webp' || pathname === '/logo.webp' || pathname === '/robots.txt';
+    if (!isInstallPath && !isInstallApi && !isStaticAsset) {
+      const installState = await getInstallState();
+      if (!installState.installed) {
+        if (pathname.startsWith('/api')) {
+          return NextResponse.json({ error: '站点尚未完成安装', code: 'NOT_INSTALLED' }, { status: 409 });
+        }
+        return NextResponse.redirect(new URL('/install', req.url));
+      }
+    } else if (isInstallPath) {
+      const installState = await getInstallState();
+      if (installState.installed) {
+        return NextResponse.redirect(new URL('/', req.url));
+      }
+    }
   }
 
   // ① IP 封禁：整站拦截，只放行申诉页与申诉接口
