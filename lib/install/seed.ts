@@ -139,6 +139,14 @@ export async function seedBaseData(client: SeedClient, options: SeedOptions): Pr
     });
   }
 
+  // 4.5 默认菜单：前台导航的基础数据，与是否导入示例内容无关，始终补齐
+  const menuCount = await client.menu.count();
+  if (menuCount === 0) {
+    for (const menu of DEFAULT_MENUS) {
+      await client.menu.create({ data: menu });
+    }
+  }
+
   // 5. 站点设置：仅在缺失时创建，安装向导填写的站点信息带进去
   await client.siteSetting.upsert({
     where: { id: 'default' },
@@ -249,18 +257,6 @@ export async function seedBaseData(client: SeedClient, options: SeedOptions): Pr
           status: 'PUBLISHED',
         },
       });
-
-      for (const menu of DEFAULT_MENUS) {
-        await client.menu.create({ data: menu });
-      }
-    }
-  } else {
-    // 不导入示例文章时也要有可用菜单，否则前台导航是空的
-    const menuCount = await client.menu.count();
-    if (menuCount === 0) {
-      for (const menu of DEFAULT_MENUS) {
-        await client.menu.create({ data: menu });
-      }
     }
   }
 

@@ -85,6 +85,33 @@ function StatsContent() {
   // 归属地更新后递增，子卡片各自重新拉取明细
   const [refreshKey, setRefreshKey] = useState(0);
   const [geoLoading, setGeoLoading] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
+  // 手动触发聚合与缓存重算（服务端校验 stats:view 权限）
+  const updateStats = async () => {
+    if (updating) return;
+    setUpdating(true);
+    try {
+      const res = await fetch('/api/console/stats/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days }),
+      });
+      if (!res.ok) throw new Error('请求失败');
+      const data = (await res.json()) as { skipped?: boolean; pv?: number; uv?: number };
+      if (data.skipped) {
+        toast('正在更新中，请稍候', 'info');
+      } else {
+        toast(`数据已更新${data.pv != null ? ` · ${data.pv} PV` : ''}`, 'success');
+        setRefreshKey((key) => key + 1);
+        load();
+      }
+    } catch {
+      toast('更新数据失败', 'error');
+    }
+    setUpdating(false);
+  };
+
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -178,8 +205,16 @@ function StatsContent() {
             )}
             更新归属地
           </button>
-          <button type="button" onClick={load} disabled={loading} aria-label="刷新统计" className="rounded-lg border border-line bg-bg p-2.5 text-fg-muted transition hover:text-primary disabled:opacity-50">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          <button
+            type="button"
+            onClick={updateStats}
+            disabled={updating}
+            aria-label="更新数据"
+            title="立即聚合最新访问记录并刷新统计"
+            className="group flex h-[38px] items-center gap-1.5 rounded-lg bg-primary px-3.5 text-sm font-medium text-white shadow-sm transition-all duration-200 hover:bg-primary-hover hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 transition-transform duration-500 ${updating ? 'animate-spin' : 'group-hover:rotate-180'}`} />
+            更新数据
           </button>
         </div>
       </header>

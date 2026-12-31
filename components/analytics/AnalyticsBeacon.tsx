@@ -29,7 +29,11 @@ function readDocStatus(): number | null {
 function readSessionId(): string {
   let sid = sessionStorage.getItem('rn-sid');
   if (!sid) {
-    sid = crypto.randomUUID();
+    // HTTP 部署属于非安全上下文，crypto.randomUUID 不存在，必须降级生成
+    sid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     sessionStorage.setItem('rn-sid', sid);
   }
   return sid;

@@ -79,7 +79,8 @@
     "sharp": "^0.35.5",
     "undici": "^7.30.5",
     "unified": "^11.0.5",
-    "zod": "^3.25.76"
+    "zod": "^3.25.76",
+    "prisma": "^5.22.0"
   },
   "devDependencies": {
     "@rainynest/plugin-types": "^0.16.0",
@@ -94,7 +95,6 @@
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "postcss": "^8.5.6",
-    "prisma": "^5.22.0",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.20.0",
     "typescript": "^5.8.0"

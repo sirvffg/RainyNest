@@ -238,7 +238,12 @@ function MenuContent() {
       } else {
         const data = await res.json().catch(() => null);
         const newItem: MenuNode = {
-          id: data?.id ?? crypto.randomUUID(),
+          // HTTP 部署下 crypto.randomUUID 不可用，降级生成临时 id
+          id:
+            data?.id ??
+            (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`),
           name: body.name,
           url: body.url,
           icon: body.icon ?? null,

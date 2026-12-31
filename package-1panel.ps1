@@ -184,7 +184,52 @@ if ($WithDatabase) {
     Write-Note '未找到 data\db，跳过数据库附带'
   }
 } else {
-  Write-Info '未附带数据库：服务器首次启动自动建表并写入种子数据（加 -WithDatabase 可迁移现有数据）'
+  Write-Info '未附带数据库：服务器首次启动自动建表（加 -WithDatabase 可迁移现有数据）'
+}
+
+# ── 4.1 预生成空数据库 ─────────────────────────────────────
+# 提前把空库连同迁移记录一起做好，服务器启动时只剩 migrate deploy 与初始化，
+# 这样依赖里不再需要 tsx 等构建期工具，面板直接 npm install 即可
+if (-not $WithDatabase -and $Mode -eq 'prebuilt') {
+  Write-Step '预生成空数据库'
+  $tmpData = Join-Path $env:TEMP 'rainynest-pkg-db'
+  if (Test-Path $tmpData) { Remove-Item $tmpData -Recurse -Force }
+  $tmpDbDir = Join-Path $tmpData 'db'
+  New-Item -ItemType Directory -Path $tmpDbDir -Force | Out-Null
+
+  $plainUrl = 'file:' + ((Join-Path $tmpDbDir 'blog.db') -replace '\\', '/')
+  $analyticsUrl = 'file:' + ((Join-Path $tmpDbDir 'analytics.db') -replace '\\', '/')
+  $savedDataRoot = $env:RN_DATA_DIR
+  $savedDbUrl = $env:DATABASE_URL
+  $savedAnalyticsUrl = $env:ANALYTICS_DATABASE_URL
+  $env:RN_DATA_DIR = $tmpData
+  $env:DATABASE_URL = $plainUrl
+  $env:ANALYTICS_DATABASE_URL = $analyticsUrl
+
+  try {
+    & npx prisma db push --skip-generate --schema=prisma/schema.prisma 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '预生成主库失败：prisma db push' }
+    & node scripts/baseline-migrations.js 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '预生成主库失败：baseline-migrations' }
+    & npx prisma migrate deploy --schema=prisma/schema.prisma 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '预生成主库失败：migrate deploy' }
+    & npx prisma migrate deploy --schema=prisma-analytics/analytics.prisma 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '预生成统计库失败：migrate deploy' }
+    & node scripts/init-analytics-db.js 2>&1 | Out-Null
+    & node scripts/init-fts.js 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '预生成统计库失败：init' }
+  } finally {
+    $env:RN_DATA_DIR = $savedDataRoot
+    $env:DATABASE_URL = $savedDbUrl
+    $env:ANALYTICS_DATABASE_URL = $savedAnalyticsUrl
+  }
+
+  # 只带走干净的空库：不含用户、不含 .installed，服务器首次访问仍是安装向导
+  Get-ChildItem $tmpDbDir -File | Where-Object { $_.Extension -in @('.db', '.db-wal', '.db-shm') } | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $staging 'data\db') -Force
+  }
+  Remove-Item $tmpData -Recurse -Force
+  Write-Ok 'data/db 已预置空库（迁移已标记，启动时无需建表）'
 }
 
 # ── 5. 规范化环境变量 ──────────────────────────────────────
@@ -228,72 +273,60 @@ $bootScript = @'
 #!/usr/bin/env bash
 # RainyNest 启动脚本
 # 1Panel Node.js 运行环境「启动命令」填：bash boot.sh
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")"
 
 export NODE_ENV=production
 PORT="${PORT:-3000}"
 export PORT
 
-mkdir -p data/db data/uploads data/emoji-library data/plugins-db data/plugins-json data/upload-chunks data/cache data/backups data/logs
+DATA_ROOT="${RN_DATA_DIR:-$PWD/data}"
+DB_FILE="$DATA_ROOT/db/blog.db"
+
+log() { echo "[boot] $*"; }
+die() { echo "[boot] ✗ $*" >&2; exit 1; }
+trap 'echo "[boot] ✗ 启动中断（第 ${LINENO} 行），见上方错误" >&2' ERR
+
+mkdir -p "$DATA_ROOT/db" "$DATA_ROOT/uploads" "$DATA_ROOT/emoji-library" "$DATA_ROOT/plugins-db" "$DATA_ROOT/plugins-json" "$DATA_ROOT/upload-chunks" "$DATA_ROOT/cache" "$DATA_ROOT/backups" "$DATA_ROOT/logs"
 
 # 会话密钥：包内留空，首次启动生成 32 字节随机值并写回 .env，之后重启沿用同一份
-ensure_session_secret() {
-  node -e '
-const fs = require("fs");
-const crypto = require("crypto");
-const keys = ["NEXTAUTH_SECRET", "AUTH_SECRET"];
-const file = ".env";
-let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-const isEmpty = (key) => {
-  const m = text.match(new RegExp("^[ \\t]*" + key + "[ \\t]*=(.*)$", "m"));
-  if (!m) return true;
-  return m[1].trim().replace(/^["\x27]|["\x27]$/g, "") === "";
-};
-if (!keys.some(isEmpty)) process.exit(0);
-const value = crypto.randomBytes(32).toString("base64");
-for (const key of keys) {
-  const pattern = new RegExp("^[ \\t]*" + key + "[ \\t]*=.*$", "m");
-  if (pattern.test(text)) {
-    text = text.replace(pattern, key + "=\"" + value + "\"");
-  } else {
-    if (text && !text.endsWith("\n")) text += "\n";
-    text += key + "=\"" + value + "\"\n";
-  }
-}
-fs.writeFileSync(file, text);
-console.log("[boot] 已生成会话密钥并写入 .env");
-'
-}
-ensure_session_secret
+node scripts/ensure-session-secret.js || die "会话密钥生成失败（检查 .env 是否可写）"
 
 if [ ! -d node_modules/next ]; then
   echo "[boot] 未发现依赖，执行 npm install（首次启动耗时较长，建议先在面板点安装依赖）"
-  npm install --include=dev --no-audit --no-fund
+  npm install --no-audit --no-fund || die "npm install 失败"
 fi
 
+echo "[boot] 同步前端静态资源"
+node scripts/ensure-extensions.js || die "扩展安装态同步失败"
+node scripts/generate-theme-registry.js || die "主题注册表生成失败"
+node scripts/sync-momark.js || die "Momark 资源同步失败"
+node scripts/sync-monaco.js || die "Monaco 资源同步失败"
+
 echo "[boot] 生成 Prisma 客户端"
-npx prisma generate
-npx prisma generate --schema=prisma-analytics/analytics.prisma
+npx prisma generate || die "主库 Prisma 客户端生成失败"
+npx prisma generate --schema=prisma-analytics/analytics.prisma || die "统计库 Prisma 客户端生成失败"
 
 if [ ! -f .next/BUILD_ID ]; then
   echo "[boot] 未发现构建产物，执行 next build"
-  npm run build
+  npm run build || die "next build 失败"
 fi
 
 echo "[boot] 执行数据库迁移与初始化"
 # 迁移是照着既有库增量补写的，部分迁移假设列已存在（如 Attachment.scene），
 # 空库逐条 migrate deploy 必然失败：先用 schema 直接建表，再标记历史迁移已应用
-DB_FILE="$(node -e "console.log(require('./scripts/lib/data-root.cjs').dbDir() + '/blog.db')")"
 if [ ! -f "$DB_FILE" ]; then
   echo "[boot] 空库初始化：按 schema 直接建表"
-  npx prisma db push --skip-generate --schema=prisma/schema.prisma
-  node scripts/baseline-migrations.js
+  npx prisma db push --skip-generate --schema=prisma/schema.prisma || die "主库建表失败"
+  node scripts/baseline-migrations.js || die "历史迁移标记失败"
 fi
-npx prisma migrate deploy --schema=prisma/schema.prisma
-npx prisma migrate deploy --schema=prisma-analytics/analytics.prisma
-node scripts/init-analytics-db.js
-node scripts/init-fts.js
+npx prisma migrate deploy --schema=prisma/schema.prisma || die "主库迁移失败"
+npx prisma migrate deploy --schema=prisma-analytics/analytics.prisma || die "统计库迁移失败：先确认没有其他实例占用 data/db/analytics.db（database is locked）"
+node scripts/init-analytics-db.js || die "统计库初始化失败"
+node scripts/init-fts.js || die "全文索引初始化失败"
+
+echo "[boot] 校验数据库结构"
+node scripts/verify-databases.js || die "数据库校验未通过，见上方缺表清单"
 
 echo "[boot] 启动 Next.js：0.0.0.0:$PORT"
 exec node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
@@ -312,7 +345,7 @@ RainyNest 1Panel 部署包
   app components lib types   源码（服务器生成客户端、写入种子数据时需要）
   prisma prisma-analytics    schema 与迁移
   generated/        统计库 Prisma 客户端
-  data/             运行时数据目录（数据库、附件、插件配置都在这里，备份只需备份它）
+  data/             运行时数据目录（含预置的空数据库，备份只需备份它）
   boot.sh           启动脚本，自动完成生成客户端 / 迁移 / 初始化 / 启动
   .env              环境变量
 
@@ -321,13 +354,14 @@ RainyNest 1Panel 部署包
   2. 源码：上传本 zip，运行目录指向解压后的目录（package.json 所在层）
   3. Node 版本：20.x
   4. 端口：3000
-  5. 安装依赖：npm install --include=dev（一定要包含 devDependencies，prisma CLI 与 tsx 在里面）
+  5. 安装依赖：npm install（prisma CLI 已在 dependencies，不需要 --include=dev）
   6. 启动命令：bash boot.sh
   7. 创建反向代理网站，代理到 http://127.0.0.1:3000
 
 首次启动自动执行
-  prisma generate -> 空库按 schema 建表并标记历史迁移 -> migrate deploy -> 统计库 / 全文索引初始化
-  说明：prisma/migrations 是照着既有库增量补写的，空库逐条 deploy 会失败，所以首次用 db push 建表
+  包内已预置空数据库（表结构与迁移记录都在），启动只做 prisma generate -> migrate deploy -> 统计库 / 全文索引初始化
+  说明：prisma/migrations 是照着既有库增量补写的，空库逐条 deploy 会失败，所以建库改由打包时完成
+  若 data/db/blog.db 被删掉，boot.sh 会自动用 db push 重新建表并标记历史迁移
   会话密钥：NEXTAUTH_SECRET / AUTH_SECRET 在包内留空，boot.sh 首次启动生成 32 字节随机值
   并写回 .env，之后每次重启沿用同一份，不会让用户掉登录
 
@@ -335,7 +369,7 @@ RainyNest 1Panel 部署包
   访问站点根地址会自动跳到 /install，按四步完成：环境自检 -> 站点信息 -> 管理员账号 -> 完成
   安装成功后写入 data/.installed 标记，之后不再出现向导
   数据库里已有站长用户的站点（例如用 -WithDatabase 迁移过来的）会被直接放行，不弹安装页
-  忘记管理员密码时删除 data/.installed 无效，用 npm run db:seed 重置为 admin / admin123
+  忘记管理员密码时删除 data/.installed 无效，执行 npx tsx prisma/seed.ts 重置为 admin / admin123（npx 会自动下载 tsx）
 
 上线后必须处理
   1. 建议在后台改一次管理员密码
@@ -419,7 +453,7 @@ Write-Host "  大小  $zipMb MB" -ForegroundColor White
 Write-Host "`n1Panel / 宝塔 导入步骤" -ForegroundColor Cyan
 Write-Host "  1) 网站 -> Node 项目 -> 创建，上传该 zip，运行目录为解压目录" -ForegroundColor Gray
 Write-Host "  2) Node 版本 20.x，端口 3000" -ForegroundColor Gray
-Write-Host "  3) 安装依赖：npm install --include=dev" -ForegroundColor Gray
+Write-Host "  3) 安装依赖：npm install" -ForegroundColor Gray
 Write-Host "  4) 启动命令：bash boot.sh" -ForegroundColor Gray
 Write-Host "  5) 反向代理到 http://127.0.0.1:3000" -ForegroundColor Gray
 Write-Host "`n首次访问站点会自动进入安装向导，按步骤设置站点信息与管理员账号" -ForegroundColor Yellow
