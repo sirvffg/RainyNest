@@ -1,10 +1,21 @@
 // app/tags/page.tsx — 标签云（字号按文章数递增）
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import { Tag as TagIcon, Tags } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import { resolveSystemTemplate, type TagsTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/tags' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 // 文章数映射字号：1 篇 0.875rem → 最多 1.75rem
 function fontSize(count: number, max: number): string {

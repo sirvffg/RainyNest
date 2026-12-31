@@ -9,7 +9,6 @@ import { execFile } from 'node:child_process';
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/api-auth';
 import { db } from '@/lib/prisma';
-import { getSiteSetting } from '@/lib/site';
 import { clearThemeCache } from '@/lib/theme';
 
 export const runtime = 'nodejs';
@@ -28,12 +27,6 @@ interface GitInstallBody {
 export async function POST(req: NextRequest) {
   const check = await requirePermission('theme:install');
   if (check) return check;
-
-  // 站点开关：允许 Git 安装主题
-  const site = await getSiteSetting();
-  if (!site.allowThemeGitInstall) {
-    return NextResponse.json({ error: '站点已关闭 Git 安装主题' }, { status: 403 });
-  }
 
   let body: GitInstallBody;
   try {

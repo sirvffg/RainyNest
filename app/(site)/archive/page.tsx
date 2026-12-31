@@ -1,10 +1,21 @@
 // app/archive/page.tsx — 归档时间轴（按年份分组）
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import { Archive } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import { resolveSystemTemplate, type ArchiveTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/archive' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 interface ArchivePost {
   id: string;

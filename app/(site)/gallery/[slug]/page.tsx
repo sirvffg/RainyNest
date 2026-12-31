@@ -5,8 +5,12 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { ArrowLeft, Image as ImageIcon } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
+import JsonLd from '@/components/seo/JsonLd';
+import { breadcrumbJsonLd } from '@/lib/seo/jsonld';
 import PhotoGrid from '@/components/gallery/PhotoGrid';
 import { resolveSystemTemplate, type PhotoTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 600;
 
@@ -16,13 +20,20 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
+  const site = await getSiteSetting();
   try {
     const gallery = await db.gallery.findUnique({ where: { slug } });
     if (!gallery) return { title: '相册不存在' };
     return {
       title: gallery.title,
       description: gallery.description || undefined,
-      openGraph: { title: gallery.title, description: gallery.description || undefined, images: gallery.coverImage ? [gallery.coverImage] : undefined },
+      alternates: { canonical: `/gallery/${encodeURIComponent(slug)}` },
+      ...socialMeta(site, {
+        title: gallery.title,
+        description: gallery.description || undefined,
+        image: gallery.coverImage,
+        type: 'article',
+      }),
     };
   } catch {
     return { title: '相册' };
@@ -59,6 +70,15 @@ export default async function GalleryDetailPage({ params }: Props) {
       </div>
     );
 
+  // 结构化数据：首页 > 相册 > 当前相册
+  const site = await getSiteSetting();
+  const baseUrl = site.url.replace(/\/+$/, '');
+  const breadcrumbLd = breadcrumbJsonLd(baseUrl, [
+    { name: '首页', path: '/' },
+    { name: '相册', path: '/gallery' },
+    { name: gallery.title },
+  ]);
+
   let Override: Awaited<ReturnType<typeof resolveSystemTemplate<PhotoTemplateProps>>> = null;
   try {
     Override = await resolveSystemTemplate<PhotoTemplateProps>('photo');
@@ -69,16 +89,20 @@ export default async function GalleryDetailPage({ params }: Props) {
   if (Override) {
     const Template = Override.default;
     return (
-      <Template
-        gallery={{ title: gallery.title, description: gallery.description }}
-        photos={photos}
-        slots={{ grid: gridNode }}
-      />
+      <>
+        <JsonLd data={breadcrumbLd} />
+        <Template
+          gallery={{ title: gallery.title, description: gallery.description }}
+          photos={photos}
+          slots={{ grid: gridNode }}
+        />
+      </>
     );
   }
 
   return (
     <div>
+      <JsonLd data={breadcrumbLd} />
       {/* 页头 */}
       <header className="anim-fade-in-up">
         <Link

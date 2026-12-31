@@ -3,7 +3,6 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requirePermission } from '@/lib/api-auth';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/prisma';
-import { analytics } from '@/lib/analytics';
 import { listSessions } from '@/lib/session-store';
 import { isPlaceholderEmail } from '@/lib/user-lookup';
 import { lookupIp } from '@/lib/geo/ip';
@@ -160,7 +159,6 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     momentCount,
     linkCount,
     attachmentCount,
-    loginLogs,
   ] = await Promise.all([
     db.identity.findMany({
       where: { userId: id },
@@ -207,25 +205,6 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     db.moment.count({ where: { userId: id } }),
     db.link.count({ where: { ownerUserId: id } }),
     db.attachment.count({ where: { uploaderId: id } }),
-    // 登录记录：访问库 LoginLog 保留全量历史（含失败），主库只留有效会话
-    analytics.loginLog
-      .findMany({
-        where: { userId: id },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-        select: {
-          id: true,
-          username: true,
-          method: true,
-          ip: true,
-          ipLocation: true,
-          userAgent: true,
-          success: true,
-          reason: true,
-          createdAt: true,
-        },
-      })
-      .catch(() => []),
   ]);
 
   // 会话补充 IP 归属地（本地 ip2region 库，进程内有缓存）
@@ -300,7 +279,6 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
     authenticators,
     usernameHistory,
     sessions: sessionsWithLocation,
-    loginLogs,
     lastLoginLocation,
   });
 }

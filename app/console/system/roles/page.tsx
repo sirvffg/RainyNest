@@ -96,21 +96,21 @@ const GROUP_ICONS: Record<string, typeof Users> = {
   控制台: Monitor,
 };
 
-/** 内容组资源顺序：文章下紧跟分类标签，其余对齐后台侧栏菜单（评论 留言板 页面 说说 附件 表情库 相册 友链 订阅 菜单） */
+/** 内容组资源顺序：文章下紧跟分类标签，其余对齐后台侧栏菜单（评论 页面 说说 留言板 相册 友链 订阅 菜单 表情库） */
 const CONTENT_RESOURCE_ORDER = [
   'post',
   'category',
   'tag',
   'comment',
-  'guestbook',
   'page',
   'moment',
-  'photo',
-  'emoji',
+  'guestbook',
   'gallery',
+  'photo',
   'link',
   'feed',
   'menu',
+  'emoji',
 ];
 
 const inputClass =

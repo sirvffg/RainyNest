@@ -248,9 +248,27 @@ export async function buildAtomFeed(): Promise<string> {
     ...(icon ? [`  <icon>${escapeXml(icon)}</icon>`] : []),
     ...(logo ? [`  <logo>${escapeXml(logo)}</logo>`] : []),
     '  <generator>RainyNest</generator>',
-    `  <author><name>${escapeXml(site?.author || title)}</name></author>`,
+    `  <author><name>${escapeXml(title)}</name></author>`,
     ...entries,
     '</feed>',
   ];
   return lines.join('\n');
+}
+
+/** RSS 订阅响应：/rss.xml 与 /rss 共用，关闭订阅时返回 404 */
+export async function rssResponse(): Promise<Response> {
+  const site = await getSiteSetting();
+  if (site.enableRss === false) return new Response('RSS 订阅已关闭', { status: 404 });
+  return new Response(await buildRssFeed(), {
+    headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
+  });
+}
+
+/** Atom 订阅响应：/atom.xml 与 /atom 共用，关闭订阅时返回 404 */
+export async function atomResponse(): Promise<Response> {
+  const site = await getSiteSetting();
+  if (site.enableRss === false) return new Response('订阅源已关闭', { status: 404 });
+  return new Response(await buildAtomFeed(), {
+    headers: { 'Content-Type': 'application/atom+xml; charset=utf-8' },
+  });
 }

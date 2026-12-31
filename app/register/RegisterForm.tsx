@@ -6,6 +6,7 @@ import { signIn } from 'next-auth/react';
 import { CloudRain, Lock, User, Mail, AtSign, Smartphone, ShieldCheck } from 'lucide-react';
 import Modal from '@/components/admin/Modal';
 import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
+import EmailDomainHint from '@/components/shared/EmailDomainHint';
 
 const inputCls =
   'w-full pl-10 pr-3 py-2.5 rounded border border-line bg-bg text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
@@ -268,8 +269,10 @@ export default function RegisterForm({
                 placeholder={emailRequired ? '邮箱（必填 需验证）' : '邮箱'}
                 required
                 autoComplete="email"
-                className={inputCls}
+                className={`${inputCls} pr-9`}
               />
+              {/* 悬停查看当前允许注册的邮箱域名 */}
+              <EmailDomainHint className="absolute right-3 top-1/2 -translate-y-1/2" />
             </div>
 
             {emailRequired && !mailEnabled && (
@@ -379,14 +382,14 @@ export default function RegisterForm({
             </div>
 
             {agreement && (
-              <label className="flex cursor-pointer items-start gap-2 text-xs text-fg-muted anim-fade-in">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-fg-muted anim-fade-in">
                 <input
                   type="checkbox"
                   checked={agreed}
                   onChange={(e) => setAgreed(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                  className="h-3.5 w-3.5 shrink-0 accent-primary"
                 />
-                <span>
+                <span className="leading-none">
                   我已阅读并同意
                   <button
                     type="button"

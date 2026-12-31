@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import UploadBridge from '@/components/shared/UploadBridge';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 import {
   Activity,
   Bell,
@@ -45,6 +46,8 @@ export interface UcUser {
   avatar: string | null;
   email?: string | null;
   roleText?: string;
+  /** 站长账号：名字旁展示站长标识 */
+  siteOwner?: boolean;
   canConsole: boolean;
 }
 
@@ -392,8 +395,11 @@ export default function UcShell({
               {!collapsed && (
                 <>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold leading-tight" title={user.displayName}>
-                      {user.displayName}
+                    <span className="flex min-w-0 items-center gap-1">
+                      <span className="truncate text-sm font-semibold leading-tight" title={user.displayName}>
+                        {user.displayName}
+                      </span>
+                      {user.siteOwner && <SiteOwnerBadge />}
                     </span>
                     <span className="mt-0.5 block truncate text-[11px] leading-tight text-fg-muted" title={user.roleText || `@${user.username}`}>
                       {user.roleText || `@${user.username}`}

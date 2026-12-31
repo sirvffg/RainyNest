@@ -1,8 +1,12 @@
 // app/page.tsx — 首页（SSG + ISR）
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import { BookOpen, ArrowRight, PenLine } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
+import JsonLd from '@/components/seo/JsonLd';
+import { publisherJsonLd } from '@/lib/seo/jsonld';
+import { socialMeta } from '@/lib/seo/meta';
 import PostCard, { type PostCardData } from '@/components/post/PostCard';
 import {
   resolveSystemTemplate,
@@ -11,6 +15,14 @@ import {
 } from '@/lib/theme/templates';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/' },
+    ...socialMeta(site, { title: site.title, description: site.description || undefined }),
+  };
+}
 
 export default async function HomePage() {
   const site = await getSiteSetting();
@@ -74,8 +86,30 @@ export default async function HomePage() {
     return <Template site={templateSite} posts={posts} total={total} slots={{ posts: postsArea }} />;
   }
 
+  // JSON-LD：站点检索与组织信息
+  const baseUrl = site.url.replace(/\/+$/, '');
+  const homeJsonLd = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: site.title,
+      url: baseUrl,
+      description: site.description || undefined,
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${baseUrl}/search?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
+    },
+    {
+      '@context': 'https://schema.org',
+      ...publisherJsonLd(site),
+    },
+  ];
+
   return (
     <div className="space-y-12">
+      <JsonLd data={homeJsonLd} />
       {/* Hero */}
       <section className="py-10 text-center anim-fade-in-up">
         <h1 className="text-4xl md:text-5xl font-bold tracking-tight">

@@ -18,6 +18,7 @@ import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
 import { cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
 import { isRateLimited } from '@/lib/comment/rate-limit';
+import { fireExtensionPoint } from '@/lib/plugin/engine';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -45,6 +46,8 @@ export async function GET(req: NextRequest, { params }: Ctx) {
 const putSchema = z
   .object({
     status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+    // 拒绝原因：只在 status=REJECTED 时写入，通过或改回待审时清空
+    rejectReason: z.string().max(200).optional(),
     pinned: z.boolean().optional(),
     hidden: z.boolean().optional(),
     content: z.string().min(1).max(20000).optional(),
@@ -83,7 +86,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { status, pinned, hidden, content } = parsed.data;
+  const { status, rejectReason, pinned, hidden, content } = parsed.data;
   const format = parsed.data.format ?? (existing.contentFormat === 'html' ? 'html' : 'markdown');
   if (parsed.data.format && content === undefined) {
     return NextResponse.json({ error: '修改内容格式时必须同时提交内容' }, { status: 400 });
@@ -111,8 +114,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     content?: string;
     contentFormat?: string;
     editedAt?: Date;
+    reviewedAt?: Date;
+    reviewedBy?: string | null;
+    rejectReason?: string | null;
   } = {};
-  if (status) data.status = status;
+  if (status) {
+    data.status = status;
+    // 状态真正发生变化时记录审核人与时间；通过时清空上一次的拒绝原因
+    if (status !== existing.status) {
+      data.reviewedAt = new Date();
+      data.reviewedBy = session?.user?.id ?? null;
+      data.rejectReason = status === 'REJECTED' ? rejectReason?.trim() || null : null;
+    }
+  }
   if (pinned !== undefined) data.pinned = pinned;
   if (hidden !== undefined) data.hidden = hidden;
   if (content !== undefined) {
@@ -132,8 +146,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   revalidatePath('/', 'layout');
   publishCommentEvent(
     { postId: comment.postId, pageId: comment.pageId, targetKey: comment.targetKey },
-    { type: 'updated', commentId: comment.id }
+    { type: 'updated', commentId: comment.id, status: comment.status }
   );
+
+  // 审核动作广播给插件（用于同步外部系统 / 补发通知），失败不影响审核结果
+  if (status && status !== existing.status) {
+    void fireExtensionPoint('afterCommentReviewed', {
+      commentId: comment.id,
+      from: existing.status as 'PENDING' | 'APPROVED' | 'REJECTED',
+      to: status,
+      reviewerId: session?.user?.id ?? '',
+      reason: comment.rejectReason ?? null,
+    }).catch(() => {});
+  }
 
   // 编辑正文后清理被移除的图片（仍被其它内容引用时保留，失败不影响编辑结果）
   if (content !== undefined) {

@@ -1,7 +1,7 @@
 // app/api/analytics/pv/route.ts — 访问上报入口（页面访问 PV + 在线心跳）
 // 允许匿名：访客统计必须能收集未登录访问，否则 PV/在线数没有意义；
 // 前台与后台页面统一走这一个接口上报，服务端按路径标记 scope：
-//   frontend = 前台页面（计入 PV / 实时在线）；console = 后台、个人中心、登录注册等（只记录不统计）
+//   frontend = 前台页面（含登录 / 注册 / 找回密码 / 个人中心，计入 PV / 实时在线）；console = 后台与邮箱验证（只记录不统计）
 // 已登录访客额外带上 User.id，用于区分「访客 / 登录用户」。
 // 立即响应，不碰 SQLite：入队后由 lib/analytics/queue.ts 异步批量落库。
 import { auth } from '@/lib/auth';

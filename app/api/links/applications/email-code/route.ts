@@ -10,6 +10,7 @@ import { sendCode } from '@/lib/notify';
 import { issueEmailCode, LINK_EMAIL_COOKIE, LINK_EMAIL_TTL_SECONDS } from '@/lib/link/email-code';
 import { isMailChannelEnabled } from '@/lib/notify/inbox';
 import { resolveContactVerify } from '@/lib/link/application';
+import { validateEmailPolicy } from '@/lib/email-policy';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -39,6 +40,11 @@ export async function POST(req: NextRequest) {
   const email = (body.email ?? '').trim();
   if (!EMAIL_RE.test(email) || email.length > 200) {
     return NextResponse.json({ error: '邮箱格式不正确' }, { status: 400 });
+  }
+  // 友链申请同样遵守注册邮箱策略（QQ 纯数字 / 禁止 + 别名 / 禁止 Gmail 点号变体）
+  if (site.linkApplyEmailPolicy !== false) {
+    const policyError = validateEmailPolicy(email, site);
+    if (policyError) return NextResponse.json({ error: policyError }, { status: 400 });
   }
   if (isRateLimited(`link-email-code:${email.toLowerCase()}`, 1, 60_000)) {
     return NextResponse.json({ error: '验证码已发送，请 60 秒后再试' }, { status: 429 });

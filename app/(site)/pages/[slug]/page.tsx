@@ -15,6 +15,8 @@ import type { CommentPage } from '@/lib/comment/types';
 import { getCommentConfig, buildPublicCommentConfig, isCommentsEnabled } from '@/lib/comment/config';
 import { loadCommentPage } from '@/lib/comment/query';
 import { renderPageWidgets } from '@/lib/widgets/page-widgets';
+import { getSiteSetting } from '@/lib/site';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 600;
 
@@ -25,13 +27,19 @@ interface Props {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug: rawSlug } = await params;
   const slug = decodeRouteSlug(rawSlug);
+  const site = await getSiteSetting();
   try {
     const page = await db.page.findUnique({ where: { slug } });
     if (!page) return { title: '页面不存在' };
     return {
       title: page.title,
       description: page.summary || undefined,
-      openGraph: { title: page.title, description: page.summary || undefined },
+      alternates: { canonical: `/pages/${encodeURIComponent(slug)}` },
+      ...socialMeta(site, {
+        title: page.title,
+        description: page.summary || undefined,
+        type: 'article',
+      }),
       // 草稿页面不参与搜索引擎索引
       ...(page.status !== 'PUBLISHED' ? { robots: { index: false, follow: false } } : {}),
     };

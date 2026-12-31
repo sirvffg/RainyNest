@@ -4,8 +4,12 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { FolderOpen, ArrowLeft } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
+import JsonLd from '@/components/seo/JsonLd';
+import { breadcrumbJsonLd } from '@/lib/seo/jsonld';
 import PostCard, { type PostCardData } from '@/components/post/PostCard';
 import { resolveSystemTemplate, type CategoryTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
 
@@ -15,12 +19,18 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
+  const site = await getSiteSetting();
   try {
     const category = await db.category.findUnique({ where: { slug } });
     if (!category) return { title: '分类不存在' };
     return {
       title: `分类「${category.name}」下的文章`,
       description: category.description || undefined,
+      alternates: { canonical: `/categories/${encodeURIComponent(slug)}` },
+      ...socialMeta(site, {
+        title: `分类「${category.name}」下的文章`,
+        description: category.description || undefined,
+      }),
     };
   } catch {
     return { title: '分类' };
@@ -48,6 +58,15 @@ export default async function CategoryPostsPage({ params }: Props) {
 
   if (!category) notFound();
 
+  // 结构化数据：首页 > 分类 > 当前分类
+  const site = await getSiteSetting();
+  const baseUrl = site.url.replace(/\/+$/, '');
+  const breadcrumbLd = breadcrumbJsonLd(baseUrl, [
+    { name: '首页', path: '/' },
+    { name: '分类', path: '/categories' },
+    { name: category.name },
+  ]);
+
   const listNode =
     posts.length === 0 ? (
       <div className="mt-10 rounded-lg border border-dashed border-line p-12 text-center text-fg-muted anim-fade-in">
@@ -72,16 +91,20 @@ export default async function CategoryPostsPage({ params }: Props) {
   if (Override) {
     const Template = Override.default;
     return (
-      <Template
-        category={{ name: category.name, slug, description: category.description }}
-        posts={posts}
-        slots={{ list: listNode }}
-      />
+      <>
+        <JsonLd data={breadcrumbLd} />
+        <Template
+          category={{ name: category.name, slug, description: category.description }}
+          posts={posts}
+          slots={{ list: listNode }}
+        />
+      </>
     );
   }
 
   return (
     <div>
+      <JsonLd data={breadcrumbLd} />
       <header className="anim-fade-in-up">
         <Link
           href="/blog"

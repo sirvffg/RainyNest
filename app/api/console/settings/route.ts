@@ -3,10 +3,11 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 import { requireSession, requirePermission, hasPermission } from '@/lib/api-auth';
-import { getSiteSetting, saveSiteSetting } from '@/lib/site';
+import { getSiteSetting, saveSiteSetting, normalizeVerificationFiles } from '@/lib/site';
 import { db } from '@/lib/prisma';
 import { clearThemeCache } from '@/lib/theme';
 import { normalizeCommentConfig, maskCommentConfig } from '@/lib/comment/config';
+import { normalizePathRedirectRules } from '@/lib/seo/redirect';
 import {
   ALLOWED_UPLOAD_EXTS,
   normalizeCustomUploadExtsInput,
@@ -36,6 +37,13 @@ const SECRET_FIELDS = [
   'oauthWeiboClientSecret',
   'oauthAliyunClientSecret',
   'ldapBindPassword',
+  // 扩展开发令牌：CLI ext dev 热更新鉴权用，后台「设置 → 站点 → 运维」配置
+  'extDevToken',
+  // 微信公众号分享的 AppSecret
+  'wechatAppSecret',
+  // 企业微信分享的应用 Secret / 钉钉分享的 AppSecret
+  'wecomSecret',
+  'dingtalkAppSecret',
   // 私有附件签名密钥：由系统自动生成，不允许后台直接读写
   'uploadSignSecret',
 ] as const;
@@ -112,11 +120,54 @@ const settingSchema = z
     logo: z.string().optional().nullable(),
     favicon: z.string().optional().nullable(),
     icp: z.string().optional().nullable(),
+    // 公安网备案号（如 京公网安备 11010502030146号）
+    policeRecord: z.string().max(100).optional().nullable(),
     footerText: z.string().optional().nullable(),
-    keywords: z.string().optional().nullable(),
-    author: z.string().optional().nullable(),
-    googleVerification: z.string().optional().nullable(),
-    baiduVerification: z.string().optional().nullable(),
+    // 代码注入：站长粘贴的 HTML 片段（前台原样插入 head / body）
+    codeInjectionGlobalHead: z.string().max(50000).optional().nullable(),
+    codeInjectionContentHead: z.string().max(50000).optional().nullable(),
+    codeInjectionFooter: z.string().max(50000).optional().nullable(),
+    siteVerifications: z.string().max(4000).optional().nullable(),
+    // 根目录验证文件：JSON 数组 [{ name, content }]，前台按文件名直接返回
+    siteVerificationFiles: z.string().max(8000).optional().nullable(),
+    // SEO 基本：屏蔽搜索引擎开关与站点关键词
+    seoBlockSpiders: z.boolean().optional(),
+    keywords: z.string().max(500).optional().nullable(),
+    // 结构化数据：总开关与发布者实体（名称/链接/Logo 留空时回落站点信息）
+    enableStructuredData: z.boolean().optional(),
+    seoPublisherType: z.enum(['Organization', 'Person']).optional(),
+    seoPublisherName: z.string().max(100).optional().nullable(),
+    seoPublisherUrl: z.string().max(500).optional().nullable(),
+    seoPublisherLogo: z.string().max(500).optional().nullable(),
+    // 规范域名重定向：旧域名 / www 变体 301 到站点 URL 的主域名
+    siteRedirectEnabled: z.boolean().optional(),
+    siteRedirectHosts: z.string().max(2000).optional(),
+    // 路径重定向：死链跳转规则（JSON 数组，保存前校验）
+    pathRedirectEnabled: z.boolean().optional(),
+    pathRedirectRules: z.string().max(20000).optional(),
+    // 社交卡片：Open Graph 与 X（Twitter）卡片
+    openGraphEnabled: z.boolean().optional(),
+    openGraphImage: z.string().max(500).optional().nullable(),
+    twitterCardEnabled: z.boolean().optional(),
+    twitterCardType: z.enum(['summary', 'summary_large_image']).optional(),
+    twitterImage: z.string().max(500).optional().nullable(),
+    twitterCreator: z.string().max(50).optional().nullable(),
+    // 微信公众号自定义分享：开关 + 公众号凭据（签名由服务端签发）
+    wechatShareEnabled: z.boolean().optional(),
+    wechatShareDebugMode: z.boolean().optional(),
+    wechatAppId: z.string().max(100).optional().nullable(),
+    wechatAppSecret: z.string().max(200).optional().nullable(),
+    // 企业微信 / 钉钉自定义分享：开关 + 应用凭据（签名由服务端签发）
+    wecomShareEnabled: z.boolean().optional(),
+    wecomCorpId: z.string().max(100).optional().nullable(),
+    wecomAgentId: z.string().max(100).optional().nullable(),
+    wecomSecret: z.string().max(300).optional().nullable(),
+    dingtalkShareEnabled: z.boolean().optional(),
+    dingtalkCorpId: z.string().max(100).optional().nullable(),
+    dingtalkAgentId: z.string().max(100).optional().nullable(),
+    dingtalkAppKey: z.string().max(200).optional().nullable(),
+    dingtalkAppSecret: z.string().max(300).optional().nullable(),
+    // QQ 分享：文章页分享按钮开关（官方分享组件，无需凭据）
     githubUrl: z.string().optional().nullable(),
     twitterUrl: z.string().optional().nullable(),
     email: z.string().optional().nullable(),
@@ -133,6 +184,10 @@ const settingSchema = z
     // 评论功能配置（对象形式提交，服务端归一化后存为 JSON 文本）
     commentConfig: z.record(z.unknown()).optional(),
     enableSitemap: z.boolean().optional(),
+    enableRss: z.boolean().optional(),
+    sitemapDisabledSources: z.string().max(2000).optional(),
+    sitemapCustomUrls: z.string().max(20000).optional(),
+    sitemapExcludedUrls: z.string().max(20000).optional(),
     usernameHistoryKeepDays: z.number().int().min(0).max(3650).optional(),
     enableWikiLink: z.boolean().optional(),
     enableEmailProtection: z.boolean().optional(),
@@ -144,6 +199,8 @@ const settingSchema = z
     linkApplyRequireLogin: z.boolean().optional(),
     linkApplyRequireContact: z.boolean().optional(),
     linkApplyAutoCreateAccount: z.boolean().optional(),
+    // 友链申请邮箱遵守注册邮箱策略
+    linkApplyEmailPolicy: z.boolean().optional(),
     linkApplicationNotify: z.boolean().optional(),
     linkNotifyApplicantOnApprove: z.boolean().optional(),
     linkNotifyApplicantOnReject: z.boolean().optional(),
@@ -276,6 +333,8 @@ const settingSchema = z
     autoBackupCron: z.string().max(120).optional().nullable(),
     autoBackupKeep: z.number().int().min(1).max(365).optional(),
     allowThemeGitInstall: z.boolean().optional(),
+    // 扩展开发令牌（运维页），留空表示关闭 ext dev 热更新通道
+    extDevToken: z.string().max(200).optional().nullable(),
     oauthGithubId: z.string().max(200).optional().nullable(),
     oauthGithubSecret: z.string().max(300).optional().nullable(),
     oauthGoogleId: z.string().max(200).optional().nullable(),
@@ -403,6 +462,20 @@ export async function PUT(req: NextRequest) {
       if (data[key] === '') data[key] = null;
     }
 
+    // 路径重定向规则：丢弃空行并校验来源 / 目标 / 状态码
+    if (data.pathRedirectRules !== undefined) {
+      const normalized = normalizePathRedirectRules(String(data.pathRedirectRules ?? ''));
+      if (!normalized.ok) return NextResponse.json({ error: normalized.error }, { status: 400 });
+      data.pathRedirectRules = normalized.value;
+    }
+
+    // 根目录验证文件：丢弃空行并校验文件名（防路径穿越）与内容长度
+    if (data.siteVerificationFiles !== undefined) {
+      const normalized = normalizeVerificationFiles(String(data.siteVerificationFiles ?? ''));
+      if (!normalized.ok) return NextResponse.json({ error: normalized.error }, { status: 400 });
+      data.siteVerificationFiles = normalized.value;
+    }
+
     // 评论配置：与现有配置深度合并，Turnstile 密钥留空时保留原值
     const incoming = parsed.data.commentConfig as Record<string, unknown> | undefined;
     if (incoming) {
@@ -454,6 +527,8 @@ export async function PUT(req: NextRequest) {
     }
 
     revalidatePath('/', 'layout');
+    // sitemap 有独立的 1 小时 ISR 缓存，设置改动后立即重建
+    revalidatePath('/sitemap.xml');
     return NextResponse.json({
       ...maskSecrets(site),
       commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),

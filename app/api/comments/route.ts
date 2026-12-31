@@ -118,11 +118,22 @@ export async function GET(req: NextRequest) {
     },
     { ALL: 0 }
   );
+  // 审核人显示名（reviewedBy 存的是用户 id，评论可能由已删除的账号审核）
+  const reviewerIds = [...new Set(list.map((c) => c.reviewedBy).filter((v): v is string => Boolean(v)))];
+  const reviewers = reviewerIds.length
+    ? await db.user.findMany({
+        where: { id: { in: reviewerIds } },
+        select: { id: true, displayName: true, username: true },
+      })
+    : [];
+  const reviewerNames = new Map(reviewers.map((u) => [u.id, u.displayName || u.username || '管理员']));
+
   // 后台需要直接展示正文：统一渲染成白名单 HTML，富文本与历史 Markdown 都能显示
   // 老评论可能没存 IP 属地，这里用离线库补算（只用于展示，不写库）
   const base = await Promise.all(
     list.map(async (c) => ({
       ...c,
+      reviewerName: c.reviewedBy ? reviewerNames.get(c.reviewedBy) ?? null : null,
       ipLocation: c.ipLocation ?? (await resolveIpLocation(c.ip)),
       contentHtml: await renderCommentContent(
         c.content,
@@ -202,6 +213,8 @@ export async function POST(req: NextRequest) {
   if (blocked) return blocked;
 
   const session = await auth();
+  // 具备审核权限的账号自己发的评论直接通过，不必再走一遍人审
+  const canApprove = hasPermission(session, 'comment:approve');
   const config = await getCommentConfig();
   const site = await getSiteSetting();
   // 全站评论总开关：关闭后一律拒绝，不能只靠前台隐藏表单
@@ -320,6 +333,7 @@ export async function POST(req: NextRequest) {
     guestEmail: string | null;
     guestName: string | null;
     allowNotification: boolean;
+    status: string;
   } | null = null;
   if (parentId) {
     parent = await db.comment.findUnique({
@@ -334,6 +348,7 @@ export async function POST(req: NextRequest) {
         guestEmail: true,
         guestName: true,
         allowNotification: true,
+        status: true,
       },
     });
     const sameTarget = targetKey
@@ -344,27 +359,42 @@ export async function POST(req: NextRequest) {
     if (!parent || !sameTarget) {
       return NextResponse.json({ error: '回复的评论不存在' }, { status: 400 });
     }
+    // 父评论还在审核中时只有审核者能回复：这条回复会把父评论一并带出，普通用户等通过后再来
+    if (parent.status !== 'APPROVED' && !canApprove) {
+      return NextResponse.json({ error: '该评论还在审核中 暂时无法回复' }, { status: 403 });
+    }
   }
 
-  // 初始状态由站点「评论审核」开关决定；超级管理员（权限含 *）直接通过
+  // 初始状态由站点「评论审核」开关决定；超管与具备审核权限的账号直接通过
   const isSuperAdmin = Array.isArray(session?.user?.permissions) && session!.user.permissions.includes('*');
   let status: 'PENDING' | 'APPROVED' | 'REJECTED' =
-    site.commentModeration && !isSuperAdmin ? 'PENDING' : 'APPROVED';
+    site.commentModeration && !isSuperAdmin && !canApprove ? 'PENDING' : 'APPROVED';
+  let pluginReason: string | null = null;
 
-  // 插件扩展点：可覆盖审核状态
+  // 插件扩展点：可覆盖审核状态，返回字符串或 { status, reason }
   const userAgent = req.headers.get('user-agent') || '';
   try {
     const results = await fireExtensionPoint('beforeCommentApprove', {
       postId: postId ?? '',
+      targetKey: targetKey ?? null,
       userId: session?.user?.id ?? '',
       content,
       parentId: parentId ?? null,
       ip,
       userAgent,
+      defaultStatus: status,
     });
     const first = results[0];
-    if (first === 'APPROVED' || first === 'REJECTED' || first === 'PENDING') {
-      status = first;
+    if (typeof first === 'string') {
+      if (first === 'APPROVED' || first === 'REJECTED' || first === 'PENDING') status = first;
+    } else if (first && typeof first === 'object') {
+      const verdict = first as { status?: unknown; reason?: unknown };
+      if (verdict.status === 'APPROVED' || verdict.status === 'REJECTED' || verdict.status === 'PENDING') {
+        status = verdict.status;
+      }
+      if (typeof verdict.reason === 'string' && verdict.reason.trim()) {
+        pluginReason = verdict.reason.trim().slice(0, 200);
+      }
     }
   } catch { /* 插件失败不影响创建 */ }
 
@@ -385,6 +415,7 @@ export async function POST(req: NextRequest) {
       contentFormat: format,
       parentId: parent?.parentId ?? parentId ?? null,
       status,
+      rejectReason: status === 'REJECTED' ? pluginReason : null,
       hidden: isPrivate,
       allowNotification: config.allowNotificationToggle ? allowNotification !== false : true,
       ip,
@@ -401,6 +432,23 @@ export async function POST(req: NextRequest) {
   await syncContentUrls('comment', comment.id, [comment.content]);
   revalidatePath('/', 'layout');
 
+  // 审核者回复了一条待审评论：连带把父评论置为通过，避免出现「回复可见但父评论不可见」的孤儿
+  if (parent && parent.status !== 'APPROVED' && canApprove) {
+    await db.comment.update({
+      where: { id: parent.id },
+      data: {
+        status: 'APPROVED',
+        reviewedAt: new Date(),
+        reviewedBy: session?.user?.id ?? null,
+        rejectReason: null,
+      },
+    });
+    publishCommentEvent(
+      { postId: parent.postId, pageId: parent.pageId, targetKey: parent.targetKey },
+      { type: 'updated', commentId: parent.id, status: 'APPROVED' }
+    );
+  }
+
   // 友链申请识别：只认「友链墙」评论区，其余文章/页面评论不生成申请
   void recognizeLinkApplicationFromComment({
     content: plainContent,
@@ -413,7 +461,7 @@ export async function POST(req: NextRequest) {
 
   publishCommentEvent(
     { postId: comment.postId, pageId: comment.pageId, targetKey: comment.targetKey },
-    { type: 'created', commentId: comment.id }
+    { type: 'created', commentId: comment.id, status }
   );
 
   const commenterName =

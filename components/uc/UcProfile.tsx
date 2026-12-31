@@ -27,6 +27,7 @@ import {
 import { startRegistration } from '@simplewebauthn/browser';
 import Modal, { ConfirmDialog } from '@/components/admin/Modal';
 import ImageInput from '@/components/admin/ImageInput';
+import SiteOwnerBadge from '@/components/shared/SiteOwnerBadge';
 
 interface ProfileData {
   username: string;
@@ -44,6 +45,8 @@ interface ProfileData {
   lastLoginAt: string | null;
   roles: string[];
   isSuperAdmin: boolean;
+  /** 站长账号：名字旁展示站长标识 */
+  siteOwner?: boolean;
 }
 
 interface SessionItem {
@@ -1030,6 +1033,7 @@ export default function UcProfile({
           <h1 className="truncate text-xl font-bold">{profile?.displayName}</h1>
           <p className="truncate text-sm text-fg-muted">@{profile?.username}</p>
           <div className="mt-1.5 flex flex-wrap gap-1">
+            {profile?.siteOwner && <SiteOwnerBadge />}
             {profile?.roles.map((role) => (
               <span
                 key={role}

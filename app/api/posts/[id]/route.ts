@@ -7,6 +7,7 @@ import { requireSession, hasPermission, slugify } from '@/lib/api-auth';
 import { canEditResource } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { buildPostSummary, isInvalidSummary } from '@/lib/post/summary';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { cleanupDeletedUploads, cleanupRemovedUploads } from '@/lib/upload/cleanup';
 import { removeContentUrls, syncContentUrls } from '@/lib/upload/url-index';
@@ -180,13 +181,15 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     if (v !== undefined) data[k] = v;
   }
 
-  // 摘要生成扩展点：仍无摘要且内容有更新时让插件生成
-  if (!data.summary) {
+  // 摘要：未填或误把 frontmatter 存进摘要时生成（插件可用 excerptGenerator 覆盖，兜底截取纯文本前 120 字）
+  if (isInvalidSummary(data.summary as string | null | undefined)) {
+    let generated = buildPostSummary(content);
     try {
       const { firstWins } = await import('@/lib/plugin/engine');
-      const excerpt = await firstWins('excerptGenerator', content, 160);
-      if (typeof excerpt === 'string' && excerpt.trim()) data.summary = excerpt.trim();
+      const excerpt = await firstWins('excerptGenerator', content, 120);
+      if (typeof excerpt === 'string' && excerpt.trim()) generated = excerpt.trim();
     } catch { /* ignore */ }
+    if (generated) data.summary = generated;
   }
 
   try {

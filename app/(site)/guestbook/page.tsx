@@ -3,10 +3,18 @@ import type { Metadata } from 'next';
 import { NotebookPen } from 'lucide-react';
 import GuestbookBoard from '@/components/guestbook/GuestbookBoard';
 import { getSiteSetting } from '@/lib/site';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 60;
 
-export const metadata: Metadata = { title: '留言板' };
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    title: '留言板',
+    alternates: { canonical: '/guestbook' },
+    ...socialMeta(site, { title: '留言板' }),
+  };
+}
 
 export default async function GuestbookPage() {
   const site = await getSiteSetting();

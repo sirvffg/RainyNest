@@ -219,18 +219,34 @@ interface PluginJsonStore {
 
 | 扩展点 | 签名 | 说明 |
 |--------|------|------|
-| `beforeCommentApprove` | `(comment) => 'PENDING' \| 'APPROVED' \| 'REJECTED' \| void` | 评论审核拦截，返回值决定审核状态 |
+| `beforeCommentApprove` | `(comment) => 'PENDING' \| 'APPROVED' \| 'REJECTED' \| { status, reason? } \| void` | 评论审核拦截，返回值决定审核状态，`reason` 写入拒绝原因 |
+| `afterCommentReviewed` | `(review) => void \| Promise<void>` | 审核完成回调（单个与批量审核都会触发），用于同步外部系统 |
 
 `beforeCommentApprove` 的 comment 参数：
 
 ```ts
 {
   postId: string;
+  targetKey?: string | null; // 非文章/页面的挂载点（如 links）
   userId: string;
   content: string;
   parentId?: string | null;
   ip?: string;
   userAgent?: string;
+  // 主程序按站点「评论审核」开关与当前用户权限算出的默认状态
+  defaultStatus: 'PENDING' | 'APPROVED' | 'REJECTED';
+}
+```
+
+`afterCommentReviewed` 的 review 参数：
+
+```ts
+{
+  commentId: string;
+  from: 'PENDING' | 'APPROVED' | 'REJECTED';
+  to: 'PENDING' | 'APPROVED' | 'REJECTED';
+  reviewerId: string;
+  reason?: string | null;
 }
 ```
 
@@ -271,6 +287,17 @@ interface PluginJsonStore {
 | `customFrontendRoutes` | `FrontendRouteDef[]` | 前台自定义页面 |
 | `customUcRoutes` | `UcRouteDef[]` | 个人中心自定义页面（`/uc/p/<slug>/<path>`，按权限点控制） |
 | `customApi` | `CustomApiRouteDef[]` | 自定义 API 路由（直接接入 Next.js Request handler） |
+| `sitemapSources` | `SitemapSourceDef[]` | 向 `sitemap.xml` 注册内容来源，每组在「设置 → 运维 → Sitemap 内容来源」可单独开关 |
+
+```ts
+sitemapSources: () => [
+  {
+    id: 'notes-pages', // 全局唯一，设置里按这个 id 记录是否展示
+    name: '手记页面',
+    urls: ['/notes', { url: '/notes/archive', changeFrequency: 'weekly', priority: 0.4 }],
+  },
+],
+```
 
 > 按钮可以自主渲染，入口通过上表扩展点声明即可；重点是按钮触发的操作必须在服务端校验权限——`permissions` 只控制按钮显不显示，`customApi` 的 `auth: true` 也只判断登录。完整规范见 `RainyNest_Dev/docs/PLUGIN_DEV.md` 的 4.10 节。
 
@@ -670,7 +697,8 @@ const mod = await resolvePluginTemplate('code-highlight', 'stats-card');
 | `onGenerateMetadata` | 生成器 | 渲染前生成 meta | 聚合合并 |
 | `onRenderMarkdown` | 管线 | Markdown → HTML | 依次处理 |
 | `excerptGenerator` | 生成器 | 生成摘要 | **first wins** |
-| `beforeCommentApprove` | 审核器 | 评论提交后 | - |
+| `beforeCommentApprove` | 审核器 | 评论提交后 | 第一个有效返回值 |
+| `afterCommentReviewed` | 回调 | 审核动作完成后 | - |
 | `onPageView` | 事件 | 每次 PV | - |
 | `injectHead` | 注入 | `<head>` 内 | 聚合 |
 | `injectFooter` | 注入 | 页面底部 | 聚合 |

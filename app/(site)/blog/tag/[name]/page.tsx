@@ -3,9 +3,13 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { Tag as TagIcon, ArrowLeft } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
+import JsonLd from '@/components/seo/JsonLd';
+import { breadcrumbJsonLd } from '@/lib/seo/jsonld';
 import PostCard, { type PostCardData } from '@/components/post/PostCard';
 import { resolveSystemTemplate, type TagTemplateProps } from '@/lib/theme/templates';
 import { decodeRouteSlug } from '@/lib/slug';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
 
@@ -15,7 +19,13 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { name } = await params;
-  return { title: `标签「${decodeRouteSlug(name)}」下的文章` };
+  const site = await getSiteSetting();
+  const title = `标签「${decodeRouteSlug(name)}」下的文章`;
+  return {
+    title,
+    alternates: { canonical: `/blog/tag/${encodeURIComponent(name)}` },
+    ...socialMeta(site, { title }),
+  };
 }
 
 export default async function TagPostsPage({ params }: Props) {
@@ -35,6 +45,15 @@ export default async function TagPostsPage({ params }: Props) {
       });
     }
   } catch { /* 数据库未就绪 */ }
+
+  // 结构化数据：首页 > 标签 > 当前标签
+  const site = await getSiteSetting();
+  const baseUrl = site.url.replace(/\/+$/, '');
+  const breadcrumbLd = breadcrumbJsonLd(baseUrl, [
+    { name: '首页', path: '/' },
+    { name: '标签', path: '/tags' },
+    { name: tag?.name || name },
+  ]);
 
   const listNode =
     posts.length === 0 ? (
@@ -59,11 +78,17 @@ export default async function TagPostsPage({ params }: Props) {
 
   if (Override) {
     const Template = Override.default;
-    return <Template tag={tag} posts={posts} slots={{ list: listNode }} />;
+    return (
+      <>
+        <JsonLd data={breadcrumbLd} />
+        <Template tag={tag} posts={posts} slots={{ list: listNode }} />
+      </>
+    );
   }
 
   return (
     <div>
+      <JsonLd data={breadcrumbLd} />
       <header className="anim-fade-in-up">
         <Link
           href="/tags"

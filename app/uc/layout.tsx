@@ -31,14 +31,16 @@ export default async function UcLayout({ children }: { children: React.ReactNode
 
   let avatar: string | null = null;
   let email: string | null = null;
+  let siteOwner = false;
   try {
     const user = await db.user.findUnique({
       where: { id: session.user.id },
-      select: { avatar: true, email: true },
+      select: { avatar: true, email: true, siteOwner: true },
     });
     // 没配置头像时回退使用已绑定第三方账号的资料头像
     avatar = await resolveUserAvatar(session.user.id, user?.avatar ?? null);
     email = user?.email ?? null;
+    siteOwner = Boolean(user?.siteOwner);
   } catch {
     /* 数据库暂不可用时用默认头像 */
   }
@@ -83,6 +85,7 @@ export default async function UcLayout({ children }: { children: React.ReactNode
         avatar,
         email,
         roleText,
+        siteOwner,
         canConsole,
       }}
       canPosts={canPosts}

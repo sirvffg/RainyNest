@@ -7,6 +7,7 @@ import Sidebar from '@/components/layout/Sidebar';
 import LinkApplyLauncher from '@/components/link/LinkApplyLauncher';
 import CaptchaBridge from '@/components/shared/CaptchaBridge';
 import UploadBridge from '@/components/shared/UploadBridge';
+import CodeInjection from '@/components/layout/CodeInjection';
 import { db } from '@/lib/prisma';
 import { getSiteSetting } from '@/lib/site';
 import { collectInjectFooter, collectHeaderActions } from '@/lib/plugin/ui';
@@ -129,6 +130,11 @@ export default async function WebLayout({ children }: { children: React.ReactNod
         <CaptchaBridge />
         <UploadBridge mode="direct" />
         <MomarkEnhancer />
+        <CodeInjection
+          head={site.codeInjectionGlobalHead}
+          contentHead={site.codeInjectionContentHead}
+          footer={site.codeInjectionFooter}
+        />
       </>
     );
   }
@@ -148,6 +154,11 @@ export default async function WebLayout({ children }: { children: React.ReactNod
       <CaptchaBridge />
       <UploadBridge mode="direct" />
       <MomarkEnhancer />
+      <CodeInjection
+        head={site.codeInjectionGlobalHead}
+        contentHead={site.codeInjectionContentHead}
+        footer={site.codeInjectionFooter}
+      />
     </div>
   );
 }

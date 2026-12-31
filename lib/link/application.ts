@@ -8,6 +8,7 @@ import { notifyAdmins, notifyContact, notifyUser, getSiteOwnerContact, createInA
 import { isMailChannelEnabled, isSmsChannelEnabled } from '@/lib/notify/inbox';
 import { sendMail } from '@/lib/mailer';
 import { normalizeEmail, resolveUserIdByEmail, isUsernameTaken } from '@/lib/user-lookup';
+import { validateEmailPolicy } from '@/lib/email-policy';
 import { grantLinkOwnerRole } from './owner-role';
 import { discoverBacklinkPage } from './backlink';
 import { parseDiscoverPaths } from './discover-paths';
@@ -340,6 +341,8 @@ export async function createLinkOwnerAccount(input: {
   emailVerified?: boolean;
 }): Promise<string | null> {
   const site = await getSiteSetting();
+  // 兜底：申请邮箱必须符合站点邮箱策略，避免历史数据或后台改配置后建出违规账号
+  if (site.linkApplyEmailPolicy !== false && validateEmailPolicy(input.email, site)) return null;
   const username = await generateOwnerUsername(input.email);
   const password = randomBytes(9).toString('base64url');
   try {

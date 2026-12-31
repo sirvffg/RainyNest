@@ -8,6 +8,7 @@ import { viewScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { syncContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { buildPostSummary, isInvalidSummary } from '@/lib/post/summary';
 import { fireExtensionPoint, firstWins } from '@/lib/plugin/engine';
 import { pluginApiGate } from '@/lib/plugin/api-gate';
 import { resolveUserAvatars } from '@/lib/avatar';
@@ -225,12 +226,14 @@ export async function POST(req: NextRequest) {
     if (v !== undefined) data[k] = v;
   }
 
-  // 摘要生成扩展点：未填摘要时让插件生成（首个生效，兜底截取纯文本前 160 字）
-  if (!data.summary) {
+  // 摘要：未填或误把 frontmatter 存进摘要时生成（插件可用 excerptGenerator 覆盖，兜底截取纯文本前 120 字）
+  if (isInvalidSummary(data.summary as string | null | undefined)) {
+    let generated = buildPostSummary(content);
     try {
-      const excerpt = await firstWins('excerptGenerator', content, 160);
-      if (typeof excerpt === 'string' && excerpt.trim()) data.summary = excerpt.trim();
+      const excerpt = await firstWins('excerptGenerator', content, 120);
+      if (typeof excerpt === 'string' && excerpt.trim()) generated = excerpt.trim();
     } catch { /* 插件系统未就绪 */ }
+    if (generated) data.summary = generated;
   }
 
   const tagIds = input.tags && input.tags.length > 0 ? await upsertTags(input.tags) : [];

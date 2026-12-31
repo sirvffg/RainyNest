@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Github, Mail, Twitter, CloudRain } from 'lucide-react';
+import { Github, Mail, Twitter, CloudRain, ShieldCheck } from 'lucide-react';
 import { getSiteSetting } from '@/lib/site';
 
 export default async function Footer() {
@@ -36,11 +36,29 @@ export default async function Footer() {
           </div>
         </div>
 
-        {site.icp && (
-          <p className="mt-4 text-center text-xs text-fg-muted">
-            <Link href="https://beian.miit.gov.cn" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-primary">
-              {site.icp}
-            </Link>
+        {(site.icp || site.policeRecord) && (
+          <p className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-xs text-fg-muted">
+            {site.icp && (
+              <Link href="https://beian.miit.gov.cn" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-primary">
+                {site.icp}
+              </Link>
+            )}
+            {site.icp && site.policeRecord && <span className="text-fg-muted/50">·</span>}
+            {site.policeRecord && (
+              <Link
+                href={
+                  site.policeRecord.replace(/\D/g, '')
+                    ? `https://beian.mps.gov.cn/#/query/webSearch?code=${site.policeRecord.replace(/\D/g, '')}`
+                    : 'https://beian.mps.gov.cn/'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 transition-colors hover:text-primary"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {site.policeRecord}
+              </Link>
+            )}
           </p>
         )}
       </div>

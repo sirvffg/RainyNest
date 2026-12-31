@@ -86,13 +86,15 @@ export default function CommentSection({
     const es = new EventSource(`/api/comments/stream?${query}`);
     let reloadTimer = 0;
     es.onmessage = (event) => {
-      let payload: { type?: string; commentId?: string; upvotes?: number } | null = null;
+      let payload: { type?: string; commentId?: string; upvotes?: number; status?: string } | null = null;
       try {
         payload = JSON.parse(event.data);
       } catch {
         return;
       }
       if (!payload?.commentId) return; // 连接握手事件
+      // 待审评论只有作者本人可见，作者提交后已自行重新加载，其他人无需刷新
+      if (payload.type === 'created' && payload.status === 'PENDING') return;
       if (payload.type === 'upvote' && typeof payload.upvotes === 'number') {
         setData((prev) => patchUpvotes(prev, payload!.commentId!, payload!.upvotes!));
         return;

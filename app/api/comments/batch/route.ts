@@ -13,10 +13,13 @@ import { commentTargetLabel, commentTargetPath } from '@/lib/comment/targets';
 import { getSiteSetting } from '@/lib/site';
 import { commentPlainText, escapeHtml } from '@/lib/comment/text';
 import { removeCommentUploads } from '@/lib/comment/upload-cleanup';
+import { fireExtensionPoint } from '@/lib/plugin/engine';
 
 const schema = z.object({
   ids: z.array(z.string().min(1)).min(1).max(200),
   action: z.enum(['approve', 'reject', 'delete']),
+  // 批量拒绝时的统一原因（可选，仅 reject 生效）
+  rejectReason: z.string().max(200).optional(),
 });
 
 const ACTION_PERMISSION: Record<'approve' | 'reject' | 'delete', string> = {
@@ -41,7 +44,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
-  const { action } = parsed.data;
+  const { action, rejectReason } = parsed.data;
   const ids = [...new Set(parsed.data.ids)];
 
   if (!hasPermission(session, ACTION_PERMISSION[action])) {
@@ -94,18 +97,40 @@ export async function POST(req: NextRequest) {
   }
 
   const status = action === 'approve' ? 'APPROVED' : 'REJECTED';
-  const result = await db.comment.updateMany({ where: { id: { in: validIds } }, data: { status } });
+  // 只处理状态真正变化的评论，避免把已通过的再记一次审核人与时间
+  const changed = comments.filter((c) => c.status !== status);
+  if (changed.length === 0) {
+    return NextResponse.json({ updated: 0, status });
+  }
+  const reason = status === 'REJECTED' ? rejectReason?.trim() || null : null;
+  const result = await db.comment.updateMany({
+    where: { id: { in: changed.map((c) => c.id) } },
+    data: {
+      status,
+      reviewedAt: new Date(),
+      reviewedBy: session.user.id,
+      rejectReason: reason,
+    },
+  });
   revalidatePath('/', 'layout');
-  for (const c of comments) {
+  for (const c of changed) {
     publishCommentEvent(
       { postId: c.postId, pageId: c.pageId, targetKey: c.targetKey },
-      { type: 'updated', commentId: c.id }
+      { type: 'updated', commentId: c.id, status }
     );
+    // 审核动作广播给插件，失败不影响批量结果
+    void fireExtensionPoint('afterCommentReviewed', {
+      commentId: c.id,
+      from: c.status as 'PENDING' | 'APPROVED' | 'REJECTED',
+      to: status,
+      reviewerId: session.user.id ?? '',
+      reason,
+    }).catch(() => {});
   }
 
   // 批量通过时，对原本不是已通过的评论补发通知（失败不影响结果）
   if (action === 'approve') {
-    const fresh = comments.filter((c) => c.status !== 'APPROVED').slice(0, 50);
+    const fresh = changed.slice(0, 50);
     void (async () => {
       // 评论通知总开关或审核通过通知关闭时跳过补发
       const { notifyEnabled, notifyApproved } = await getCommentConfig();

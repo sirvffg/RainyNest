@@ -14,11 +14,49 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   logo: null,
   favicon: null,
   icp: null,
+  policeRecord: null,
   footerText: null,
+  // 代码注入：全局 head / 内容页 head / 页脚
+  codeInjectionGlobalHead: null,
+  codeInjectionContentHead: null,
+  codeInjectionFooter: null,
+  siteVerifications: null,
+  siteVerificationFiles: null,
+  seoBlockSpiders: false,
   keywords: null,
-  author: null,
-  googleVerification: null,
-  baiduVerification: null,
+  enableStructuredData: true,
+  seoPublisherType: 'Organization',
+  seoPublisherName: null,
+  seoPublisherUrl: null,
+  seoPublisherLogo: null,
+  siteRedirectEnabled: false,
+  siteRedirectHosts: '',
+  pathRedirectEnabled: false,
+  pathRedirectRules: '',
+  openGraphEnabled: true,
+  openGraphImage: null,
+  twitterCardEnabled: true,
+  twitterCardType: 'summary_large_image',
+  twitterImage: null,
+  twitterCreator: null,
+  // 微信公众号自定义分享（JS-SDK 服务端签名）
+  wechatShareEnabled: false,
+  wechatShareDebugMode: false,
+  wechatAppId: null,
+  wechatAppSecret: null,
+  // 企业微信 / 钉钉自定义分享（JS-SDK 服务端签名）
+  wecomShareEnabled: false,
+  wecomCorpId: null,
+  wecomAgentId: null,
+  wecomSecret: null,
+  dingtalkShareEnabled: false,
+  dingtalkCorpId: null,
+  dingtalkAgentId: null,
+  dingtalkAppKey: null,
+  dingtalkAppSecret: null,
+  // QQ 分享按钮（前台入口已下线，仅保留字段避免默认值缺项）
+  qqShareEnabled: false,
+  // QQ 分享按钮
   githubUrl: null,
   twitterUrl: null,
   email: null,
@@ -32,6 +70,10 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   guestbookPageTitle: '留言板',
   guestbookPageSubtitle: '想说什么都可以留在这里',
   enableSitemap: true,
+  enableRss: true,
+  sitemapDisabledSources: '',
+  sitemapCustomUrls: '',
+  sitemapExcludedUrls: '',
   linkPageTitle: '链接',
   linkPageSubtitle: '每一条链接 都是一次相遇',
   linkApplicationEnabled: true,
@@ -41,6 +83,8 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   linkApplyRequireContact: false,
   linkApplyCaptchaEnabled: true,
   linkApplyAutoCreateAccount: false,
+  // 友链申请邮箱遵守注册邮箱策略（QQ 纯数字 / 禁止 + 别名 / 禁止 Gmail 点号变体）
+  linkApplyEmailPolicy: true,
   linkApplicationNotify: true,
   linkNotifyApplicantOnApprove: true,
   linkNotifyApplicantOnReject: true,
@@ -172,6 +216,7 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   autoBackupKeep: 7,
   analyticsBusyPvThreshold: 50,
   allowThemeGitInstall: true,
+  extDevToken: null,
   oauthGithubId: null,
   oauthGithubSecret: null,
   oauthGoogleId: null,
@@ -257,6 +302,84 @@ type CacheStore = { [CACHE_KEY]?: { value: SiteSetting; at: number } };
 const g = globalThis as unknown as CacheStore;
 
 const CACHE_TTL_MS = 60_000; // 60s 软缓存，后台保存时主动清除
+
+/** 解析站点验证配置（JSON：meta name -> 验证码），过滤空值与非法项 */
+export function parseSiteVerifications(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const result: Record<string, string> = {};
+    for (const [key, item] of Object.entries(parsed || {})) {
+      const name = key.trim();
+      const content = typeof item === 'string' ? item.trim() : '';
+      if (name && content) result[name] = content;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** 根目录验证文件名：只允许字母数字点下划线中划线，避免路径穿越与非法路径 */
+export const VERIFICATION_FILE_NAME_RE = /^[A-Za-z0-9._-]{1,80}$/;
+
+export interface VerificationFile {
+  name: string;
+  content: string;
+}
+
+/** 解析根目录验证文件（JSON 数组：[{ name, content }]），过滤非法项，异常返回空数组 */
+export function parseVerificationFiles(raw: string | null | undefined): VerificationFile[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const list: VerificationFile[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const name = String(record.name ?? '').trim().replace(/^\/+/, '');
+      const content = String(record.content ?? '');
+      if (!VERIFICATION_FILE_NAME_RE.test(name) || !content.trim()) continue;
+      list.push({ name, content });
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/** 保存前归一化：丢弃空行，校验文件名与内容长度 */
+export function normalizeVerificationFiles(
+  raw: string
+): { ok: true; value: string } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw || '[]');
+  } catch {
+    return { ok: false, error: '验证文件格式错误' };
+  }
+  if (!Array.isArray(parsed)) return { ok: false, error: '验证文件格式错误' };
+
+  const list: VerificationFile[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const name = String(record.name ?? '').trim().replace(/^\/+/, '');
+    const content = String(record.content ?? '');
+    if (!name && !content.trim()) continue;
+    if (!VERIFICATION_FILE_NAME_RE.test(name)) {
+      return { ok: false, error: `文件名只能包含字母 数字 点 下划线 中划线（1-80 字符）：${name || '(空)'}` };
+    }
+    if (content.length > 2000) return { ok: false, error: `文件内容不能超过 2000 字符：${name}` };
+    if (seen.has(name)) return { ok: false, error: `文件名重复：${name}` };
+    seen.add(name);
+    list.push({ name, content });
+  }
+  if (list.length > 20) return { ok: false, error: '验证文件最多 20 条' };
+  return { ok: true, value: JSON.stringify(list) };
+}
 
 /** 解析允许注册的邮箱域名（换行 / 逗号 / 分号分隔 忽略 @ 前缀 不区分大小写） */
 export function parseAllowedEmailDomains(raw: string | null | undefined): Set<string> {

@@ -18,6 +18,7 @@ import {
   FileStack,
   FileText,
   FolderOpen,
+  Home,
   Images,
   KeyRound,
   LayoutDashboard,
@@ -43,6 +44,7 @@ import {
   Smile,
   Sparkles,
   Tags,
+  UserRound,
   Users,
   X,
 } from 'lucide-react';
@@ -86,20 +88,20 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/console/posts', title: '文章', icon: FileText },
       { href: '/console/comments', title: '评论', icon: MessageSquare },
-      { href: '/console/guestbook', title: '留言板', icon: MessageSquareText },
       { href: '/console/pages', title: '页面', icon: FileStack },
       { href: '/console/moments', title: '说说', icon: Sparkles },
-      { href: '/console/attachments', title: '附件', icon: Paperclip },
-      { href: '/console/emojis', title: '表情库', icon: Smile },
+      { href: '/console/guestbook', title: '留言板', icon: MessageSquareText },
     ],
   },
   {
     label: '站点',
     items: [
       { href: '/console/gallery', title: '相册', icon: Images },
+      { href: '/console/attachments', title: '附件', icon: Paperclip },
       { href: '/console/links', title: '友链', icon: Link2 },
       { href: '/console/feeds', title: '订阅', icon: Rss },
       { href: '/console/system/menu', title: '菜单', icon: ListTree },
+      { href: '/console/emojis', title: '表情库', icon: Smile },
     ],
   },
   {
@@ -232,6 +234,8 @@ export default function ConsoleShell({
   const immersiveEditor = IMMERSIVE_EDITOR_ROUTES.test(pathname);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  // 底部用户卡片点击后向上弹出的菜单
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [navItems, setNavItems] = useState<PluginNavItem[]>(pluginNav);
 
   const [filter, setFilter] = useState('');
@@ -240,6 +244,7 @@ export default function ConsoleShell({
   // 嵌套折叠项（如「更多」）的展开状态，key 为 `分组/条目标题`
   const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({});
   const searchRef = useRef<HTMLInputElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const [indicatorTop, setIndicatorTop] = useState<number | null>(null);
   // 指示层水平位置与宽度：跟随激活项真实边界（缩进子项比顶级项窄）
@@ -395,6 +400,7 @@ export default function ConsoleShell({
   useEffect(() => {
     setDrawerOpen(false);
     setFilter('');
+    setUserMenuOpen(false);
     const activeGroup = navGroups.find((g) =>
       flattenItems(g.items).some((i) => isActive(pathname, i.href)),
     );
@@ -442,6 +448,18 @@ export default function ConsoleShell({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // 点击用户卡片以外区域收起菜单
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [userMenuOpen]);
 
   const pageTitle = resolveTitle(pathname, navItems);
   const roleText = user.roles.map((r) => ROLE_LABELS[r] ?? r).join(' / ') || '成员';
@@ -746,10 +764,54 @@ export default function ConsoleShell({
           )}
         </nav>
 
-        {/* 底部用户区（虚线边框 + 毛玻璃卡片） */}
-        <div className="relative shrink-0 px-3 pb-3">
+        {/* 底部用户区（虚线边框 + 毛玻璃卡片，点击向上弹出菜单） */}
+        <div ref={userMenuRef} className="relative shrink-0 px-3 pb-3">
           <div aria-hidden="true" className="mx-1 border-t-2 border-dashed border-line" />
-          <div className="anim-fade-in mt-2 flex items-center gap-2.5 rounded-xl border border-dashed border-line/80 bg-bg-secondary/50 p-2 backdrop-blur-[10px] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_3px_12px_color-mix(in_srgb,var(--color-primary)_14%,transparent)]">
+
+          {userMenuOpen && (
+            <div
+              role="menu"
+              className="anim-scale-in absolute bottom-full left-3 right-3 z-50 mb-2 origin-bottom rounded-xl border border-line bg-bg p-1.5 shadow-[0_10px_30px_rgba(15,23,42,0.14)]"
+            >
+              <Link
+                role="menuitem"
+                href="/uc"
+                className="flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm text-fg transition-colors duration-150 hover:bg-bg-secondary active:scale-[0.985]"
+              >
+                <UserRound className="h-4 w-4 shrink-0 text-fg-muted" />
+                个人中心
+              </Link>
+              <Link
+                role="menuitem"
+                href="/"
+                className="flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm text-fg transition-colors duration-150 hover:bg-bg-secondary active:scale-[0.985]"
+              >
+                <Home className="h-4 w-4 shrink-0 text-fg-muted" />
+                返回站点
+              </Link>
+              <div aria-hidden="true" className="mx-1 my-1 border-t border-line/70" />
+              <button
+                role="menuitem"
+                type="button"
+                onClick={handleSignOut}
+                disabled={signingOut}
+                className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-red-500 transition-colors duration-150 hover:bg-red-50 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {signingOut ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}
+                退出登录
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setUserMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            className={`anim-fade-in mt-2 flex w-full items-center gap-2.5 rounded-xl border border-dashed border-line/80 bg-bg-secondary/50 p-2 text-left backdrop-blur-[10px] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_3px_12px_color-mix(in_srgb,var(--color-primary)_14%,transparent)] active:translate-y-0 active:scale-[0.99] ${
+              userMenuOpen ? 'border-primary/40 bg-bg-secondary/80' : ''
+            }`}
+          >
             <span className="nav-avatar flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-medium">
               {user.avatar ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -766,15 +828,12 @@ export default function ConsoleShell({
               <div className="truncate text-sm font-medium leading-tight">{user.displayName}</div>
               <div className="mt-0.5 truncate text-[11px] leading-tight text-fg-muted">{roleText}</div>
             </div>
-            <button
-              onClick={handleSignOut}
-              disabled={signingOut}
-              title="退出登录"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {signingOut ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}
-            </button>
-          </div>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-fg-muted transition-transform duration-300 ease-smooth ${
+                userMenuOpen ? 'rotate-180 text-primary' : ''
+              }`}
+            />
+          </button>
         </div>
       </aside>
 

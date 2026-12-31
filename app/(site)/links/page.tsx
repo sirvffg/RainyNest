@@ -1,4 +1,5 @@
 // app/(site)/links/page.tsx — 友链墙（列表 ⇄ 申请 同页双视图，可被主题 templates/links.tsx 覆盖）
+import type { Metadata } from 'next';
 import { Link2 } from 'lucide-react';
 import { db } from '@/lib/prisma';
 import LinkCard, { type LinkCardData } from '@/components/link/LinkCard';
@@ -13,8 +14,17 @@ import { getCommentConfig, buildPublicCommentConfig, isCommentsEnabled } from '@
 import { loadCommentPage } from '@/lib/comment/query';
 import type { CommentPage } from '@/lib/comment/types';
 import { COMMENT_TARGETS } from '@/lib/comment/targets';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/links' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 interface LinkGroupSection {
   id: string | null;

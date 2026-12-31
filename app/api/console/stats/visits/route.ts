@@ -33,17 +33,23 @@ export async function GET(req: Request) {
   const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize')) || 20));
 
   // 关键字命中的用户：按用户名 / 昵称反查，做成 userId in (...) 条件
+  // 列表里用户名显示为 @admin，用户常直接复制带 @ 的形式，这里去掉前缀再匹配
   let matchedUserIds: string[] = [];
   if (q) {
-    matchedUserIds = (
-      await db.user
-        .findMany({
-          where: { OR: [{ username: { contains: q } }, { displayName: { contains: q } }] },
-          select: { id: true },
-          take: 200,
-        })
-        .catch(() => []) as { id: string }[]
-    ).map((u) => u.id);
+    const userKeyword = (q.startsWith('@') ? q.slice(1) : q).trim();
+    if (userKeyword) {
+      matchedUserIds = (
+        await db.user
+          .findMany({
+            where: {
+              OR: [{ username: { contains: userKeyword } }, { displayName: { contains: userKeyword } }],
+            },
+            select: { id: true },
+            take: 200,
+          })
+          .catch(() => []) as { id: string }[]
+      ).map((u) => u.id);
+    }
   }
 
   // 全字段模糊搜索（SQLite LIKE，读路径不需要索引优化）

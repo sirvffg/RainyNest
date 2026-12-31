@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowRightLeft,
+  Braces,
+  Code2,
   FileCode2,
+  FileText,
   Globe,
   HardDrive,
   KeyRound,
@@ -17,11 +21,17 @@ import {
   Palette,
   RefreshCw,
   Save,
+  Plus,
+  X,
+  ChevronDown,
+  Eye,
+  EyeOff,
   Search,
   ShieldCheck,
   Send,
   Smartphone,
   Rss,
+  Share2,
   ScanFace,
   Trash2,
   Upload,
@@ -31,9 +41,18 @@ import {
 import ToastProvider, { useToast } from '@/components/admin/Toast';
 import Toggle from '@/components/admin/Toggle';
 import ImageInput from '@/components/admin/ImageInput';
+import HtmlSnippetEditor from '@/components/admin/HtmlSnippetEditor';
 import Select from '@/components/admin/Select';
+import { OpenGraphPreview, TwitterCardPreview } from '@/components/admin/SocialPreview';
+import { parsePathRedirectRules, type PathRedirectRule } from '@/lib/seo/redirect';
 
 type SettingsMap = Record<string, unknown>;
+
+/** 根目录验证文件（settings.siteVerificationFiles 存 JSON 数组） */
+interface VerificationFileRow {
+  name: string;
+  content: string;
+}
 
 /** 存储策略行（来自 GET /api/console/settings 的 storagePolicies） */
 interface StoragePolicyRow {
@@ -56,21 +75,29 @@ function formatBytes(bytes: number): string {
 }
 
 const TABS = [
-  { key: 'basic', label: '基本', icon: Globe },
+  { key: 'basic', label: '站点', icon: Globe },
   { key: 'seo', label: 'SEO', icon: Search },
   { key: 'user', label: '用户', icon: UserRound },
-  { key: 'links', label: '友链', icon: Link2 },
   { key: 'comment', label: '评论', icon: MessagesSquare },
-  { key: 'guestbook', label: '留言板', icon: MessageSquareText },
-  { key: 'markdown', label: 'Markdown', icon: FileCode2 },
+  { key: 'links', label: '友链', icon: Link2 },
   { key: 'smtp', label: '通知', icon: Mail },
-  { key: 'captcha', label: '安全验证', icon: ScanFace },
   { key: 'attachment', label: '附件', icon: HardDrive },
-  { key: 'security', label: '运维', icon: ShieldCheck },
-  { key: 'appearance', label: '外观', icon: Palette },
+  { key: 'guestbook', label: '留言板', icon: MessageSquareText },
+  { key: 'captcha', label: '安全验证', icon: ScanFace },
 ] as const;
 
 type TabKey = (typeof TABS)[number]['key'];
+
+/** 站点页内的二级分类：基本 / 代码注入 / Markdown / 运维 / 外观 */
+const SITE_TABS = [
+  { key: 'basic', label: '基本', icon: FileText },
+  { key: 'inject', label: '代码注入', icon: Code2 },
+  { key: 'markdown', label: 'Markdown', icon: FileCode2 },
+  { key: 'ops', label: '运维', icon: ShieldCheck },
+  { key: 'appearance', label: '外观', icon: Palette },
+] as const;
+
+type SiteTabKey = (typeof SITE_TABS)[number]['key'];
 
 /** 附件页内的二级分类：上传 / 存储 / 清理 / 安全 */
 const ATTACH_TABS = [
@@ -86,6 +113,18 @@ const PRESET_COLORS = ['#3b82f6', '#0f172a', '#10b981', '#f59e0b', '#ef4444', '#
 
 const inputClass =
   'w-full rounded border border-line bg-bg px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20';
+
+// 搜索引擎站点验证预设：meta 名称为各平台官方给出的 name 值
+const SEARCH_ENGINE_VERIFICATIONS = [
+  { label: 'Google', meta: 'google-site-verification' },
+  { label: 'Bing', meta: 'msvalidate.01' },
+  { label: 'Yandex', meta: 'yandex-verification' },
+  { label: '百度', meta: 'baidu-site-verification' },
+  { label: '搜狗', meta: 'sogou_site_verification' },
+  { label: '360', meta: '360-site-verification' },
+  { label: '神马', meta: 'shenma-site-verification' },
+  { label: '头条', meta: 'bytedance-verification-code' },
+];
 
 // 前台申请表单字段的三态：不显示 / 选填 / 必填
 const APPLY_FIELD_MODES = [
@@ -133,6 +172,8 @@ export default function SettingsPage() {
 function SettingsContent() {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<TabKey>('basic');
+  // 站点分页：基本 / Markdown / 运维 / 外观
+  const [siteTab, setSiteTab] = useState<SiteTabKey>('basic');
   // 通知页内部分页：邮件 / 短信
   const [notifyChannel, setNotifyChannel] = useState<'mail' | 'sms'>('mail');
   // 友链页内部分页：基本 / 申请 / 检测 / 订阅
@@ -143,6 +184,13 @@ function SettingsContent() {
   );
   // 用户分页：注册 / 人机验证（登录配置统一在「身份认证」页面）
   const [userTab, setUserTab] = useState<'register' | 'login' | 'captcha'>('register');
+  // SEO 分页：基本 / 站点验证 / 社交卡片 / 结构化数据 / 重定向
+  const [seoTab, setSeoTab] = useState<'basic' | 'verify' | 'social' | 'structured' | 'redirect'>('basic');
+  // 社交卡片预览：用真实已发布文章渲染，可选不同文章对比效果
+  const [previewPosts, setPreviewPosts] = useState<
+    Array<{ slug: string; title: string; summary: string | null; coverImage: string | null }>
+  >([]);
+  const [previewSlug, setPreviewSlug] = useState('');
   // 已登记人机验证场景（含插件登记的）
   const [captchaScenes, setCaptchaScenes] = useState<
     Array<{ id: string; label: string; description?: string; source: 'core' | 'plugin'; enabled: boolean }>
@@ -162,6 +210,22 @@ function SettingsContent() {
     };
   }, [activeTab]);
   const [settings, setSettings] = useState<SettingsMap>({});
+  // 搜索引擎验证：自定义项草稿（预设项直接写 settings.siteVerifications）
+  const [verificationDraft, setVerificationDraft] = useState({ meta: '', content: '' });
+  // Sitemap 内容来源：内置来源 + 插件注册来源 + 自定义链接
+  const [sitemapSources, setSitemapSources] = useState<
+    {
+      id: string;
+      name: string;
+      origin: 'system' | 'plugin' | 'custom';
+      count: number;
+      enabled: boolean;
+      urls: string[];
+    }[]
+  >([]);
+  const [sitemapCustomInput, setSitemapCustomInput] = useState('');
+  // 设置页展开查看具体链接的来源 id
+  const [expandedSitemapSources, setExpandedSitemapSources] = useState<string[]>([]);
   // 接口返回的 canEdit：没有「更改设置」权限时整个界面只读
   const canEdit = settings.canEdit === true;
   // 附件页运行时数据：存储用量与策略列表（只读展示 + 策略操作）
@@ -368,6 +432,65 @@ function SettingsContent() {
     setSettings((s) => ({ ...s, [key]: value }));
   }
 
+  // ═══ Sitemap 内容来源 ═══
+  const sitemapDisabled = String(settings.sitemapDisabledSources || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const sitemapCustomUrls = String(settings.sitemapCustomUrls || '')
+    .split(/\r?\n/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const sitemapExcludedUrls = String(settings.sitemapExcludedUrls || '')
+    .split(/\r?\n/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+
+  function toggleSitemapSource(id: string) {
+    const next = sitemapDisabled.includes(id)
+      ? sitemapDisabled.filter((v) => v !== id)
+      : [...sitemapDisabled, id];
+    set('sitemapDisabledSources', next.join(','));
+  }
+
+  function addSitemapCustomUrl() {
+    const value = sitemapCustomInput.trim();
+    if (!value || sitemapCustomUrls.includes(value)) return;
+    set('sitemapCustomUrls', [...sitemapCustomUrls, value].join('\n'));
+    setSitemapCustomInput('');
+  }
+
+  function removeSitemapCustomUrl(url: string) {
+    set('sitemapCustomUrls', sitemapCustomUrls.filter((v) => v !== url).join('\n'));
+  }
+
+  function toggleSitemapExpand(id: string) {
+    setExpandedSitemapSources((prev) => (prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id]));
+  }
+
+  // 单条链接隐藏 / 恢复：写入 sitemapExcludedUrls（换行分隔的完整地址）
+  function toggleSitemapUrl(url: string) {
+    const next = sitemapExcludedUrls.includes(url)
+      ? sitemapExcludedUrls.filter((v) => v !== url)
+      : [...sitemapExcludedUrls, url];
+    set('sitemapExcludedUrls', next.join('\n'));
+  }
+
+  // 来源清单由服务端汇总（含插件与自定义），进入运维页或开关变化后重新拉取
+  useEffect(() => {
+    if (activeTab !== 'basic' || siteTab !== 'ops') return;
+    let alive = true;
+    fetch('/api/console/sitemap-sources')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (alive && Array.isArray(data?.sources)) setSitemapSources(data.sources);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeTab, siteTab, settings.sitemapDisabledSources, settings.sitemapCustomUrls]);
+
   /** 解析插件页面场景 → 存储库映射（settings.storagePolicyScenes 存 JSON 字符串） */
   function pluginScenePolicyMap(): Record<string, string> {
     const raw = settings.storagePolicyScenes;
@@ -549,6 +672,154 @@ function SettingsContent() {
     }
     setStorageBusy(false);
   }
+
+  // ── 搜索引擎验证（JSON：meta name -> 验证码） ──
+  const verificationMap: Record<string, string> = (() => {
+    try {
+      const parsed = JSON.parse(String(settings.siteVerifications || '{}')) as Record<string, unknown>;
+      const result: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed || {})) {
+        if (typeof value === 'string' && value.trim()) result[key] = value.trim();
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  })();
+  const verificationPresetMetas = new Set(SEARCH_ENGINE_VERIFICATIONS.map((item) => item.meta));
+  const customVerifications = Object.entries(verificationMap).filter(([meta]) => !verificationPresetMetas.has(meta));
+  const normalizedDraftMeta = verificationDraft.meta.trim();
+  const canAddVerification =
+    /^[A-Za-z0-9_.:-]+$/.test(normalizedDraftMeta) &&
+    verificationDraft.content.trim() !== '' &&
+    !verificationMap[normalizedDraftMeta];
+
+  function setVerification(meta: string, content: string) {
+    const next = { ...verificationMap };
+    if (content.trim()) next[meta] = content.trim();
+    else delete next[meta];
+    set('siteVerifications', JSON.stringify(next));
+  }
+
+  function addVerification() {
+    if (!canAddVerification) return;
+    setVerification(normalizedDraftMeta, verificationDraft.content);
+    setVerificationDraft({ meta: '', content: '' });
+  }
+
+  // ── 路径重定向（JSON 数组：[{ from, to, type }]） ──
+  const pathRedirectRules = parsePathRedirectRules(String(settings.pathRedirectRules ?? ''));
+
+  function writePathRedirectRules(rules: PathRedirectRule[]) {
+    set('pathRedirectRules', JSON.stringify(rules));
+  }
+
+  function updatePathRedirectRule(index: number, patch: Partial<PathRedirectRule>) {
+    writePathRedirectRules(pathRedirectRules.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)));
+  }
+
+  function addPathRedirectRule() {
+    writePathRedirectRules([...pathRedirectRules, { from: '/', to: '', type: 301 }]);
+  }
+
+  function removePathRedirectRule(index: number) {
+    writePathRedirectRules(pathRedirectRules.filter((_, i) => i !== index));
+  }
+
+  // ── 根目录文件验证（JSON 数组：[{ name, content }]） ──
+  const verificationFiles: VerificationFileRow[] = (() => {
+    try {
+      const parsed = JSON.parse(String(settings.siteVerificationFiles || '[]')) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({ name: String(item.name ?? ''), content: String(item.content ?? '') }));
+    } catch {
+      return [];
+    }
+  })();
+
+  function writeVerificationFiles(files: VerificationFileRow[]) {
+    set('siteVerificationFiles', JSON.stringify(files));
+  }
+
+  function updateVerificationFile(index: number, patch: Partial<VerificationFileRow>) {
+    writeVerificationFiles(verificationFiles.map((file, i) => (i === index ? { ...file, ...patch } : file)));
+  }
+
+  function addVerificationFile() {
+    writeVerificationFiles([...verificationFiles, { name: '', content: '' }]);
+  }
+
+  function removeVerificationFile(index: number) {
+    writeVerificationFiles(verificationFiles.filter((_, i) => i !== index));
+  }
+
+  // ── 社交卡片预览（与真实输出同源：文章封面 → 默认图 → 站点 Logo） ──
+  // 已发布文章：进入 SEO 页签时拉一次，用于按真实标题 / 摘要 / 封面生成预览
+  useEffect(() => {
+    if (activeTab !== 'seo' || previewPosts.length > 0) return;
+    let alive = true;
+    fetch('/api/posts?status=PUBLISHED&size=20')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!alive || !Array.isArray(data?.list)) return;
+        const posts = data.list.map((post: Record<string, unknown>) => ({
+          slug: String(post.slug ?? ''),
+          title: String(post.title ?? ''),
+          summary: (post.summary as string | null) ?? null,
+          coverImage: (post.coverImage as string | null) ?? null,
+        }));
+        setPreviewPosts(posts);
+        if (posts.length > 0) setPreviewSlug(posts[0].slug);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeTab, previewPosts.length]);
+
+  const previewPost = previewPosts.find((post) => post.slug === previewSlug) || previewPosts[0];
+
+  function socialPreviewImage(value: unknown): string {
+    return String(previewPost?.coverImage || value || settings.logo || '');
+  }
+
+  function socialPreviewHost(): string {
+    try {
+      return new URL(String(settings.url || '')).hostname;
+    } catch {
+      return 'example.com';
+    }
+  }
+
+  /** 预览标题行：右侧可选一篇已发布文章，按它的真实标题 / 摘要 / 封面渲染 */
+  function socialPreviewHeader() {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-fg-muted">预览</p>
+        {previewPosts.length > 0 ? (
+          <Select
+            value={previewSlug || previewPosts[0].slug}
+            onChange={setPreviewSlug}
+            options={previewPosts.map((post) => ({ value: post.slug, label: post.title || post.slug }))}
+            ariaLabel="预览文章"
+            className="w-full sm:w-64"
+          />
+        ) : (
+          <span className="text-xs text-fg-muted">暂无已发布文章 预览使用站点信息</span>
+        )}
+      </div>
+    );
+  }
+
+  // SEO 基本分页：关键词字数（按字符计，未设置时为空串）
+  const seoKeywords = String(settings.keywords ?? '').trim();
+
+  const socialPreviewTitle = String(previewPost?.title || settings.title || '站点标题');
+  const socialPreviewDescription = String(
+    previewPost?.summary || settings.description || '站点描述会显示在分享卡片里'
+  );
 
   function text(key: string, label: string, placeholder?: string) {
     return (
@@ -811,43 +1082,668 @@ function SettingsContent() {
           <div className="space-y-4 stagger">
           {activeTab === 'basic' && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {text('title', '站点标题')}
-                {text('subtitle', '站点副标题')}
+              {/* 站点分页：基本 / Markdown / 运维 / 外观 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {SITE_TABS.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setSiteTab(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      siteTab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
               </div>
-              {textarea('description', '站点描述')}
-              {text('url', '站点 URL', 'https://example.com')}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label className="text-sm text-fg-muted">站点 Logo</label>
-                  <ImageInput
-                    value={String(settings.logo ?? '')}
-                    onChange={(v) => set('logo', v)}
-                    directUpload={{ url: '/api/console/site-asset', fields: { type: 'logo' } }}
-                  />
+
+              {siteTab === 'basic' && (
+                <div key="site-basic" className="anim-fade-in space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('title', '站点标题')}
+                    {text('subtitle', '站点副标题')}
+                  </div>
+                  {textarea('description', '站点描述')}
+                  {text('url', '站点 URL', 'https://example.com')}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">站点 Logo</label>
+                      <ImageInput
+                        value={String(settings.logo ?? '')}
+                        onChange={(v) => set('logo', v)}
+                        directUpload={{ url: '/api/console/site-asset', fields: { type: 'logo' } }}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">Favicon</label>
+                      <ImageInput
+                        value={String(settings.favicon ?? '')}
+                        onChange={(v) => set('favicon', v)}
+                        directUpload={{ url: '/api/console/site-asset', fields: { type: 'favicon' } }}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {text('icp', 'ICP 备案号', '如 京ICP备xxxxxxxx号')}
+                    {text('policeRecord', '公安网备案号', '如 京公网安备 11010502030146号')}
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm text-fg-muted">Favicon</label>
-                  <ImageInput
-                    value={String(settings.favicon ?? '')}
-                    onChange={(v) => set('favicon', v)}
-                    directUpload={{ url: '/api/console/site-asset', fields: { type: 'favicon' } }}
-                  />
+              )}
+
+              {/* 代码注入：对齐 Halo 的 CodeInjection，粘贴的 HTML 原样插入前台 */}
+              {siteTab === 'inject' && (
+                <div key="site-inject" className="anim-fade-in space-y-4">
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-medium">代码注入</p>
+                      <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                        仅前台页面
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-fg-muted">
+                      粘贴的 HTML 原样插入前台 后台与接口页面不受影响 脚本在页面加载后执行 只填写可信代码
+                    </p>
+                    <div className="mt-3 space-y-4">
+                      {[
+                        {
+                          key: 'codeInjectionGlobalHead',
+                          label: '全局 head 标签',
+                          hint: '注入到所有前台页面的 head 末尾 适合统计脚本 自定义样式',
+                        },
+                        {
+                          key: 'codeInjectionContentHead',
+                          label: '内容页 head 标签',
+                          hint: '仅注入到文章页与自定义页面（/blog/:slug、/pages/:slug）',
+                        },
+                        {
+                          key: 'codeInjectionFooter',
+                          label: '页脚',
+                          hint: '只填文字时按页脚小字居中显示 填了 HTML 标签则整段插入所有前台页面 body 末尾',
+                        },
+                      ].map((item) => (
+                        <div key={item.key} className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">{item.label}</label>
+                          <HtmlSnippetEditor
+                            title={item.label}
+                            value={String(settings[item.key] ?? '')}
+                            onChange={(v) => set(item.key, v)}
+                            readOnly={!canEdit}
+                          />
+                          <p className="text-xs text-fg-muted">{item.hint}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {text('icp', 'ICP 备案号', '如 京ICP备xxxxxxxx号')}
-                {text('footerText', '页脚文字')}
-              </div>
+              )}
             </>
           )}
 
           {activeTab === 'seo' && (
             <>
-              {text('keywords', '关键词', '多个关键词以英文逗号分隔')}
-              {text('author', '作者')}
-              {text('googleVerification', 'Google 站点验证码')}
-              {text('baiduVerification', '百度站点验证码')}
+              {/* SEO 分页：基本 / 站点验证 / 社交卡片 / 结构化数据 / 重定向 */}
+              <div className="flex gap-1 rounded-lg border border-line bg-bg-secondary p-1">
+                {(
+                  [
+                    { key: 'basic', label: '基本', icon: FileText },
+                    { key: 'verify', label: '站点验证', icon: ShieldCheck },
+                    { key: 'social', label: '社交卡片', icon: Share2 },
+                    { key: 'structured', label: '结构化数据', icon: Braces },
+                    { key: 'redirect', label: '重定向', icon: ArrowRightLeft },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setSeoTab(item.key)}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded px-3 py-2 text-sm transition-all duration-200 active:scale-[0.98] ${
+                      seoTab === item.key ? 'bg-bg text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {seoTab === 'basic' && (
+                <div key="seo-basic" className="anim-fade-in space-y-4">
+                  {/* 概览：只读展示站点标题 关键词字数 站点描述 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-medium">概览</p>
+                      <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                        {settings.seoBlockSpiders === true ? '已屏蔽搜索引擎' : '允许搜索引擎收录'}
+                      </span>
+                    </div>
+                    <dl className="mt-3 divide-y divide-line/70">
+                      <div className="flex flex-wrap items-center gap-3 py-2.5">
+                        <dt className="w-20 shrink-0 text-xs text-fg-muted">站点标题</dt>
+                        <dd className="min-w-0 flex-1 text-sm">
+                          {String(settings.title || '') || '未设置站点标题'}
+                        </dd>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 py-2.5">
+                        <dt className="w-20 shrink-0 text-xs text-fg-muted">关键词</dt>
+                        <dd className="min-w-0 flex-1 text-sm">
+                          {seoKeywords ? `${seoKeywords.length} 字` : '未设置关键词'}
+                        </dd>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 py-2.5">
+                        <dt className="w-20 shrink-0 text-xs text-fg-muted">站点描述</dt>
+                        <dd className="min-w-0 flex-1 break-words text-sm text-fg-muted">
+                          {String(settings.description || '') || '未设置站点描述'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* 屏蔽搜索引擎：对齐 Halo 的 Block spiders 为所有页面加 noindex */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'seoBlockSpiders',
+                      '屏蔽搜索引擎',
+                      '为所有页面添加 meta robots noindex 阻止索引 但并非所有搜索引擎都会遵守'
+                    )}
+                  </div>
+
+                  {/* 站点关键词：沿用 Halo 该字段仅首页输出 主流搜索引擎已不再使用 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    <div className="space-y-1.5">
+                      <label className="text-sm text-fg-muted">站点关键词</label>
+                      <input
+                        value={String(settings.keywords ?? '')}
+                        onChange={(e) => set('keywords', e.target.value)}
+                        placeholder="如 博客 技术 生活 多个关键词用逗号分隔"
+                        className={inputClass}
+                      />
+                      <p className="text-xs text-fg-muted">目前主流搜索引擎已不再使用此字段 通常不建议设置</p>
+                    </div>
+                  </div>
+
+                </div>
+              )}
+
+              {seoTab === 'verify' && (
+                <div key="seo-verify" className="anim-fade-in space-y-4">
+                  {/* 搜索引擎站点验证：一行一个 meta 标签 支持预设与自定义 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">搜索引擎验证</p>
+                        <p className="mt-0.5 text-xs text-fg-muted">填写平台给出的验证码 保存后自动输出对应 meta 标签</p>
+                      </div>
+                      <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                        {Object.keys(verificationMap).length} 项已配置
+                      </span>
+                    </div>
+                    <ul className="mt-3 divide-y divide-line/70">
+                      {SEARCH_ENGINE_VERIFICATIONS.map((engine) => (
+                        <li key={engine.meta} className="flex flex-wrap items-center gap-3 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm">{engine.label}</p>
+                            <p className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{engine.meta}</p>
+                          </div>
+                          <input
+                            value={verificationMap[engine.meta] ?? ''}
+                            onChange={(e) => setVerification(engine.meta, e.target.value)}
+                            placeholder="未配置"
+                            className={`${inputClass} sm:max-w-[280px]`}
+                          />
+                        </li>
+                      ))}
+                      {customVerifications.map(([meta, content]) => (
+                        <li key={meta} className="flex flex-wrap items-center gap-3 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-mono text-sm">{meta}</p>
+                            <p className="mt-0.5 text-[11px] text-fg-muted">自定义</p>
+                          </div>
+                          <input
+                            value={content}
+                            onChange={(e) => setVerification(meta, e.target.value)}
+                            className={`${inputClass} sm:max-w-[280px]`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setVerification(meta, '')}
+                            title="移除"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-3 border-t border-line pt-3">
+                      <p className="text-xs font-medium">添加自定义验证</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <input
+                          value={verificationDraft.meta}
+                          onChange={(e) => setVerificationDraft((draft) => ({ ...draft, meta: e.target.value }))}
+                          placeholder="meta 名称 如 msvalidate.01"
+                          className={`${inputClass} min-w-0 flex-1`}
+                        />
+                        <input
+                          value={verificationDraft.content}
+                          onChange={(e) => setVerificationDraft((draft) => ({ ...draft, content: e.target.value }))}
+                          placeholder="验证码"
+                          className={`${inputClass} min-w-0 flex-1`}
+                        />
+                        <button
+                          type="button"
+                          disabled={!canAddVerification}
+                          onClick={addVerification}
+                          className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Plus className="h-4 w-4" />
+                          添加
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 根目录文件验证：按文件名直接返回内容 免去手动上传 HTML 验证文件 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">根目录文件验证</p>
+                        <p className="mt-0.5 text-xs text-fg-muted">
+                          文件放在站点根路径 例如 /google1234abcd.html 内容按各平台给出的验证串原样填写
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                        {verificationFiles.length} 个文件
+                      </span>
+                    </div>
+                    {verificationFiles.length === 0 && (
+                      <p className="mt-3 rounded border border-dashed border-line px-3 py-4 text-center text-xs text-fg-muted">
+                        暂无验证文件 点击下方按钮添加
+                      </p>
+                    )}
+                    <ul className="mt-3 space-y-2">
+                      {verificationFiles.map((file, index) => (
+                        <li
+                          key={index}
+                          className="grid gap-2 rounded border border-line bg-bg-secondary/40 p-2 transition-all duration-200 hover:border-primary/30 sm:grid-cols-[220px_1fr_36px] sm:items-center"
+                        >
+                          <input
+                            value={file.name}
+                            onChange={(e) => updateVerificationFile(index, { name: e.target.value })}
+                            placeholder="文件名 如 google1234abcd.html"
+                            className={inputClass}
+                          />
+                          <input
+                            value={file.content}
+                            onChange={(e) => updateVerificationFile(index, { content: e.target.value })}
+                            placeholder="文件内容 如 google-site-verification: google1234abcd.html"
+                            className={inputClass}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeVerificationFile(index)}
+                            title="删除文件"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={addVerificationFile}
+                        className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                      >
+                        <Plus className="h-4 w-4" />
+                        添加文件
+                      </button>
+                      <p className="text-xs text-fg-muted">支持 .html / .xml / .txt 访问地址就是站点根路径加文件名</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {seoTab === 'social' && (
+                <div key="seo-social" className="anim-fade-in space-y-4">
+                  {/* Open Graph：开关 + 默认图片 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'openGraphEnabled',
+                      '开启 Open Graph',
+                      '开启之后会自动在每个网页的头部添加 Open Graph 标签'
+                    )}
+                    {settings.openGraphEnabled !== false && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        <div className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">网站图片</label>
+                          <ImageInput
+                            value={String(settings.openGraphImage ?? '')}
+                            onChange={(v) => set('openGraphImage', v)}
+                            placeholder="页面没有合适图片时使用 留空回落到站点 Logo"
+                          />
+                          <p className="text-xs text-fg-muted">建议 1200×630 分享图 页面自带封面时优先用封面</p>
+                        </div>
+                        <div className="space-y-1.5">
+                          {socialPreviewHeader()}
+                          <div className="anim-fade-in max-w-md">
+                            <OpenGraphPreview
+                              title={socialPreviewTitle}
+                              description={socialPreviewDescription}
+                              image={socialPreviewImage(settings.openGraphImage)}
+                              host={socialPreviewHost()}
+                              siteName={String(settings.title || '')}
+                              favicon={String(settings.favicon || '')}
+                              authorName={String(settings.title || '')}
+                              authorAvatar={String(settings.logo || '')}
+                              platforms={['slack', 'feishu']}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* X（Twitter）卡片：开关 + 卡片类型 + 默认图片 + 创建者 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'twitterCardEnabled',
+                      '开启 Twitter 卡片',
+                      '开启之后会自动在每个网页的头部添加 Twitter 卡片标签'
+                    )}
+                    {settings.twitterCardEnabled !== false && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        {selectField(
+                          'twitterCardType',
+                          '卡片类型',
+                          '选择卡片类型会影响卡片的显示样式 摘要显示左侧小图 大图摘要显示通栏大图',
+                          [
+                            { value: 'summary', label: '摘要' },
+                            { value: 'summary_large_image', label: '大图摘要' },
+                          ],
+                          'summary_large_image'
+                        )}
+                        <div className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">网站图片</label>
+                          <ImageInput
+                            value={String(settings.twitterImage ?? '')}
+                            onChange={(v) => set('twitterImage', v)}
+                            placeholder="页面没有合适图片时使用 留空回落到站点 Logo"
+                          />
+                        </div>
+                        {text('twitterCreator', '创建者', '如 @rainynest 留空不输出')}
+                        <div className="space-y-1.5">
+                          {socialPreviewHeader()}
+                          <div className="anim-fade-in max-w-md">
+                            <TwitterCardPreview
+                              title={socialPreviewTitle}
+                              description={socialPreviewDescription}
+                              image={socialPreviewImage(settings.twitterImage)}
+                              host={socialPreviewHost()}
+                              cardType={String(settings.twitterCardType || 'summary_large_image')}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 微信 / QQ 分享：微信走公众号 JS-SDK，QQ 客户端只按页面 meta 抓取 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'wechatShareEnabled',
+                      '开启微信分享',
+                      '开启后微信内置浏览器打开网页会自动改写分享标题 描述与缩略图'
+                    )}
+                    {settings.wechatShareEnabled === true && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        {text('wechatAppId', 'AppID', '公众号后台 设置与开发 基本配置 里的 AppID')}
+                        {secret('wechatAppSecret', 'AppSecret')}
+                        {toggleRow(
+                          'wechatShareDebugMode',
+                          '调试模式',
+                          '开启后微信内打开页面会在顶部弹层显示 wx.config 校验结果 用于确认签名 安全域名与 IP 白名单 验证通过后请关闭'
+                        )}
+                        <p className="text-xs text-fg-muted">
+                          需认证公众号 并在微信后台配置 JS 接口安全域名与 IP 白名单 分享缩略图建议 300×300 以上
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="mt-4 space-y-3 border-t border-line pt-4">
+                      {socialPreviewHeader()}
+                      <div className="anim-fade-in max-w-md">
+                        <OpenGraphPreview
+                          title={socialPreviewTitle}
+                          description={socialPreviewDescription}
+                          image={socialPreviewImage(settings.openGraphImage)}
+                          host={socialPreviewHost()}
+                          siteName={String(settings.title || '')}
+                          favicon={String(settings.favicon || '')}
+                          platforms={['wechat', 'qq']}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 企业微信分享：jwxwork agentConfig 服务端签名，分享内容复用 Open Graph 的标题 / 描述 / 图片 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'wecomShareEnabled',
+                      '开启企业微信分享',
+                      '开启后企业微信内置浏览器打开网页会自动改写分享标题 描述与缩略图'
+                    )}
+                    {settings.wecomShareEnabled === true && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        {text('wecomCorpId', '企业 ID', '企业微信管理后台 我的企业 企业信息 里的 CorpID')}
+                        {text('wecomAgentId', '应用 AgentId', '自建应用详情页的 AgentId 纯数字')}
+                        {secret('wecomSecret', '应用 Secret')}
+                        <p className="text-xs text-fg-muted">
+                          需在企业微信管理后台创建自建应用 并配置可信域名与 IP 白名单
+                        </p>
+                        <div className="space-y-1.5">
+                          {socialPreviewHeader()}
+                          <div className="anim-fade-in max-w-md">
+                            <OpenGraphPreview
+                              title={socialPreviewTitle}
+                              description={socialPreviewDescription}
+                              image={socialPreviewImage(settings.openGraphImage)}
+                              host={socialPreviewHost()}
+                              siteName={String(settings.title || '')}
+                              favicon={String(settings.favicon || '')}
+                              platforms={['wecom']}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 钉钉分享：dd.config 服务端签名，分享内容复用 Open Graph 的标题 / 描述 / 图片 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'dingtalkShareEnabled',
+                      '开启钉钉分享',
+                      '开启后钉钉容器内打开网页会自动改写分享标题 描述与缩略图'
+                    )}
+                    {settings.dingtalkShareEnabled === true && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        {text('dingtalkCorpId', '企业 CorpId', '钉钉开放平台 企业内部应用 的 CorpId')}
+                        {text('dingtalkAgentId', '应用 AgentId', '应用详情页的 AgentId')}
+                        {text('dingtalkAppKey', 'AppKey', '应用凭证里的 AppKey 用于换取 access_token')}
+                        {secret('dingtalkAppSecret', 'AppSecret')}
+                        <p className="text-xs text-fg-muted">
+                          需在钉钉开放平台创建企业内部应用 配置 jsapi 鉴权与服务器出口 IP
+                        </p>
+                        <div className="space-y-1.5">
+                          {socialPreviewHeader()}
+                          <div className="anim-fade-in max-w-md">
+                            <OpenGraphPreview
+                              title={socialPreviewTitle}
+                              description={socialPreviewDescription}
+                              image={socialPreviewImage(settings.openGraphImage)}
+                              host={socialPreviewHost()}
+                              siteName={String(settings.title || '')}
+                              favicon={String(settings.favicon || '')}
+                              platforms={['dingtalk']}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {seoTab === 'structured' && (
+                <div key="seo-structured" className="anim-fade-in space-y-4">
+                  {/* 结构化数据：总开关 + 发布者实体（未配置时回落站点信息） */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'enableStructuredData',
+                      '开启结构化数据',
+                      '开启后自动在页面中输出 JSON-LD 帮助搜索引擎理解站点 关闭后全站不再输出'
+                    )}
+                    {settings.enableStructuredData !== false && (
+                      <div className="anim-fade-in mt-4 space-y-4 border-t border-line pt-4">
+                        <p className="text-sm font-medium">发布者信息</p>
+                        {selectField(
+                          'seoPublisherType',
+                          '发布者类型',
+                          'Organization 适用于公司 组织等 Person 适用于个人博客',
+                          [
+                            { value: 'Organization', label: '组织 / 机构' },
+                            { value: 'Person', label: '个人' },
+                          ],
+                          'Organization'
+                        )}
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          {text('seoPublisherName', '发布者名称', '留空使用站点标题')}
+                          {text('seoPublisherUrl', '发布者链接', '留空使用站点 URL')}
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">发布者 Logo / 头像</label>
+                          <ImageInput
+                            value={String(settings.seoPublisherLogo ?? '')}
+                            onChange={(v) => set('seoPublisherLogo', v)}
+                            placeholder="留空使用站点 Logo"
+                          />
+                          <p className="text-xs text-fg-muted">建议高清正方形图片 组织用 Logo 个人用头像</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {seoTab === 'redirect' && (
+                <div key="seo-redirect" className="anim-fade-in space-y-4">
+                  {/* 路径重定向：死链跳转规则（对齐 Halo SEO 插件的重定向管理） */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'pathRedirectEnabled',
+                      '开启重定向',
+                      '对网站里的死链做重定向 可提升搜索引擎收录 只对页面请求生效 接口与后台不跳转'
+                    )}
+                    {settings.pathRedirectEnabled === true && (
+                      <div className="anim-fade-in mt-4 space-y-3 border-t border-line pt-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm font-medium">重定向列表</p>
+                          <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                            {pathRedirectRules.length} 条
+                          </span>
+                        </div>
+                        {pathRedirectRules.length === 0 && (
+                          <p className="rounded border border-dashed border-line px-3 py-4 text-center text-xs text-fg-muted">
+                            暂无规则 点击下方按钮添加
+                          </p>
+                        )}
+                        <ul className="space-y-2">
+                          {pathRedirectRules.map((rule, index) => (
+                            <li
+                              key={index}
+                              className="grid gap-2 rounded border border-line bg-bg-secondary/40 p-2 transition-all duration-200 hover:border-primary/30 sm:grid-cols-[1fr_1fr_128px_36px] sm:items-center"
+                            >
+                              <input
+                                value={rule.from}
+                                onChange={(e) => updatePathRedirectRule(index, { from: e.target.value })}
+                                placeholder="重定向来源 如 /old/**"
+                                className={inputClass}
+                              />
+                              <input
+                                value={rule.to}
+                                onChange={(e) => updatePathRedirectRule(index, { to: e.target.value })}
+                                placeholder="目标地址 如 /blog 或 https://..."
+                                className={inputClass}
+                              />
+                              <Select
+                                value={String(rule.type)}
+                                onChange={(next) => updatePathRedirectRule(index, { type: Number(next) })}
+                                options={[
+                                  { value: '301', label: '301 永久' },
+                                  { value: '302', label: '302 临时' },
+                                  { value: '303', label: '303' },
+                                  { value: '307', label: '307' },
+                                  { value: '308', label: '308' },
+                                ]}
+                                ariaLabel="重定向类型"
+                                className="w-full"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => removePathRedirectRule(index)}
+                                title="删除规则"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded text-fg-muted transition-all duration-200 hover:bg-red-50 hover:text-red-500 active:scale-90"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={addPathRedirectRule}
+                            className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95"
+                          >
+                            <Plus className="h-4 w-4" />
+                            添加规则
+                          </button>
+                          <p className="text-xs text-fg-muted">来源支持 /old/* 与 /old/** 通配</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 规范域名重定向：命中列表的域名 301 到站点 URL 的主域名 */}
+                  <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                    {toggleRow(
+                      'siteRedirectEnabled',
+                      '开启域名重定向',
+                      '开启后访问下列域名会 301 跳转到「站点」里配置的站点 URL 主域名'
+                    )}
+                    {settings.siteRedirectEnabled === true && (
+                      <div className="anim-fade-in mt-4 space-y-4 border-t border-line pt-4">
+                        <div className="space-y-1.5">
+                          <label className="text-sm text-fg-muted">需要重定向的域名</label>
+                          <textarea
+                            value={String(settings.siteRedirectHosts ?? '')}
+                            onChange={(e) => set('siteRedirectHosts', e.target.value)}
+                            rows={4}
+                            placeholder={'www.example.com\nold-domain.com'}
+                            className={`${inputClass} resize-none`}
+                          />
+                          <p className="text-xs text-fg-muted">
+                            每行一个 支持 *.example.com 留空表示除主域名外全部跳到主域名 接口与静态资源不跳转
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           )}
 
@@ -1147,6 +2043,11 @@ function SettingsContent() {
                           label="审核通过自动建号"
                         />
                       </label>
+                      {toggleRow(
+                        'linkApplyEmailPolicy',
+                        '申请邮箱遵守注册邮箱策略',
+                        '开启后 QQ 邮箱仅允许纯数字 QQ 号 禁止 Gmail/Outlook 的 + 别名 禁止 Gmail 点号变体 与注册、发送验证码使用同一套规则'
+                      )}
                       {numberField('linkApplicationCapacity', '待审核申请上限', '达到上限后暂停接收新申请 用于防止灌水', 1, 10000)}
                       {toggleRow('linkCommentApplyEnabled', '从评论中识别申请', '访客评论包含站外链接时 自动生成一条待审核申请')}
 
@@ -1527,12 +2428,12 @@ function SettingsContent() {
             </>
           )}
 
-          {activeTab === 'markdown' && (
-            <>
+          {activeTab === 'basic' && siteTab === 'markdown' && (
+            <div key="site-markdown" className="anim-fade-in space-y-4">
               {/* 仅保留渲染内核实际生效的开关 其余语法能力由 Momark 内核默认处理 */}
               {toggleRow('enableWikiLink', '启用 WikiLink 语法', '支持 [[页面名]] 双链')}
               {toggleRow('enableEmailProtection', '邮箱地址防爬保护')}
-            </>
+            </div>
           )}
 
           {activeTab === 'smtp' && (
@@ -2197,10 +3098,146 @@ function SettingsContent() {
             </>
           )}
 
-          {activeTab === 'security' && (
-            <>
+          {activeTab === 'basic' && siteTab === 'ops' && (
+            <div key="site-ops" className="anim-fade-in space-y-4">
               <p className="text-sm font-medium">运维</p>
               {toggleRow('enableSitemap', '启用 Sitemap', '生成站点地图供搜索引擎抓取')}
+              <div className="anim-fade-in-up rounded-lg border border-line bg-bg p-4 transition-all duration-300 hover:border-primary/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium">Sitemap 内容来源</p>
+                    <p className="mt-0.5 text-xs text-fg-muted">
+                      关闭某项后该组链接不再写入站点地图 插件来源与自定义链接同样适用
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted">
+                    {sitemapSources.filter((source) => source.enabled).length} / {sitemapSources.length} 个来源启用
+                    {sitemapExcludedUrls.length > 0 && ` · 已隐藏 ${sitemapExcludedUrls.length} 条`}
+                  </span>
+                </div>
+                <ul className="mt-3 divide-y divide-line/70">
+                  {sitemapSources.map((source) => {
+                    const checked = !sitemapDisabled.includes(source.id);
+                    return (
+                      <li key={source.id} className="flex items-center justify-between gap-3 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate text-sm">{source.name}</span>
+                            <span className="shrink-0 rounded bg-bg-secondary px-1.5 py-0.5 text-[10px] text-fg-muted">
+                              {source.origin === 'system' ? '系统' : source.origin === 'plugin' ? '插件' : '自定义'}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-fg-muted">{source.count} 条</span>
+                          </div>
+                          {source.urls.length > 0 && (
+                            <ul className="mt-1 space-y-0.5">
+                              {(expandedSitemapSources.includes(source.id) ? source.urls : source.urls.slice(0, 3)).map(
+                                (url) => {
+                                  const hidden = sitemapExcludedUrls.includes(url);
+                                  return (
+                                    <li
+                                      key={url}
+                                      className={`anim-fade-in group flex min-w-0 items-center justify-between gap-2 rounded px-1 py-0.5 text-[11px] leading-relaxed transition-colors duration-200 hover:bg-bg-secondary/60 ${hidden ? 'opacity-60' : ''}`}
+                                    >
+                                      <span className={`truncate ${hidden ? 'line-through' : ''}`} title={url}>
+                                        {url}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={!canEdit}
+                                        onClick={() => toggleSitemapUrl(url)}
+                                        title={hidden ? '恢复显示' : '隐藏该链接'}
+                                        aria-label={hidden ? `恢复 ${url}` : `隐藏 ${url}`}
+                                        className={`shrink-0 text-fg-muted transition-all duration-200 hover:text-primary disabled:cursor-not-allowed ${hidden ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                                      >
+                                        {hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                                      </button>
+                                    </li>
+                                  );
+                                }
+                              )}
+                            </ul>
+                          )}
+                          {source.urls.length > 3 && (
+                            <button
+                              type="button"
+                              onClick={() => toggleSitemapExpand(source.id)}
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] text-primary transition-colors duration-200 hover:text-primary-hover"
+                            >
+                              {expandedSitemapSources.includes(source.id) ? '收起' : `展开全部 ${source.urls.length} 条`}
+                              <ChevronDown
+                                className={`h-3 w-3 transition-transform duration-200 ${expandedSitemapSources.includes(source.id) ? 'rotate-180' : ''}`}
+                              />
+                            </button>
+                          )}
+                          {source.count > source.urls.length && (
+                            <p className="mt-0.5 text-[11px] text-fg-muted">仅列出前 {source.urls.length} 条</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={checked}
+                          aria-label={source.name}
+                          disabled={!canEdit}
+                          onClick={() => toggleSitemapSource(source.id)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-300 ease-smooth active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${checked ? 'bg-primary' : 'bg-line'}`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-300 ease-smooth ${checked ? 'translate-x-6' : 'translate-x-1'}`}
+                          />
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {sitemapSources.length === 0 && (
+                    <li className="py-2.5 text-xs text-fg-muted">正在读取来源清单</li>
+                  )}
+                </ul>
+                <div className="mt-3 border-t border-line pt-3">
+                  <p className="text-xs font-medium">自定义链接</p>
+                  {sitemapCustomUrls.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {sitemapCustomUrls.map((url) => (
+                        <span
+                          key={url}
+                          className="anim-fade-in inline-flex items-center gap-1 rounded-full border border-line bg-bg-secondary px-2 py-0.5 text-[11px] text-fg-muted"
+                        >
+                          <span className="max-w-[220px] truncate" title={url}>
+                            {url}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => removeSitemapCustomUrl(url)}
+                            className="transition-colors duration-200 hover:text-red-500"
+                            aria-label={`移除 ${url}`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      value={sitemapCustomInput}
+                      onChange={(event) => setSitemapCustomInput(event.target.value)}
+                      placeholder="/about 或 https://example.com/page"
+                      className="min-w-0 flex-1 rounded border border-line bg-bg px-3 py-2 text-sm transition-colors duration-200 focus:border-primary focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={!canEdit || !sitemapCustomInput.trim()}
+                      onClick={addSitemapCustomUrl}
+                      className="inline-flex items-center gap-1.5 rounded border border-line px-3 py-2 text-sm transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {toggleRow('enableRss', '启用 RSS', '输出 RSS 与 Atom 订阅源 关闭后前台不再声明订阅地址')}
               {selectField(
                 'ipSource',
                 '访客 IP 获取方式',
@@ -2216,8 +3253,12 @@ function SettingsContent() {
               )}
               {settings.ipSource === 'custom' &&
                 text('ipCustomHeader', '自定义代理头名称', '如 X-CDN-Real-IP 大小写不限')}
+              <p className="pt-2 text-sm font-medium">扩展开发</p>
+              {secret('extDevToken', '扩展开发令牌')}
+              <p className="text-xs text-fg-muted">
+                供 CLI ext dev 热更新插件与主题时鉴权 留空即关闭这条通道 后台登录安装不受影响
+              </p>
               <p className="pt-2 text-sm font-medium">备份与主题</p>
-              {toggleRow('allowThemeGitInstall', '允许从 Git 安装主题', '仅支持 http(s) 仓库地址')}
               <div className="grid gap-4 sm:grid-cols-2">
                 {text('autoBackupCron', '自动备份 Cron', '如 0 3 * * *（留空关闭）')}
                 {number('autoBackupKeep', '备份保留份数')}
@@ -2227,11 +3268,11 @@ function SettingsContent() {
               <p className="text-xs text-fg-muted">
                 凌晨 2–4 点的统计维护任务执行前会检查最近 15 分钟的前台访问量，超过该值视为高峰，跳过本轮等下一次检查。
               </p>
-            </>
+            </div>
           )}
 
-          {activeTab === 'appearance' && (
-            <div className="space-y-1.5">
+          {activeTab === 'basic' && siteTab === 'appearance' && (
+            <div key="site-appearance" className="anim-fade-in space-y-1.5">
               <label className="text-sm text-fg-muted">主题主色</label>
               <div className="flex items-center gap-3">
                 <input

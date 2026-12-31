@@ -1,10 +1,21 @@
 // app/gallery/page.tsx — 相册列表（页面模板可被主题覆盖：templates/gallery.tsx）
+import type { Metadata } from 'next';
 import { Camera } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import GalleryCard, { type GalleryCardData } from '@/components/gallery/GalleryCard';
 import { resolveSystemTemplate, type GalleryTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/gallery' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 export default async function GalleryListPage() {
   let galleries: GalleryCardData[] = [];

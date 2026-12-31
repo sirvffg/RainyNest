@@ -13,6 +13,8 @@ import {
   type MomentTemplateProps,
   type TemplateMoment,
 } from '@/lib/theme/templates';
+import { getSiteSetting } from '@/lib/site';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 600;
 
@@ -32,12 +34,19 @@ function parseImages(raw: string | null): string[] {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
+  const site = await getSiteSetting();
   try {
     const moment = await db.moment.findUnique({ where: { id } });
     if (!moment) return { title: '说说不存在' };
     return {
       title: moment.content.slice(0, 50),
       description: moment.content.slice(0, 120),
+      alternates: { canonical: `/moments/${encodeURIComponent(id)}` },
+      ...socialMeta(site, {
+        title: moment.content.slice(0, 50),
+        description: moment.content.slice(0, 120),
+        type: 'article',
+      }),
     };
   } catch {
     return { title: '说说' };

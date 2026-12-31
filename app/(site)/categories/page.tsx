@@ -1,10 +1,21 @@
 // app/categories/page.tsx — 分类列表页
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import { FolderOpen, Folders } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import { resolveSystemTemplate, type CategoriesTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/categories' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 export default async function CategoriesPage() {
   let categories: { id: string; name: string; slug: string; description: string | null; _count: { posts: number } }[] = [];

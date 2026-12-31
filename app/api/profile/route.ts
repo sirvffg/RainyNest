@@ -64,6 +64,7 @@ export async function GET() {
       status: true,
       createdAt: true,
       lastLoginAt: true,
+      siteOwner: true,
       roles: { select: { role: { select: { displayName: true } } } },
     },
   });
@@ -76,6 +77,7 @@ export async function GET() {
 
   return NextResponse.json({
     ...user,
+    siteOwner: Boolean(user.siteOwner),
     displayAvatar,
     roles: user.roles.map((ur) => ur.role.displayName),
     isSuperAdmin: hasPermission(session, '*'),

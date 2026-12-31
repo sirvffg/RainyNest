@@ -352,6 +352,11 @@ model Comment {
   // 内容格式：markdown（历史评论）| html（富文本编辑器提交）
   contentFormat String     @default("markdown")
   status    String        @default("PENDING") // PENDING | APPROVED | REJECTED
+  // 审核留痕：最近一次人工审核的时间与操作者（插件自动判定或创建即通过时为空）
+  reviewedAt   DateTime?
+  reviewedBy   String?
+  // 拒绝原因（可选，仅 REJECTED 时有意义）
+  rejectReason String?
   // 私密评论/回复：仅作者、被回复者与有审核权限的管理员可见
   hidden    Boolean       @default(false)
   // 置顶（仅顶级评论有效）
@@ -791,12 +796,70 @@ model SiteSetting {
   logo               String?
   favicon            String?
   icp                String?
+  // 公安网备案号（如 京公网安备 11010502030146号）
+  policeRecord       String?
   footerText         String?
 
+  // 代码注入：站长粘贴的 HTML 原样插入前台页面（对齐 Halo 的 CodeInjection）
+  // 全局 head：所有前台页面 head 末尾；内容页 head：仅文章页与自定义页面；页脚：所有前台页面 body 末尾
+  codeInjectionGlobalHead  String?
+  codeInjectionContentHead String?
+  codeInjectionFooter      String?
+
+  // 搜索引擎站点验证：JSON 对象，键为验证 meta 的 name（如 google-site-verification），值为验证码
+  siteVerifications  String?
+  // 根目录文件验证：JSON 数组 [{ name, content }]，前台按文件名直接返回内容（HTML 文件验证）
+  siteVerificationFiles String?
+  // 屏蔽搜索引擎：为所有页面输出 meta robots noindex（对齐 Halo 的 Block spiders）
+  seoBlockSpiders    Boolean @default(false)
+  // 站点关键词：仅首页输出 meta keywords（对齐 Halo Seo.keywords）
   keywords           String?
-  author             String?
-  googleVerification String?
-  baiduVerification  String?
+  // 结构化数据（JSON-LD）：总开关关闭后前台不再输出任何 ld+json
+  enableStructuredData Boolean @default(true)
+  // 发布者实体：类型 Organization | Person，名称/链接/Logo 留空时回落到站点标题/站点 URL/站点 Logo
+  seoPublisherType   String  @default("Organization")
+  seoPublisherName   String?
+  seoPublisherUrl    String?
+  seoPublisherLogo   String?
+  // 规范域名重定向：把旧域名 / www 变体 301 到站点 URL 的主域名
+  siteRedirectEnabled Boolean @default(false)
+  // 需要重定向的域名列表（换行 / 逗号分隔，支持 *.example.com）
+  siteRedirectHosts   String  @default("")
+  // 路径重定向：死链跳转规则（JSON 数组 [{ from, to, type }]，type 为 301/302/303/307/308）
+  pathRedirectEnabled Boolean @default(false)
+  pathRedirectRules   String  @default("")
+  // 社交卡片：Open Graph 与 X（Twitter）卡片，关闭后前台不再输出对应 meta
+  openGraphEnabled    Boolean @default(true)
+  openGraphImage      String?
+  twitterCardEnabled  Boolean @default(true)
+  // 卡片类型：summary（摘要）| summary_large_image（大图摘要）
+  twitterCardType     String  @default("summary_large_image")
+  twitterImage        String?
+  // 创建者账号（如 @rainynest），显示在 Twitter 卡片作者位置
+  twitterCreator      String?
+
+  // 微信公众号自定义分享（JS-SDK）：服务端用 AppID/AppSecret 签发签名
+  wechatShareEnabled Boolean @default(false)
+  // 调试模式：wx.config({debug:true}) 会在微信内弹层显示校验结果，用于排查签名与安全域名
+  wechatShareDebugMode Boolean @default(false)
+  wechatAppId        String?
+  wechatAppSecret    String?
+
+  // 企业微信自定义分享（JS-SDK jwxwork）：服务端用 企业ID/应用凭证 签发 agentConfig 签名
+  wecomShareEnabled Boolean @default(false)
+  wecomCorpId       String?
+  wecomAgentId      String?
+  wecomSecret       String?
+
+  // 钉钉自定义分享（JSAPI dd.config）：服务端用 AppKey/AppSecret 签发签名
+  dingtalkShareEnabled Boolean @default(false)
+  dingtalkCorpId       String?
+  dingtalkAgentId      String?
+  dingtalkAppKey       String?
+  dingtalkAppSecret    String?
+
+  // QQ 分享按钮（QQ 官方分享组件，读取页面 title / description / og:image，无需 AppID）
+  qqShareEnabled Boolean @default(false)
 
   githubUrl          String?
   twitterUrl         String?
@@ -814,6 +877,12 @@ model SiteSetting {
   guestbookPageTitle      String  @default("留言板")
   guestbookPageSubtitle   String  @default("想说什么都可以留在这里")
   enableSitemap      Boolean @default(true)
+  // RSS / Atom 订阅源总开关：关闭后两个路由返回 404，前台也不再声明订阅地址
+  enableRss          Boolean @default(true)
+  // sitemap 内容来源：禁用的来源 id（逗号分隔）、自定义链接与单条隐藏链接（换行分隔）
+  sitemapDisabledSources String @default("")
+  sitemapCustomUrls      String @default("")
+  sitemapExcludedUrls    String @default("")
 
   // 友链：页面标题、申请、检测、RSS 订阅、评论识别
   linkPageTitle           String  @default("链接")
@@ -826,6 +895,8 @@ model SiteSetting {
   linkApplyRequireContact Boolean @default(false)  // 申请需要验证联系方式（与上项互斥 登录优先）
   linkApplyCaptchaEnabled Boolean @default(true)   // 友链申请是否启用人机验证（受全站总开关约束）
   linkApplyAutoCreateAccount Boolean @default(true) // 审核通过时给没有账号的申请人自动建号（跟随联系方式验证 开启时可单独关闭）
+  // 友链申请邮箱遵守注册邮箱策略（QQ 纯数字 / 禁止 + 别名 / 禁止 Gmail 点号变体）
+  linkApplyEmailPolicy    Boolean @default(true)
   linkApplicationNotify   Boolean @default(true)   // 新申请通知站长
   linkNotifyApplicantOnApprove Boolean @default(true) // 审核通过通知申请人
   linkNotifyApplicantOnReject  Boolean @default(true) // 审核拒绝通知申请人
@@ -995,6 +1066,9 @@ model SiteSetting {
 
   // 主题 Git 安装开关
   allowThemeGitInstall Boolean @default(true)
+
+  // 扩展开发令牌：CLI `ext dev` 热更新鉴权用（后台「设置 → 站点 → 运维」配置）
+  extDevToken String?
 
   // OAuth2 / LDAP（留空即关闭对应登录方式）
   oauthGithubId      String?

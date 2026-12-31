@@ -1,13 +1,30 @@
 // app/blog/page.tsx — 文章列表（分页，SSG + ISR）
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import PostList from '@/components/post/PostList';
 import type { PostCardData } from '@/components/post/PostCard';
 import { resolveSystemTemplate, type PostListTemplateProps } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
 
 const PAGE_SIZE = 12;
+
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string }>;
+}): Promise<Metadata> {
+  const { page } = await searchParams;
+  const current = Math.max(1, parseInt(page || '1', 10) || 1);
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: current > 1 ? `/blog?page=${current}` : '/blog' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 export default async function BlogListPage({
   searchParams,

@@ -10,6 +10,7 @@ import { readPrivateCache, writePrivateCache } from '@/lib/upload/private-cache'
 import { getSignSecret, isPrivateUploadPath, verifySignature } from '@/lib/upload/sign';
 import { validateActiveSession } from '@/lib/session-store';
 import { findActiveIpBan, getRequestIp, isLoopbackIp } from '@/lib/ban';
+import { matchPathRule, parsePathRedirectRules } from '@/lib/seo/redirect';
 import {
   GATE_COOKIE,
   GATE_COOKIE_OPTIONS,
@@ -243,6 +244,82 @@ async function isSignatureInvalid(req: NextRequest, pathname: string): Promise<b
   );
 }
 
+/** 保留 www 的归一化：只小写、去端口，用于判断是否需要域名重定向 */
+function rawHost(value: string | null | undefined): string | null {
+  const input = (value || '').trim();
+  if (!input) return null;
+  try {
+    return new URL(input.includes('://') ? input : `https://${input}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 规范域名重定向：后台开启后，命中列表的旧域名 / www 变体 301 到站点 URL 的主域名。
+ * 只处理页面 GET / HEAD，接口与静态资源不跳，避免前端 fetch、预取被跨域重定向打断。
+ */
+async function enforceCanonicalHost(req: NextRequest): Promise<Response | null> {
+  const { pathname } = req.nextUrl;
+  if (pathname.startsWith('/api') || pathname.startsWith('/_next') || pathname.startsWith('/uploads/')) {
+    return null;
+  }
+  const method = req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return null;
+
+  const site = await getSiteSetting();
+  if (!site.siteRedirectEnabled) return null;
+
+  const target = rawHost(site.url);
+  const current = rawHost(req.headers.get('x-forwarded-host') || req.headers.get('host'));
+  if (!target || !current || current === target) return null;
+  // 列表为空表示全部非主域都跳；否则只跳命中的域名
+  if (site.siteRedirectHosts.trim() && !matchesAllowlist(hostKey(current), site.siteRedirectHosts)) {
+    return null;
+  }
+
+  const base = site.url.replace(/\/+$/, '');
+  return NextResponse.redirect(new URL(`${pathname}${req.nextUrl.search}`, base), 301);
+}
+
+/**
+ * 路径重定向：后台配置的死链规则，仅对页面 GET / HEAD 生效（与 Halo SEO 插件一致）。
+ * 后台、个人中心、接口与静态资源一律不参与，避免影响登录与前端请求。
+ */
+async function enforcePathRedirect(req: NextRequest): Promise<Response | null> {
+  const { pathname } = req.nextUrl;
+  if (
+    pathname.startsWith('/api') ||
+    pathname.startsWith('/_next') ||
+    pathname.startsWith('/uploads/') ||
+    pathname.startsWith('/console') ||
+    pathname.startsWith('/uc')
+  ) {
+    return null;
+  }
+  const method = req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return null;
+  // 只处理文档请求：Accept 明确不含 text/html（RSC 预取、图片等）时跳过
+  const accept = req.headers.get('accept');
+  if (accept && !accept.includes('text/html')) return null;
+
+  const site = await getSiteSetting();
+  if (!site.pathRedirectEnabled) return null;
+  const rules = parsePathRedirectRules(site.pathRedirectRules);
+  if (rules.length === 0) return null;
+
+  for (const rule of rules) {
+    // 后台里尚未填完的规则不参与匹配
+    if (!rule.from || !rule.to) continue;
+    if (!matchPathRule(rule.from, pathname)) continue;
+    const target = rule.to.startsWith('/')
+      ? new URL(rule.to, site.url.replace(/\/+$/, ''))
+      : new URL(rule.to);
+    return NextResponse.redirect(target, rule.type as 301 | 302 | 303 | 307 | 308);
+  }
+  return null;
+}
+
 export default async function middleware(req: NextRequest, event: NextFetchEvent) {
   const { pathname } = req.nextUrl;
 
@@ -272,6 +349,14 @@ export default async function middleware(req: NextRequest, event: NextFetchEvent
   // ① IP 封禁：整站拦截，只放行申诉页与申诉接口
   const ipBanResponse = await enforceIpBan(req);
   if (ipBanResponse) return ipBanResponse;
+
+  // ①.5 规范域名重定向：旧域名 / www 变体 301 到站点 URL
+  const hostRedirect = await enforceCanonicalHost(req);
+  if (hostRedirect) return hostRedirect;
+
+  // ①.6 路径重定向：死链规则跳转
+  const pathRedirect = await enforcePathRedirect(req);
+  if (pathRedirect) return pathRedirect;
 
   // ② 封禁页通行凭证：只有真正进入申诉页才签发，申诉页登录接口凭它放行
   if (pathname === '/banned') {

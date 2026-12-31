@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { CaptchaPayload } from '@/components/shared/CaptchaField';
 import { useCaptchaGate } from '@/components/shared/CaptchaDialog';
+import EmailDomainHint from '@/components/shared/EmailDomainHint';
 
 /** 联系方式验证方式：none 不验证 | email 邮箱验证码 | sms 短信验证码 */
 export type ApplyContactVerify = 'none' | 'email' | 'sms';
@@ -428,14 +429,18 @@ export default function LinkApplyForm({
               联系邮箱{' '}
               {effectiveVerify === 'email' && <span className="text-red-500">*</span>}
             </span>
-            <input
-              value={form.email}
-              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-              placeholder={effectiveVerify === 'email' ? 'name@example.com 提交时需验证' : 'name@example.com'}
-              type="email"
-              className={inputClass}
-              maxLength={200}
-            />
+            <div className="relative">
+              <input
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder={effectiveVerify === 'email' ? 'name@example.com 提交时需验证' : 'name@example.com'}
+                type="email"
+                className={`${inputClass} pr-9`}
+                maxLength={200}
+              />
+              {/* 悬停查看当前允许注册的邮箱域名 */}
+              <EmailDomainHint className="absolute right-3 top-1/2 -translate-y-1/2" />
+            </div>
           </label>
         )}
         {showPhone && (

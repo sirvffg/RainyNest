@@ -11,6 +11,7 @@ import { CAPTCHA_COOKIE, verifyCaptcha } from '@/lib/captcha';
 import { LINK_EMAIL_COOKIE, verifyEmailCode } from '@/lib/link/email-code';
 import { LINK_SMS_COOKIE, verifySmsCode } from '@/lib/link/sms-code';
 import { createLinkApplication, resolveContactVerify, requiresContactVerification } from '@/lib/link/application';
+import { validateEmailPolicy } from '@/lib/email-policy';
 import { auth } from '@/lib/auth';
 
 // 后台列表：只给拥有审核权限的管理员
@@ -141,6 +142,11 @@ export async function POST(req: NextRequest) {
     const email = contactEmail;
     if (!email) {
       return NextResponse.json({ error: '请填写联系邮箱并获取验证码' }, { status: 400 });
+    }
+    // 与注册共用同一套邮箱策略（QQ 纯数字 / 禁止 + 别名 / 禁止 Gmail 点号变体）
+    if (site.linkApplyEmailPolicy !== false) {
+      const policyError = validateEmailPolicy(email, site);
+      if (policyError) return NextResponse.json({ error: policyError }, { status: 400 });
     }
     const emailError = verifyEmailCode(
       req.cookies.get(LINK_EMAIL_COOKIE)?.value,

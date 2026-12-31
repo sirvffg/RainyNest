@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Crown,
+  Eye,
   FileText,
   History,
   Info,
@@ -110,6 +111,18 @@ interface DetailLoginLog {
   createdAt: string;
 }
 
+/** 访问记录：来自访问库 PageView 中该账号的页面访问 */
+interface DetailVisitLog {
+  id: string;
+  path: string;
+  ip: string | null;
+  location: string | null;
+  userAgent: string | null;
+  referer: string | null;
+  status: number | null;
+  createdAt: string;
+}
+
 interface DetailData {  user: {
     id: string;
     username: string;
@@ -145,8 +158,6 @@ interface DetailData {  user: {
   authenticators: { id: string; name: string; createdAt: string; lastUsedAt: string | null }[];
   usernameHistory: { username: string; changedAt: string }[];
   sessions: DetailSession[];
-  /** 登录记录（访问库全量历史，含失败），最多 100 条 */
-  loginLogs: DetailLoginLog[];
   lastLoginLocation: string | null;
 }
 
@@ -156,6 +167,7 @@ const DETAIL_TABS = [
   { key: 'security', label: '登录安全', icon: ShieldCheck },
   { key: 'devices', label: '登录设备', icon: Monitor },
   { key: 'logins', label: '用户登录记录', icon: LogIn },
+  { key: 'visits', label: '访问记录', icon: Eye },
   { key: 'content', label: '内容', icon: FileText },
   { key: 'history', label: '用户名历史', icon: History },
 ] as const;
@@ -346,6 +358,24 @@ function UsersContent() {
     items: UserContentItem[];
   } | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
+  // 访问记录分页：全量历史，按页拉取
+  const [visitsPage, setVisitsPage] = useState(1);
+  const [visitsData, setVisitsData] = useState<{
+    total: number;
+    page: number;
+    size: number;
+    items: DetailVisitLog[];
+  } | null>(null);
+  const [visitsLoading, setVisitsLoading] = useState(false);
+  // 登录记录分页：同样点开分页时才加载
+  const [loginsPage, setLoginsPage] = useState(1);
+  const [loginsData, setLoginsData] = useState<{
+    total: number;
+    page: number;
+    size: number;
+    items: DetailLoginLog[];
+  } | null>(null);
+  const [loginsLoading, setLoginsLoading] = useState(false);
   // 账号绑定：点某条身份弹出它的完整资料快照
   const [identityDetail, setIdentityDetail] = useState<DetailIdentity | null>(null);
   const [detailData, setDetailData] = useState<DetailData | null>(null);
@@ -801,6 +831,10 @@ function UsersContent() {
     setContentType('posts');
     setContentPage(1);
     setContentData(null);
+    setVisitsPage(1);
+    setVisitsData(null);
+    setLoginsPage(1);
+    setLoginsData(null);
     setPluginSections([]);
     setDetailLoading(true);
     try {
@@ -851,6 +885,78 @@ function UsersContent() {
     if (detailTab !== 'content' || !detailUserId) return;
     void loadUserContent(detailUserId, contentType, contentPage);
   }, [detailTab, detailUserId, contentType, contentPage, loadUserContent]);
+
+  /** 拉取「访问记录」分页数据（访问库全量历史） */
+  const loadUserVisits = useCallback(
+    async (userId: string, pageNum: number) => {
+      setVisitsLoading(true);
+      try {
+        const res = await fetch(`/api/console/users/${userId}/visits?page=${pageNum}&size=20`, {
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          total?: number;
+          page?: number;
+          size?: number;
+          items?: DetailVisitLog[];
+        };
+        if (!res.ok) throw new Error(data.error || '访问记录加载失败');
+        setVisitsData({
+          total: data.total ?? 0,
+          page: data.page ?? pageNum,
+          size: data.size ?? 20,
+          items: data.items ?? [],
+        });
+      } catch {
+        setVisitsData({ total: 0, page: pageNum, size: 20, items: [] });
+        toast('访问记录加载失败', 'error');
+      }
+      setVisitsLoading(false);
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (detailTab !== 'visits' || !detailUserId) return;
+    void loadUserVisits(detailUserId, visitsPage);
+  }, [detailTab, detailUserId, visitsPage, loadUserVisits]);
+
+  /** 拉取「用户登录记录」分页数据（访问库全量历史，含失败） */
+  const loadUserLogins = useCallback(
+    async (userId: string, pageNum: number) => {
+      setLoginsLoading(true);
+      try {
+        const res = await fetch(`/api/console/users/${userId}/logins?page=${pageNum}&size=20`, {
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          total?: number;
+          page?: number;
+          size?: number;
+          items?: DetailLoginLog[];
+        };
+        if (!res.ok) throw new Error(data.error || '登录记录加载失败');
+        setLoginsData({
+          total: data.total ?? 0,
+          page: data.page ?? pageNum,
+          size: data.size ?? 20,
+          items: data.items ?? [],
+        });
+      } catch {
+        setLoginsData({ total: 0, page: pageNum, size: 20, items: [] });
+        toast('登录记录加载失败', 'error');
+      }
+      setLoginsLoading(false);
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (detailTab !== 'logins' || !detailUserId) return;
+    void loadUserLogins(detailUserId, loginsPage);
+  }, [detailTab, detailUserId, loginsPage, loadUserLogins]);
 
   /** 拉取插件声明的「内容」分块（数量为 0 的分块由接口过滤掉） */
   const loadContentSections = useCallback(async (userId: string) => {
@@ -1479,7 +1585,7 @@ function UsersContent() {
                         : t.key === 'devices'
                           ? detailData.sessions.length
                           : t.key === 'logins'
-                            ? detailData.loginLogs.length
+                            ? (loginsData?.total ?? 0)
                             : t.key === 'history'
                               ? detailData.usernameHistory.length
                               : 0;
@@ -2017,16 +2123,20 @@ function UsersContent() {
                     </div>
                   )}
 
-                  {/* 用户登录记录：访问库全量历史（含失败），最近 100 条 */}
+                  {/* 用户登录记录：访问库全量历史（含失败），点击分页时才加载 */}
                   {detailTab === 'logins' && (
                     <div>
-                      {detailData.loginLogs.length === 0 ? (
+                      {loginsLoading && !loginsData ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          加载中…
+                        </p>
+                      ) : !loginsData || loginsData.items.length === 0 ? (
                         <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
                           没有登录记录
                         </p>
                       ) : (
                         <ul className="space-y-1.5">
-                          {detailData.loginLogs.map((log) => (
+                          {loginsData.items.map((log) => (
                             <li key={log.id} className="rounded border border-line px-3 py-2">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
@@ -2059,6 +2169,100 @@ function UsersContent() {
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {loginsData && loginsData.total > loginsData.size && (
+                        <div className="mt-2 flex items-center justify-between text-xs text-fg-muted">
+                          <span>
+                            第 {loginsData.page} / {Math.ceil(loginsData.total / loginsData.size)} 页 · 共{' '}
+                            {loginsData.total} 条
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={loginsPage <= 1 || loginsLoading}
+                              onClick={() => setLoginsPage((p) => Math.max(1, p - 1))}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              上一页
+                            </button>
+                            <button
+                              type="button"
+                              disabled={loginsPage * loginsData.size >= loginsData.total || loginsLoading}
+                              onClick={() => setLoginsPage((p) => p + 1)}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              下一页
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 访问记录：访问库 PageView 全量历史，分页展示 */}
+                  {detailTab === 'visits' && (
+                    <div>
+                      {visitsLoading && !visitsData ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          加载中…
+                        </p>
+                      ) : !visitsData || visitsData.items.length === 0 ? (
+                        <p className="rounded border border-dashed border-line px-4 py-6 text-center text-xs text-fg-muted">
+                          没有访问记录
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {visitsData.items.map((visit) => (
+                            <li key={visit.id} className="rounded border border-line px-3 py-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="rounded-full bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-fg-muted"
+                                  title="本次访问文档的 HTTP 状态码"
+                                >
+                                  {visit.status ?? '-'}
+                                </span>
+                                <span className="max-w-[16rem] truncate font-mono text-xs" title={visit.path}>
+                                  {visit.path}
+                                </span>
+                                <span className="ml-auto text-xs text-fg-muted">{fmtDate(visit.createdAt)}</span>
+                              </div>
+                              <p className="mt-0.5 break-all text-xs text-fg-muted">
+                                {visit.ip || '-'}
+                                {visit.location ? ` · ${visit.location}` : ''}
+                                {visit.referer ? ` · 来源 ${visit.referer}` : ''}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-fg-muted" title={visit.userAgent || ''}>
+                                UA {visit.userAgent || '未记录'}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {visitsData && visitsData.total > visitsData.size && (
+                        <div className="mt-2 flex items-center justify-between text-xs text-fg-muted">
+                          <span>
+                            第 {visitsData.page} / {Math.ceil(visitsData.total / visitsData.size)} 页 · 共{' '}
+                            {visitsData.total} 条
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={visitsPage <= 1 || visitsLoading}
+                              onClick={() => setVisitsPage((p) => Math.max(1, p - 1))}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              上一页
+                            </button>
+                            <button
+                              type="button"
+                              disabled={visitsPage * visitsData.size >= visitsData.total || visitsLoading}
+                              onClick={() => setVisitsPage((p) => p + 1)}
+                              className="rounded border border-line px-2.5 py-1 transition-all duration-200 hover:border-primary hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              下一页
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}

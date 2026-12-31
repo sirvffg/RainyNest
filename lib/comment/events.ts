@@ -3,11 +3,11 @@
 import 'server-only';
 
 export type CommentEvent =
-  | { type: 'created' | 'updated' | 'deleted'; commentId: string; at: number }
+  | { type: 'created' | 'updated' | 'deleted'; commentId: string; status?: string; at: number }
   | { type: 'upvote'; commentId: string; upvotes: number; at: number };
 
 type CommentEventInput =
-  | { type: 'created' | 'updated' | 'deleted'; commentId: string }
+  | { type: 'created' | 'updated' | 'deleted'; commentId: string; status?: string }
   | { type: 'upvote'; commentId: string; upvotes: number };
 
 type Listener = (event: CommentEvent) => void;

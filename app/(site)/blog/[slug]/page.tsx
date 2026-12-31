@@ -21,6 +21,8 @@ import type { CommentView, CommentPage } from '@/lib/comment/types';
 import { getCommentConfig, buildPublicCommentConfig } from '@/lib/comment/config';
 import { loadCommentPage } from '@/lib/comment/query';
 import JsonLd from '@/components/seo/JsonLd';
+import { publisherJsonLd } from '@/lib/seo/jsonld';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 600;
 
@@ -31,6 +33,7 @@ interface Props {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug: rawSlug } = await params;
   const slug = decodeRouteSlug(rawSlug);
+  const site = await getSiteSetting();
   try {
     const post = await db.post.findUnique({
       where: { slug },
@@ -43,14 +46,17 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const metadata: Record<string, unknown> = {
       title: post.title,
       description: post.summary || undefined,
-      openGraph: {
+      alternates: { canonical: `/blog/${encodeURIComponent(post.slug)}` },
+      ...socialMeta(site, {
         title: post.title,
         description: post.summary || undefined,
+        image: post.coverImage,
         type: 'article',
-        publishedTime: date.toISOString(),
-        authors: [post.author.displayName],
-        images: post.coverImage ? [post.coverImage] : undefined,
-      },
+        openGraphExtra: {
+          publishedTime: date.toISOString(),
+          authors: [post.author.displayName],
+        },
+      }),
     };
     try {
       const patch = await firstWins('onGenerateMetadata', {
@@ -189,17 +195,30 @@ export default async function BlogPostPage({ params }: Props) {
     await attachCommentContentHtml(initialComments.list, commentContentRenderer);
   }
 
-  // JSON-LD（BlogPosting）
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'BlogPosting',
-    headline: post.title,
-    description: post.summary,
-    datePublished: date.toISOString(),
-    author: { '@type': 'Person', name: post.author.displayName },
-    publisher: { '@type': 'Organization', name: site.title },
-    image: post.coverImage || undefined,
-  };
+  // JSON-LD（BlogPosting + 面包屑）
+  const baseUrl = site.url.replace(/\/+$/, '');
+  const jsonLd = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BlogPosting',
+      headline: post.title,
+      description: post.summary,
+      datePublished: date.toISOString(),
+      author: { '@type': 'Person', name: post.author.displayName },
+      publisher: publisherJsonLd(site),
+      image: post.coverImage || undefined,
+      url: `${baseUrl}/blog/${encodeURIComponent(post.slug)}`,
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: '首页', item: baseUrl },
+        { '@type': 'ListItem', position: 2, name: '文章', item: `${baseUrl}/blog` },
+        { '@type': 'ListItem', position: 3, name: post.title },
+      ],
+    },
+  ];
 
   // 主题覆盖优先，回退内置模板；覆盖模板编译失败也回退
   let Template: PostDetailTemplateComp = PostDetailTemplate;
@@ -246,19 +265,22 @@ export default async function BlogPostPage({ params }: Props) {
           />
         </div>
       ),
-      contentBlocks:
-        postContentBlocks.length > 0 ? (
-          <div className="mt-8 space-y-4">
-            {postContentBlocks.map((block, i) => (
-              <div
-                key={i}
-                className="anim-fade-in"
-                style={{ animationDelay: `${0.2 + i * 0.05}s` }}
-                dangerouslySetInnerHTML={{ __html: block }}
-              />
-            ))}
-          </div>
-        ) : null,
+      contentBlocks: (
+        <>
+          {postContentBlocks.length > 0 && (
+            <div className="mt-8 space-y-4">
+              {postContentBlocks.map((block, i) => (
+                <div
+                  key={i}
+                  className="anim-fade-in"
+                  style={{ animationDelay: `${0.2 + i * 0.05}s` }}
+                  dangerouslySetInnerHTML={{ __html: block }}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      ),
       related: related.length > 0 ? <RelatedPosts items={related} /> : null,
     },
   };

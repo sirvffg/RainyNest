@@ -40,6 +40,11 @@ interface CommentItem {
   contentHtml?: string;
   status: string;
   createdAt: string;
+  /** 审核留痕：最近一次人工审核的时间、操作者与拒绝原因 */
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewerName?: string | null;
+  rejectReason?: string | null;
   hidden?: boolean;
   pinned?: boolean;
   guestName?: string | null;
@@ -85,6 +90,10 @@ export default function CommentsPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  // 拒绝原因：单个拒绝与批量拒绝共用一个输入弹窗
+  const [rejectTarget, setRejectTarget] = useState<CommentItem | null>(null);
+  const [batchRejectOpen, setBatchRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
   // 各状态数量（全部 / 待审核 / 已通过 / 已拒绝）
   const [counts, setCounts] = useState<Record<string, number>>({});
 
@@ -142,16 +151,27 @@ export default function CommentsPage() {
     };
   }, []);
 
-  async function changeStatus(c: CommentItem, next: 'APPROVED' | 'REJECTED') {
+  async function changeStatus(c: CommentItem, next: 'APPROVED' | 'REJECTED', reason?: string) {
     setActing(c.id);
     setError('');
     try {
-      await api(`/api/comments/${c.id}`, { method: 'PUT', body: JSON.stringify({ status: next }) });
+      await api(`/api/comments/${c.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: next, ...(reason ? { rejectReason: reason } : {}) }),
+      });
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败');
     }
     setActing(null);
+  }
+
+  // 单个拒绝：先收拒绝原因（可留空）再提交
+  async function handleReject() {
+    if (!rejectTarget) return;
+    await changeStatus(rejectTarget, 'REJECTED', rejectReason.trim());
+    setRejectTarget(null);
+    setRejectReason('');
   }
 
   // 置顶 / 私密切换
@@ -195,16 +215,22 @@ export default function CommentsPage() {
   }
 
   // 批量通过 / 拒绝 / 删除：服务端按动作校验 comment:* 权限
-  async function runBatch(action: 'approve' | 'reject' | 'delete') {
+  async function runBatch(action: 'approve' | 'reject' | 'delete', reason?: string) {
     if (!selected.length) return;
     setBatchBusy(true);
     setError('');
     try {
       await api('/api/comments/batch', {
         method: 'POST',
-        body: JSON.stringify({ ids: selected, action }),
+        body: JSON.stringify({
+          ids: selected,
+          action,
+          ...(reason ? { rejectReason: reason } : {}),
+        }),
       });
       setBatchDeleteOpen(false);
+      setBatchRejectOpen(false);
+      setRejectReason('');
       setSelected([]);
       await load();
     } catch (e) {
@@ -302,7 +328,10 @@ export default function CommentsPage() {
               批量通过
             </button>
             <button
-              onClick={() => runBatch('reject')}
+              onClick={() => {
+                setRejectReason('');
+                setBatchRejectOpen(true);
+              }}
               disabled={!selected.length || batchBusy}
               className={`${ACTION_BTN} border-amber-200 text-amber-600 hover:bg-amber-50`}
             >
@@ -449,6 +478,20 @@ export default function CommentsPage() {
                   html={c.contentHtml || escapeHtml(c.content)}
                 />
 
+                {(c.reviewedAt || c.rejectReason) && (
+                  <div className="anim-fade-in mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+                    {c.reviewedAt && (
+                      <span className="inline-flex items-center gap-1">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        由 {c.reviewerName ?? '已删除账号'} 审核 · {timeAgo(c.reviewedAt)}
+                      </span>
+                    )}
+                    {c.status === 'REJECTED' && c.rejectReason && (
+                      <span className="text-amber-600">拒绝原因：{c.rejectReason}</span>
+                    )}
+                  </div>
+                )}
+
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
                   {c.status !== 'APPROVED' && (
                     <button
@@ -462,7 +505,10 @@ export default function CommentsPage() {
                   )}
                   {c.status !== 'REJECTED' && (
                     <button
-                      onClick={() => changeStatus(c, 'REJECTED')}
+                      onClick={() => {
+                        setRejectReason('');
+                        setRejectTarget(c);
+                      }}
                       disabled={acting === c.id}
                       className={`${CARD_ACTION_BTN} border-amber-200 text-amber-600 hover:bg-amber-50`}
                     >
@@ -554,6 +600,48 @@ export default function CommentsPage() {
         onConfirm={() => runBatch('delete')}
         onCancel={() => setBatchDeleteOpen(false)}
       />
+
+      <ConfirmDialog
+        open={!!rejectTarget}
+        title="拒绝评论"
+        message="拒绝后这条评论不会在前台展示 原因可留空 仅用于后台备查"
+        confirmText="拒绝"
+        loading={acting === rejectTarget?.id}
+        onConfirm={handleReject}
+        onCancel={() => {
+          setRejectTarget(null);
+          setRejectReason('');
+        }}
+      >
+        <input
+          value={rejectReason}
+          onChange={(e) => setRejectReason(e.target.value.slice(0, 200))}
+          placeholder="拒绝原因（可选）"
+          maxLength={200}
+          className="anim-fade-in mt-4 w-full rounded-lg border border-line bg-bg px-3 py-2 text-left text-[13px] outline-none transition-colors duration-200 focus:border-primary"
+        />
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={batchRejectOpen}
+        title="批量拒绝评论"
+        message={`将拒绝选中的 ${selected.length} 条评论 原因会写到每条评论上`}
+        confirmText="拒绝"
+        loading={batchBusy}
+        onConfirm={() => runBatch('reject', rejectReason.trim())}
+        onCancel={() => {
+          setBatchRejectOpen(false);
+          setRejectReason('');
+        }}
+      >
+        <input
+          value={rejectReason}
+          onChange={(e) => setRejectReason(e.target.value.slice(0, 200))}
+          placeholder="拒绝原因（可选）"
+          maxLength={200}
+          className="anim-fade-in mt-4 w-full rounded-lg border border-line bg-bg px-3 py-2 text-left text-[13px] outline-none transition-colors duration-200 focus:border-primary"
+        />
+      </ConfirmDialog>
     </div>
   );
 }

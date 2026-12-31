@@ -1,6 +1,8 @@
 // app/moments/page.tsx — 说说时间流（卡片式时间轴）
+import type { Metadata } from 'next';
 import { CloudRain } from 'lucide-react';
 import { db } from '@/lib/prisma';
+import { getSiteSetting } from '@/lib/site';
 import { resolveUserAvatars } from '@/lib/avatar';
 import MomentCard, { type MomentCardData } from '@/components/moments/MomentCard';
 import {
@@ -8,8 +10,17 @@ import {
   type MomentsTemplateProps,
   type TemplateMoment,
 } from '@/lib/theme/templates';
+import { socialMeta } from '@/lib/seo/meta';
 
 export const revalidate = 300;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSiteSetting();
+  return {
+    alternates: { canonical: '/moments' },
+    ...socialMeta(site, { title: site.title || 'RainyNest', description: site.description || undefined }),
+  };
+}
 
 // 与 MomentCard 保持一致的图片解析（只接受非空字符串数组）
 function parseImages(raw: string | null): string[] {

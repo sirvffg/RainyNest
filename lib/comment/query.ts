@@ -28,7 +28,8 @@ const USER_SELECT = {
 
 function visibleStatus(viewer: CommentViewer): Prisma.CommentWhereInput {
   if (viewer.canManage) return {};
-  if (viewer.id) return { status: { in: ['APPROVED', 'PENDING'] } };
+  // 登录用户与带 guestId 的匿名访客都可能在列表里看到自己的待审评论
+  if (viewer.id || viewer.guestId) return { status: { in: ['APPROVED', 'PENDING'] } };
   return { status: 'APPROVED' };
 }
 
@@ -47,6 +48,17 @@ function rootWhere(target: CommentTarget, viewer: CommentViewer): Prisma.Comment
       ],
     };
   }
+  if (viewer.guestId) {
+    // 匿名访客：用 cookie 里的 guestId 哈希认定本人，刷新后仍能看到自己的待审评论
+    return {
+      ...base,
+      OR: [
+        { status: 'APPROVED', hidden: false },
+        { status: 'APPROVED', hidden: true, userId: null, guestId: viewer.guestId },
+        { status: 'PENDING', userId: null, guestId: viewer.guestId },
+      ],
+    };
+  }
   return { ...base, hidden: false };
 }
 
@@ -58,9 +70,13 @@ function canSeeComment(
 ): boolean {
   if (viewer.canManage) return true;
   if (row.status === 'REJECTED') return false;
-  if (row.status === 'PENDING' && row.userId !== viewer.id) return false;
+  const isAuthor =
+    (Boolean(row.userId) && row.userId === viewer.id) ||
+    (!row.userId && Boolean(viewer.guestId) && row.guestId === viewer.guestId);
+  // 待审评论只有作者本人（含匿名访客）可见
+  if (row.status === 'PENDING' && !isAuthor) return false;
   if (row.hidden) {
-    return Boolean(viewer.id) && (viewer.id === row.userId || viewer.id === parentUserId);
+    return Boolean(isAuthor || (viewer.id && viewer.id === parentUserId));
   }
   return true;
 }

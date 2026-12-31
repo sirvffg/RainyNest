@@ -10,6 +10,7 @@ import { canEditResource, viewScope } from '@/lib/permission/scope';
 import { db } from '@/lib/prisma';
 import { removeContentUrls } from '@/lib/upload/url-index';
 import { renderMarkdown } from '@/lib/markdown/processor';
+import { buildPostSummary, isInvalidSummary } from '@/lib/post/summary';
 import { fireExtensionPoint } from '@/lib/plugin/engine';
 import { upsertTagIds } from '@/lib/post/tags';
 import { createInAppNotification, getSiteOwnerContact } from '@/lib/notify';
@@ -136,6 +137,17 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   }
   for (const [k, v] of Object.entries(meta.patch || {})) {
     if (v !== undefined) data[k] = v;
+  }
+
+  // 摘要：未填或误把 frontmatter 存进摘要时生成（插件可用 excerptGenerator 覆盖，兜底截取纯文本前 120 字）
+  if (isInvalidSummary(data.summary as string | null | undefined)) {
+    let generated = buildPostSummary(content);
+    try {
+      const { firstWins } = await import('@/lib/plugin/engine');
+      const excerpt = await firstWins('excerptGenerator', content, 120);
+      if (typeof excerpt === 'string' && excerpt.trim()) generated = excerpt.trim();
+    } catch { /* 插件系统未就绪 */ }
+    if (generated) data.summary = generated;
   }
 
   try {

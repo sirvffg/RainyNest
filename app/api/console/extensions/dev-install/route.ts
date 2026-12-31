@@ -1,18 +1,20 @@
 // app/api/console/extensions/dev-install/route.ts — dev 临时安装接口（CLI ext dev 热更新用）
-// 鉴权：管理后台 session，或请求头 x-ext-token === EXT_DEV_TOKEN（.env 配置，仅开发联调用）
+// 鉴权：管理后台 session，或请求头 x-ext-token 与后台「设置 → 站点 → 运维」里的扩展开发令牌一致
 // 入参：multipart/form-data，字段 file = 发布包（*.zip.rainy-plugin 或 *.gz.rainy-theme）
 // dev 模式：跳过版本校验与 DB 记录，仅落盘 + 热重载
 import { NextResponse, NextRequest } from 'next/server';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/lib/api-auth';
+import { getSiteSetting } from '@/lib/site';
 import { installFromBuffer, MAX_PACKAGE_SIZE } from '@/lib/ext-installer';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
-  // 鉴权：dev token 优先，其次管理后台 session（含 * 权限）
+  // 鉴权：开发令牌优先，其次管理后台 session（含 * 权限）
   const token = req.headers.get('x-ext-token');
-  const expected = process.env.EXT_DEV_TOKEN;
+  const site = await getSiteSetting().catch(() => null);
+  const expected = site?.extDevToken || process.env.EXT_DEV_TOKEN;
   let authorized = false;
   if (expected && token && token === expected) {
     authorized = true;
