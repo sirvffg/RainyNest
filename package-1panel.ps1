@@ -135,8 +135,12 @@ if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 
 if ($Mode -ne 'source') {
-  # cache 只是构建缓存、trace 是构建追踪文件，运行时都不需要
-  Copy-Tree -Source (Join-Path $Root '.next') -Dest (Join-Path $staging '.next') -ExcludeDirs @('cache', 'diagnostics') -ExcludeFiles @('trace')
+  # 只排除顶层 .next\cache（构建缓存）与 .next\trace（构建追踪），运行时都不需要。
+  # 必须传完整路径：robocopy 的 /XD 按目录名匹配，写 'cache' 会把
+  # .next\server\app\console\tools\cache 这类页面目录一并排掉，线上就是 MODULE_NOT_FOUND
+  Copy-Tree -Source (Join-Path $Root '.next') -Dest (Join-Path $staging '.next') `
+    -ExcludeDirs @((Join-Path $Root '.next\cache'), (Join-Path $Root '.next\diagnostics')) `
+    -ExcludeFiles @((Join-Path $Root '.next\trace'))
   Write-Ok '.next 构建产物'
 }
 
@@ -348,6 +352,9 @@ node scripts/verify-databases.js || die "数据库校验未通过，见上方缺
 
 echo "[boot] 启动 Next.js：0.0.0.0:$PORT"
 # 守护循环：站内升级后写入 data/.restart-requested 并退出进程，检测到标记就自动重新启动
+# next 的退出码在这里自己判断：解除 ERR trap 并关掉 errexit，端口占用/崩溃都不会中断脚本
+trap - ERR
+set +e
 while :; do
   rm -f data/.restart-requested
   node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
@@ -356,7 +363,11 @@ while :; do
     echo "[boot] 检测到升级重启请求，重新加载服务"
     continue
   fi
-  echo "[boot] 进程退出，状态码 $status"
+  if [ "$status" -ne 0 ]; then
+    echo "[boot] Next.js 启动失败（退出码 $status）。若为 EADDRINUSE，先执行：ss -lntp | grep $PORT 找出占用进程并结束，再重启"
+  else
+    echo "[boot] 进程退出，状态码 $status"
+  fi
   exit $status
 done
 '@

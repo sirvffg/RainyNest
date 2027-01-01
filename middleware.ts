@@ -23,8 +23,9 @@ export const config = {
   // 上传接口不经过中间件：Next 对经过 middleware 的请求体有 10MB 代理上限
   // （experimental.proxyClientMaxBodySize 默认值），超过后 multipart 解析失败，
   // 表现为「请求必须是 multipart/form-data」，导致 32MB 分片与 50MB 单文件上限形同虚设。
-  // 这两个接口在路由内部自行校验权限（photo:upload / 评论配置），不依赖中间件。
-  matcher: ['/((?!api/upload|api/comments/upload).*)'],
+  // 站内升级包同样远超 10MB，穿过中间件会直接连接中断（浏览器只看得到 Failed to fetch）。
+  // 这三个接口都在路由内部自行校验权限（photo:upload / 评论配置 / settings:update）。
+  matcher: ['/((?!api/upload|api/comments/upload|api/console/system/upgrade).*)'],
 };
 
 const { auth } = NextAuth(authConfig);

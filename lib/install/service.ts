@@ -5,6 +5,7 @@ import { clearSiteSettingCache } from '@/lib/site';
 import { clearThemeCache } from '@/lib/theme';
 import { getInstallState, writeInstallMarker } from './state';
 import { seedBaseData } from './seed';
+import { sealCurrentVersion } from '@/lib/version';
 
 export interface InstallInput {
   site: { title: string; url: string; description?: string | null };
@@ -59,4 +60,11 @@ export async function runInstall(input: InstallInput): Promise<void> {
   writeInstallMarker({ admin: input.admin.username, siteUrl: input.site.url });
   clearSiteSettingCache();
   clearThemeCache();
+
+  // 安装完成即对齐版本封印，之后升级与重新构建也会自动对齐，不需要人工点
+  try {
+    await sealCurrentVersion();
+  } catch (err) {
+    console.error('[Install] 版本封印失败（不影响安装结果）:', err);
+  }
 }

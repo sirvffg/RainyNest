@@ -10,10 +10,7 @@ import { db } from '@/lib/prisma';
 export interface VersionSnapshot {
   version: string;
   buildId: string;
-  seal: { version: string; buildId: string; sealedAt: string } | null;
-  sealValid: boolean;
-  /** 验签公钥的指纹；分发包只有公钥，无法签发升级包 */
-  publicKeyFingerprint: string | null;
+  seal: { version: string; buildId: string; sealedAt: string };
 }
 
 /** 派生加密密钥：串固定前缀避免与其它用途共用 */
@@ -79,7 +76,7 @@ function decryptPublicBundle(raw: string): string | null {
 }
 
 /** 读取升级包验签公钥（只读，无法据此签发）；私钥永远不随包分发 */
-export function readPublicKey(): { pem: string; fingerprint: string } | null {
+function readPublicKey(): string | null {
   const candidates: string[] = [];
   // 1. 分发包里的加密公钥
   try {
@@ -100,9 +97,8 @@ export function readPublicKey(): { pem: string; fingerprint: string } | null {
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
-      const key = crypto.createPublicKey(candidate);
-      const der = key.export({ type: 'spki', format: 'der' });
-      return { pem: candidate, fingerprint: crypto.createHash('sha256').update(der).digest('hex').slice(0, 32) };
+      crypto.createPublicKey(candidate);
+      return candidate;
     } catch {
       /* 尝试下一个来源 */
     }
@@ -110,47 +106,49 @@ export function readPublicKey(): { pem: string; fingerprint: string } | null {
   return null;
 }
 
-/** 当前版本快照：版本、构建 ID、封印记录、校验结果、验签公钥指纹 */
-export async function getVersionSnapshot(): Promise<VersionSnapshot> {
-  const version = readCurrentVersion();
-  const buildId = readBuildId();
+/** 读取库里的封印记录；密钥变化或数据被改动时按未封印处理 */
+async function readSeal(): Promise<VersionSnapshot['seal'] | null> {
   const row = await db.siteSetting.findUnique({
     where: { id: 'default' },
     select: { versionSeal: true },
   });
+  if (!row?.versionSeal) return null;
+  const plain = decrypt(row.versionSeal);
+  if (!plain) return null;
+  try {
+    return JSON.parse(plain);
+  } catch {
+    return null;
+  }
+}
 
-  let seal: VersionSnapshot['seal'] = null;
-  if (row?.versionSeal) {
-    const plain = decrypt(row.versionSeal);
-    if (plain) {
-      try {
-        seal = JSON.parse(plain);
-      } catch {
-        seal = null;
-      }
-    }
+/** 当前版本快照：版本、构建 ID 与封印记录 */
+export async function getVersionSnapshot(): Promise<VersionSnapshot> {
+  const version = readCurrentVersion();
+  const buildId = readBuildId();
+
+  // 安装完成、站内升级、重新构建、换会话密钥后版本或构建 ID 都会变，
+  // 这里自动重新封印对齐，不把「未封印 / 不一致」留给使用者处理
+  let seal = await readSeal();
+  if (!seal || seal.version !== version || seal.buildId !== buildId) {
+    seal = await sealCurrentVersion();
   }
 
-  return {
-    version,
-    buildId,
-    seal,
-    sealValid: Boolean(seal && seal.version === version && seal.buildId === buildId),
-    publicKeyFingerprint: readPublicKey()?.fingerprint ?? null,
-  };
+  return { version, buildId, seal };
 }
 
 /** 把当前版本与构建 ID 加密封印到数据库 */
 export async function sealCurrentVersion() {
   const version = readCurrentVersion();
   const buildId = readBuildId();
-  const record = JSON.stringify({ version, buildId, sealedAt: new Date().toISOString() });
+  const sealedAt = new Date().toISOString();
+  const record = JSON.stringify({ version, buildId, sealedAt });
   await db.siteSetting.upsert({
     where: { id: 'default' },
     update: { versionSeal: encrypt(record) },
     create: { id: 'default', versionSeal: encrypt(record) },
   });
-  return { version, buildId };
+  return { version, buildId, sealedAt };
 }
 
 /** 升级包清单签名串：version|buildId|createdAt|contentHash */
@@ -169,7 +167,7 @@ export function verifyManifestSignature(
     return crypto.verify(
       null,
       Buffer.from(payloadText(payload)),
-      crypto.createPublicKey(pub.pem),
+      crypto.createPublicKey(pub),
       Buffer.from(signature, 'base64')
     );
   } catch {

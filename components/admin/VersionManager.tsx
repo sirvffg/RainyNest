@@ -1,17 +1,8 @@
-// components/admin/VersionManager.tsx — 版本管理器：版本封印、升级密钥、上传升级包、重启
+// components/admin/VersionManager.tsx — 版本管理器：版本封印记录、上传升级包、重启
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  BadgeCheck,
-  KeyRound,
-  Loader2,
-  PackageCheck,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  Upload,
-} from 'lucide-react';
+import { BadgeCheck, Loader2, PackageCheck, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 
 interface Seal {
   version: string;
@@ -23,9 +14,7 @@ interface Snapshot {
   version: string;
   buildId: string;
   seal: Seal | null;
-  sealValid: boolean;
   canManage: boolean;
-  publicKeyFingerprint: string | null;
 }
 
 type Message = { type: 'ok' | 'error' | 'info'; text: string } | null;
@@ -33,7 +22,6 @@ type Message = { type: 'ok' | 'error' | 'info'; text: string } | null;
 export default function VersionManager() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sealing, setSealing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [message, setMessage] = useState<Message>(null);
@@ -54,21 +42,6 @@ export default function VersionManager() {
   useEffect(() => {
     load();
   }, [load]);
-
-  const seal = async () => {
-    if (sealing) return;
-    setSealing(true);
-    setMessage(null);
-    try {
-      const res = await fetch('/api/console/system/version', { method: 'POST' });
-      if (!res.ok) throw new Error();
-      setMessage({ type: 'ok', text: '已加密封印当前版本' });
-      await load();
-    } catch {
-      setMessage({ type: 'error', text: '封印失败' });
-    }
-    setSealing(false);
-  };
 
   const upload = async (file: File) => {
     if (uploading) return;
@@ -129,8 +102,6 @@ export default function VersionManager() {
     );
   }
 
-  const valid = snapshot?.sealValid;
-
   return (
     <section className="rounded-xl border border-line bg-bg shadow-sm transition-all duration-300 hover:border-primary/30 hover:shadow-md">
       <div className="flex flex-wrap items-center gap-3 border-b border-line/70 px-5 py-4">
@@ -143,13 +114,9 @@ export default function VersionManager() {
             当前 v{snapshot?.version} · 构建 {snapshot?.buildId.slice(0, 10) || '—'}
           </p>
         </div>
-        <span
-          className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors duration-300 ${
-            valid ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'
-          }`}
-        >
-          {valid ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-          {valid ? '封印一致' : snapshot?.seal ? '封印不一致' : '未封印'}
+        <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[12px] font-medium text-emerald-600 transition-colors duration-300">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          已封印
         </span>
       </div>
 
@@ -161,22 +128,6 @@ export default function VersionManager() {
             <span className="ml-2 inline-flex items-center gap-1 text-emerald-600">
               <BadgeCheck className="h-3.5 w-3.5" /> AES-256-GCM 加密存储
             </span>
-          </div>
-        )}
-
-        {snapshot?.canManage && (
-          <div>
-            <p className="mb-1.5 text-[12px] font-medium text-fg-muted">升级包验签公钥</p>
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-black/[0.02] px-3 py-2">
-              <KeyRound className="h-4 w-4 shrink-0 text-primary" />
-              <code className="min-w-0 flex-1 truncate font-mono text-[12px]">
-                {snapshot.publicKeyFingerprint ?? '未配置 keys/root-public.pem'}
-              </code>
-              <span className="shrink-0 text-[11px] text-fg-muted">只读</span>
-            </div>
-            <p className="mt-1.5 text-[11px] text-fg-muted">
-              分发版本只含公钥，只能验证签名、无法创建升级包；签名私钥仅保存在打包机 keys/root-private.pem
-            </p>
           </div>
         )}
 
@@ -213,15 +164,6 @@ export default function VersionManager() {
 
         {snapshot?.canManage && (
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={seal}
-              disabled={sealing}
-              className="flex h-[36px] items-center gap-1.5 rounded-lg border border-line bg-bg px-3 text-[13px] text-fg-muted transition-all duration-200 hover:border-primary/50 hover:text-primary active:scale-[0.98] disabled:opacity-60"
-            >
-              {sealing ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-              重新封印当前版本
-            </button>
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
