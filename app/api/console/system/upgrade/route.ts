@@ -36,6 +36,22 @@ function safe(entry: string): boolean {
   return !p.split('/').some((seg) => seg === '..' || seg === '');
 }
 
+/**
+ * 运行时依赖指纹：用于判断升级包是否带来了新的 dependencies。
+ * 升级接口不执行 npm install，依赖变化时必须让 boot.sh 先补装再启动。
+ */
+function dependencyFingerprint(root: string): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+    const deps = pkg.dependencies ?? {};
+    return JSON.stringify(Object.keys(deps).sort().map((key) => [key, deps[key]]));
+  } catch {
+    return '';
+  }
+}
+
 async function migrate(root: string) {
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
   const schemas = ['prisma/schema.prisma', 'prisma-analytics/analytics.prisma'];
@@ -116,6 +132,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 备份旧构建：重命名比复制快，失败可回滚
+    const depsBefore = dependencyFingerprint(root);
     const nextDir = path.join(root, '.next');
     const bakDir = path.join(root, '.next.bak');
     if (fs.existsSync(bakDir)) fs.rmSync(bakDir, { recursive: true, force: true });
@@ -152,9 +169,11 @@ export async function POST(req: NextRequest) {
     // 数据库字段升级：执行包内新增的 prisma 迁移
     await migrate(root);
 
-    // 重新封印新版本，并通知 boot.sh 重启
+    // 重新封印新版本；依赖有变化时写 .needs-install 让 boot.sh 先补装再启动，
+    // 不写 .restart-requested，避免守护循环把服务重启到缺依赖的状态
     const sealed = await sealCurrentVersion();
-    fs.writeFileSync(path.join(dataDir, '.restart-requested'), new Date().toISOString());
+    const depsChanged = dependencyFingerprint(root) !== depsBefore;
+    fs.writeFileSync(path.join(dataDir, depsChanged ? '.needs-install' : '.restart-requested'), new Date().toISOString());
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(zipPath, { force: true });
@@ -165,7 +184,8 @@ export async function POST(req: NextRequest) {
       to: sealed.version,
       buildId: sealed.buildId,
       copied: copied.length,
-      needsRestart: true,
+      needsInstall: depsChanged,
+      needsRestart: !depsChanged,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -26,6 +26,8 @@ export default function VersionManager() {
   const [restarting, setRestarting] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const [upgraded, setUpgraded] = useState<{ from: string; to: string } | null>(null);
+  // 升级包改动了依赖：需要先在服务器 npm install，boot.sh 也会在重启前自动补装
+  const [needsInstall, setNeedsInstall] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -56,11 +58,18 @@ export default function VersionManager() {
         ok?: boolean;
         from?: string;
         to?: string;
+        needsInstall?: boolean;
         error?: string;
       };
       if (!res.ok || !data.ok) throw new Error(data.error || '升级失败');
       setUpgraded({ from: data.from ?? '', to: data.to ?? '' });
-      setMessage({ type: 'ok', text: `升级文件已就位，数据库迁移已完成，重启后生效` });
+      setNeedsInstall(Boolean(data.needsInstall));
+      setMessage({
+        type: 'ok',
+        text: data.needsInstall
+          ? '升级文件已就位，数据库迁移已完成；依赖有变化，需先安装依赖再重启'
+          : '升级文件已就位，数据库迁移已完成，重启后生效',
+      });
       await load();
     } catch (err) {
       setMessage({ type: 'error', text: err instanceof Error ? err.message : '升级失败' });
@@ -147,9 +156,16 @@ export default function VersionManager() {
 
         {upgraded && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2.5">
-            <span className="text-[12px] text-emerald-700">
-              已从 v{upgraded.from} 升级到 v{upgraded.to}，重启进程后生效
+            <span className="min-w-0 flex-1 text-[12px] text-emerald-700">
+              {needsInstall
+                ? `已从 v${upgraded.from} 升级到 v${upgraded.to}，依赖有变化：执行 npm install 后重启（boot.sh 重启时会自动补装）`
+                : `已从 v${upgraded.from} 升级到 v${upgraded.to}，重启进程后生效`}
             </span>
+            {needsInstall ? (
+              <code className="shrink-0 rounded bg-black/[0.06] px-2 py-1 font-mono text-[11px] text-emerald-700">
+                npm install
+              </code>
+            ) : (
             <button
               type="button"
               onClick={restart}
@@ -159,6 +175,7 @@ export default function VersionManager() {
               {restarting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               立即重启
             </button>
+            )}
           </div>
         )}
 

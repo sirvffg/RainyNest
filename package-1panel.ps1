@@ -412,6 +412,16 @@ trap - ERR
 set +e
 while :; do
   rm -f data/.restart-requested
+  # 升级包带来新依赖时升级接口会写 data/.needs-install：先补装再启动，避免 MODULE_NOT_FOUND
+  if [ -f data/.needs-install ]; then
+    echo "[boot] 检测到升级包带来的依赖变化，先执行 npm install"
+    if npm install --no-audit --no-fund; then
+      rm -f data/.needs-install
+    else
+      echo "[boot] ✗ 依赖安装失败（见上方 npm 输出）。处理后在服务器执行 npm install 再重启"
+      exit 1
+    fi
+  fi
   node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
   status=$?
   if [ -f data/.restart-requested ]; then
