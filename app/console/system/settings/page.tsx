@@ -550,7 +550,12 @@ function SettingsContent() {
         document.documentElement.style.setProperty('--color-primary', color);
         document.documentElement.style.setProperty('--color-primary-hover', hover);
       }
-      toast('设置已保存');
+      // 固定地址模式（安装时关掉「自动识别访问地址」）：站点地址已同步进 .env 的 NEXTAUTH_URL
+      if (saved && typeof saved === 'object' && (saved as { restartRequired?: boolean }).restartRequired) {
+        toast('设置已保存 站点地址已同步到 .env 的 NEXTAUTH_URL 重启进程后生效', 'info');
+      } else {
+        toast('设置已保存');
+      }
     } catch (err) {
       toast(err instanceof Error && err.message ? err.message : '保存失败 请稍后重试', 'error');
     }

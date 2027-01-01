@@ -8,6 +8,7 @@ import { db } from '@/lib/prisma';
 import { clearThemeCache } from '@/lib/theme';
 import { normalizeCommentConfig, maskCommentConfig } from '@/lib/comment/config';
 import { normalizePathRedirectRules } from '@/lib/seo/redirect';
+import { syncFixedOriginEnv } from '@/lib/site-origin';
 import {
   ALLOWED_UPLOAD_EXTS,
   normalizeCustomUploadExtsInput,
@@ -529,10 +530,21 @@ export async function PUT(req: NextRequest) {
     revalidatePath('/', 'layout');
     // sitemap 有独立的 1 小时 ISR 缓存，设置改动后立即重建
     revalidatePath('/sitemap.xml');
+
+    // 安装时关掉「自动识别访问地址」的站点，.env 里固定了 NEXTAUTH_URL：
+    // 这里跟着站点地址同步，改了就提示需要重启进程
+    let restartRequired = false;
+    try {
+      restartRequired = syncFixedOriginEnv(site.url);
+    } catch (err) {
+      console.error('[api/console/settings] 同步 NEXTAUTH_URL 失败:', err);
+    }
+
     return NextResponse.json({
       ...maskSecrets(site),
       commentConfig: maskCommentConfig(normalizeCommentConfig(site.commentConfig)),
       canEdit: true,
+      restartRequired,
       hotlinkEnvForced: process.env.UPLOAD_HOTLINK_PROTECTION === '1',
       registerRoles: await registerRoleOptions(),
       ...(await uploadExtras()),
