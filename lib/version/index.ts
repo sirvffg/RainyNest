@@ -177,9 +177,13 @@ export function verifyManifestSignature(
 
 /** 版本比较：返回 1 表示 a 更新，-1 表示 a 更旧，0 相同 */
 export function compareVersions(a: string, b: string): number {
+  // 预发布段要整段保留：1.0.0-bata-2 拆成 core=1.0.0 + pre=[bata, 2]，
+  // 只按 '-' 拆一次取前两段会把后面的 -2 丢掉，导致 bata-2 与 bata-1 判成相等
   const split = (v: string) => {
-    const [core, pre] = v.split('-');
-    return { core: core.split('.').map((n) => Number(n) || 0), pre: pre ? pre.split('.') : [] };
+    const dash = v.indexOf('-');
+    const core = dash === -1 ? v : v.slice(0, dash);
+    const pre = dash === -1 ? [] : v.slice(dash + 1).split(/[.-]/);
+    return { core: core.split('.').map((n) => Number(n) || 0), pre };
   };
   const va = split(a);
   const vb = split(b);

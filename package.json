@@ -1,6 +1,6 @@
 {
   "name": "rainynest",
-  "version": "1.0.0-bata-1",
+  "version": "1.0.0-bata-2",
   "private": true,
   "description": "RainyNest 博客系统 — Next.js 15 + Prisma + SQLite，插件/主题可扩展",
   "scripts": {
@@ -83,7 +83,7 @@
     "prisma": "^5.22.0"
   },
   "devDependencies": {
-    "@rainynest/plugin-types": "^0.16.0",
+    "@rainynest/plugin-types": "^0.17.0",
     "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.15.0",

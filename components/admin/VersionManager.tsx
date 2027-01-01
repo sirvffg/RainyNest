@@ -2,7 +2,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BadgeCheck, Loader2, PackageCheck, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import { Loader2, PackageCheck, RefreshCw, Upload } from 'lucide-react';
 
 interface Seal {
   version: string;
@@ -123,10 +123,6 @@ export default function VersionManager() {
             当前 v{snapshot?.version} · 构建 {snapshot?.buildId.slice(0, 10) || '—'}
           </p>
         </div>
-        <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[12px] font-medium text-emerald-600 transition-colors duration-300">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          已封印
-        </span>
       </div>
 
       <div className="space-y-4 px-5 py-4">
@@ -134,9 +130,6 @@ export default function VersionManager() {
           <div className="rounded-lg bg-black/[0.02] px-3 py-2 text-[12px] text-fg-muted">
             封印记录：v{snapshot.seal.version} · 构建 {snapshot.seal.buildId.slice(0, 10) || '—'} ·{' '}
             {new Date(snapshot.seal.sealedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
-            <span className="ml-2 inline-flex items-center gap-1 text-emerald-600">
-              <BadgeCheck className="h-3.5 w-3.5" /> AES-256-GCM 加密存储
-            </span>
           </div>
         )}
 
