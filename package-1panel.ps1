@@ -33,7 +33,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('prebuilt', 'source')]
+  [ValidateSet('prebuilt', 'source', 'upgrade')]
   [string]$Mode = 'prebuilt',
 
   [switch]$ForceInstall,
@@ -109,7 +109,7 @@ if ($LASTEXITCODE -ne 0) { Fail 'prisma generate 失败' }
 Write-Ok '主库与统计库客户端已生成'
 
 # ── 2. 生产构建 ────────────────────────────────────────────
-if ($Mode -eq 'prebuilt') {
+if ($Mode -ne 'source') {
   if ($SkipBuild) {
     if (-not (Test-Path (Join-Path $Root '.next\BUILD_ID'))) { Fail '-SkipBuild 需要已存在的 .next 构建产物' }
     Write-Step '跳过构建（复用现有 .next）'
@@ -134,7 +134,7 @@ $staging = Join-Path (Join-Path $Root $OutDir) '.staging'
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 
-if ($Mode -eq 'prebuilt') {
+if ($Mode -ne 'source') {
   # cache 只是构建缓存、trace 是构建追踪文件，运行时都不需要
   Copy-Tree -Source (Join-Path $Root '.next') -Dest (Join-Path $staging '.next') -ExcludeDirs @('cache', 'diagnostics') -ExcludeFiles @('trace')
   Write-Ok '.next 构建产物'
@@ -159,16 +159,31 @@ Write-Ok '源码、Prisma schema 与迁移、统计库客户端'
 $singleFiles = @(
   'package.json', 'package-lock.json', 'next.config.ts', 'tsconfig.json',
   'next-env.d.ts', 'postcss.config.mjs', 'tailwind.config.ts',
-  'middleware.ts', 'instrumentation.ts', 'ecosystem.config.js',
-  '.env', '.env.example'
+  'middleware.ts', 'instrumentation.ts', 'ecosystem.config.js'
 )
+# 升级包不带 .env：会话密钥与站点地址必须沿用服务器现有配置
+if ($Mode -ne 'upgrade') { $singleFiles += @('.env', '.env.example') }
 foreach ($file in $singleFiles) {
   $from = Join-Path $Root $file
   if (Test-Path $from) { Copy-Item $from (Join-Path $staging $file) -Force }
 }
 Write-Ok '配置文件与 .env'
 
-# ── 4. 运行时数据目录 ──────────────────────────────────────
+# 只带加密后的验签公钥：私钥与明文公钥都不进分发产物
+if (Test-Path (Join-Path $Root 'keys\root-public.pem')) {
+  & node (Join-Path $Root 'keys\build-public-bundle.mjs')
+  if ($LASTEXITCODE -ne 0) { Fail '加密公钥生成失败' }
+}
+$bundleDir = Join-Path $Root 'keys\resources'
+if (Test-Path $bundleDir) {
+  Copy-Tree -Source $bundleDir -Dest (Join-Path $staging 'keys\resources')
+  Write-Ok 'keys/resources（加密验签公钥）'
+} else {
+  Write-Note '缺少 keys/resources：站点将无法验签升级包'
+}
+
+# ── 4. 运行时数据目录（升级包不含数据目录）──────────────────
+if ($Mode -ne 'upgrade') {
 Write-Step '创建运行时数据目录'
 foreach ($dir in @('db', 'uploads', 'emoji-library', 'plugins-db', 'plugins-json', 'upload-chunks', 'cache', 'backups', 'logs')) {
   New-Item -ItemType Directory -Path (Join-Path $staging "data\$dir") -Force | Out-Null
@@ -231,8 +246,10 @@ if (-not $WithDatabase -and $Mode -eq 'prebuilt') {
   Remove-Item $tmpData -Recurse -Force
   Write-Ok 'data/db 已预置空库（迁移已标记，启动时无需建表）'
 }
+}
 
-# ── 5. 规范化环境变量 ──────────────────────────────────────
+# ── 5. 规范化环境变量（升级包沿用服务器现有 .env）──────────
+if ($Mode -ne 'upgrade') {
 Write-Step '规范化发布包 .env'
 $envPath = Join-Path $staging '.env'
 $envText = ''
@@ -264,6 +281,7 @@ if (Test-Path $envPath) {
   Write-Ok 'NEXTAUTH_URL=http://localhost:3000，NEXTAUTH_SECRET / AUTH_SECRET 留空（服务器首次启动自动生成并写回）'
 } else {
   Write-Note '.env 不存在：请确认 DATABASE_URL 指向 data/db/blog.db'
+}
 }
 
 # ── 6. 启动脚本 ────────────────────────────────────────────
@@ -329,11 +347,23 @@ echo "[boot] 校验数据库结构"
 node scripts/verify-databases.js || die "数据库校验未通过，见上方缺表清单"
 
 echo "[boot] 启动 Next.js：0.0.0.0:$PORT"
-exec node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
+# 守护循环：站内升级后写入 data/.restart-requested 并退出进程，检测到标记就自动重新启动
+while :; do
+  rm -f data/.restart-requested
+  node node_modules/next/dist/bin/next start -p "$PORT" -H 0.0.0.0
+  status=$?
+  if [ -f data/.restart-requested ]; then
+    echo "[boot] 检测到升级重启请求，重新加载服务"
+    continue
+  fi
+  echo "[boot] 进程退出，状态码 $status"
+  exit $status
+done
 '@
 Write-LfFile -Path (Join-Path $staging 'boot.sh') -Content $bootScript
 Write-Ok 'boot.sh'
 
+if ($Mode -ne 'upgrade') {
 $readme = @'
 RainyNest 1Panel 部署包
 ==================================================
@@ -387,6 +417,43 @@ RainyNest 1Panel 部署包
 '@
 Write-LfFile -Path (Join-Path $staging 'README-1PANEL.txt') -Content $readme
 Write-Ok 'README-1PANEL.txt'
+}
+
+# ── 6.2 升级包清单与签名 ───────────────────────────────────
+if ($Mode -eq 'upgrade') {
+  Write-Step '生成升级清单并用私钥签名'
+  $privateKey = Join-Path $Root 'keys\root-private.pem'
+  if (-not (Test-Path $privateKey)) { Fail '缺少 keys/root-private.pem：升级包必须在持有私钥的打包机上生成' }
+  if (-not (Test-Path (Join-Path $staging '.next\BUILD_ID'))) { Fail '升级包缺少 .next\BUILD_ID，无法生成清单' }
+
+  $buildId = (Get-Content (Join-Path $staging '.next\BUILD_ID') -Raw).Trim()
+  $prefixLength = $staging.Length + 1
+  $hashLines = @(foreach ($f in (Get-ChildItem $staging -Recurse -File | Sort-Object FullName)) {
+    $rel = $f.FullName.Substring($prefixLength).Replace('\', '/')
+    $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLower()
+    "$rel|$h"
+  })
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $contentHash = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($hashLines -join "`n"))) | ForEach-Object { $_.ToString('x2') })
+  $createdAt = (Get-Date).ToString('o')
+  $manifest = [ordered]@{
+    version     = $version
+    buildId     = $buildId
+    createdAt   = $createdAt
+    contentHash = $contentHash
+    signature   = ''
+    algorithm   = 'ed25519'
+    fileCount   = $hashLines.Count
+    generator   = 'package-1panel.ps1'
+  }
+  $manifestPath = Join-Path $staging 'upgrade-manifest.json'
+  [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+
+  # 私钥只在本机，调用 keys/sign-upgrade.mjs 完成 Ed25519 签名并回填
+  & node (Join-Path $Root 'keys\sign-upgrade.mjs') $manifestPath
+  if ($LASTEXITCODE -ne 0) { Fail '升级清单签名失败' }
+  Write-Ok "已签名 v$version / $($hashLines.Count) 个文件（Ed25519）"
+}
 
 # ── 7. 空目录占位 ──────────────────────────────────────────
 Write-Step '为空目录补 .bak 占位'
@@ -450,6 +517,12 @@ if (-not $KeepStaging) { Remove-Item $staging -Recurse -Force }
 Write-Host "`n打包完成" -ForegroundColor Green
 Write-Host "  文件  $(Join-Path $OutDir $zipName)" -ForegroundColor White
 Write-Host "  大小  $zipMb MB" -ForegroundColor White
+if ($Mode -eq 'upgrade') {
+  Write-Host "`n升级包用法" -ForegroundColor Cyan
+  Write-Host "  1) 登录站点后台 -> 系统 -> RainyNest -> 版本管理器" -ForegroundColor Gray
+  Write-Host "  2) 点「上传升级包」，选择本文件（已用本机私钥签名，站点仅用公钥验签）" -ForegroundColor Gray
+  Write-Host "  3) 升级完成后点「立即重启」，boot.sh 守护循环会自动重新拉起服务" -ForegroundColor Gray
+} else {
 Write-Host "`n1Panel / 宝塔 导入步骤" -ForegroundColor Cyan
 Write-Host "  1) 网站 -> Node 项目 -> 创建，上传该 zip，运行目录为解压目录" -ForegroundColor Gray
 Write-Host "  2) Node 版本 20.x，端口 3000" -ForegroundColor Gray
@@ -458,3 +531,4 @@ Write-Host "  4) 启动命令：bash boot.sh" -ForegroundColor Gray
 Write-Host "  5) 反向代理到 http://127.0.0.1:3000" -ForegroundColor Gray
 Write-Host "`n首次访问站点会自动进入安装向导，按步骤设置站点信息与管理员账号" -ForegroundColor Yellow
 Write-Host "用域名访问时记得把 .env 里的 NEXTAUTH_URL 改成你的域名，否则登录会跳回 localhost" -ForegroundColor Yellow
+}

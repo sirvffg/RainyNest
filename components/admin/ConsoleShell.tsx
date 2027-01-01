@@ -130,6 +130,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
           { href: '/console/tools/notify-logs', title: '通知记录', icon: Mail },
         ],
       },
+      // 独立入口：与「更多」平级，排在它下方
+      { href: '/console/system/about', title: 'RainyNest', icon: CloudRain },
     ],
   },
   {

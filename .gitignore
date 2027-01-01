@@ -32,6 +32,9 @@ public/monaco/
 .env.local
 .env*.local
 
+# 密钥目录：私钥、明文公钥、加密公钥包与签名脚本都只留在打包机
+/keys/
+
 # npm publish token
 .npm-publish.npmrc
 

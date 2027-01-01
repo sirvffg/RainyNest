@@ -217,6 +217,8 @@ export const DEFAULT_SITE_SETTING: SiteSetting = {
   analyticsBusyPvThreshold: 50,
   allowThemeGitInstall: true,
   extDevToken: null,
+  versionSeal: null,
+  upgradeKey: null,
   oauthGithubId: null,
   oauthGithubSecret: null,
   oauthGoogleId: null,

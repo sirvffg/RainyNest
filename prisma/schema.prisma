@@ -1070,6 +1070,10 @@ model SiteSetting {
   // 扩展开发令牌：CLI `ext dev` 热更新鉴权用（后台「设置 → 站点 → 运维」配置）
   extDevToken String?
 
+  // 版本管理器：加密后的版本封印记录，以及升级包签名密钥
+  versionSeal String?
+  upgradeKey  String?
+
   // OAuth2 / LDAP（留空即关闭对应登录方式）
   oauthGithubId      String?
   oauthGithubSecret  String?
