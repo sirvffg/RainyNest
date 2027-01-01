@@ -20,10 +20,10 @@ import {
 
 export const config = {
   runtime: 'nodejs',
-  // 上传接口不经过中间件：Next 对经过 middleware 的请求体有 10MB 代理上限
-  // （experimental.proxyClientMaxBodySize 默认值），超过后 multipart 解析失败，
+  // 上传接口不经过中间件：Next 对经过 middleware 的请求体默认只保留前 10MB
+  // （experimental.middlewareClientMaxBodySize），超出部分被丢弃且不报错，
   // 表现为「请求必须是 multipart/form-data」，导致 32MB 分片与 50MB 单文件上限形同虚设。
-  // 站内升级包同样远超 10MB，穿过中间件会直接连接中断（浏览器只看得到 Failed to fetch）。
+  // 站内升级包同样远超 10MB，穿过中间件会被截断，浏览器只看得到 Failed to fetch。
   // 这三个接口都在路由内部自行校验权限（photo:upload / 评论配置 / settings:update）。
   matcher: ['/((?!api/upload|api/comments/upload|api/console/system/upgrade).*)'],
 };

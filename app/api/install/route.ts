@@ -36,6 +36,8 @@ const bodySchema = z.object({
     title: z.string().trim().min(1, '请填写站点名称').max(100, '站点名称最多 100 字'),
     url: z.string().trim().url('站点地址需要是完整地址，例如 https://example.com').max(500),
     description: z.string().trim().max(500, '站点描述最多 500 字').optional().nullable(),
+    // true（默认）：不写 NEXTAUTH_URL，按请求 Host 自动判断；false：把站点地址固定进去
+    autoOrigin: z.boolean().optional(),
   }),
   admin: z.object({
     username: z
@@ -82,6 +84,7 @@ export async function POST(req: NextRequest) {
         title: parsed.data.site.title,
         url: parsed.data.site.url.replace(/\/+$/, ''),
         description: parsed.data.site.description ?? null,
+        autoOrigin: parsed.data.site.autoOrigin !== false,
       },
       admin: {
         username: parsed.data.admin.username,

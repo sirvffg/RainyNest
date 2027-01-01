@@ -1,4 +1,6 @@
 // lib/install/service.ts — 安装流程：一个事务写完基础数据，失败整体回滚
+import fs from 'node:fs';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { db } from '@/lib/prisma';
 import { clearSiteSettingCache } from '@/lib/site';
@@ -8,9 +10,31 @@ import { seedBaseData } from './seed';
 import { sealCurrentVersion } from '@/lib/version';
 
 export interface InstallInput {
-  site: { title: string; url: string; description?: string | null };
+  site: { title: string; url: string; description?: string | null; autoOrigin?: boolean };
   admin: { username: string; email: string; displayName?: string | null; password: string };
   withDemo: boolean;
+}
+
+/**
+ * 按安装选项调整 .env 的 NEXTAUTH_URL
+ * autoOrigin = true：删除该行，Auth.js 按请求 Host 自动判断（IP、域名都能访问）
+ * autoOrigin = false：把站点地址写入该行，固定对外地址（需重启进程生效）
+ */
+function syncNextAuthUrl(siteUrl: string, autoOrigin: boolean) {
+  const envPath = path.join(process.cwd(), '.env');
+  if (!fs.existsSync(envPath)) return;
+  let text = fs.readFileSync(envPath, 'utf8');
+  text = text.replace(/^[ \t]*NEXTAUTH_URL[ \t]*=.*(?:\r?\n)?/gm, '');
+  if (!autoOrigin) {
+    const fixed = `NEXTAUTH_URL="${siteUrl}"\n`;
+    if (/^[ \t]*AUTH_TRUST_HOST[ \t]*=/m.test(text)) {
+      text = text.replace(/^([ \t]*AUTH_TRUST_HOST[ \t]*=)/m, `${fixed}$1`);
+    } else {
+      if (text && !text.endsWith('\n')) text += '\n';
+      text += `${fixed}AUTH_TRUST_HOST="true"\n`;
+    }
+  }
+  fs.writeFileSync(envPath, text);
 }
 
 export class InstallError extends Error {
@@ -60,6 +84,13 @@ export async function runInstall(input: InstallInput): Promise<void> {
   writeInstallMarker({ admin: input.admin.username, siteUrl: input.site.url });
   clearSiteSettingCache();
   clearThemeCache();
+
+  // .env 里的登录跳转地址跟随安装选项，写失败不影响安装结果
+  try {
+    syncNextAuthUrl(input.site.url, input.site.autoOrigin !== false);
+  } catch (err) {
+    console.error('[Install] .env 更新失败（可在服务器手动调整 NEXTAUTH_URL）:', err);
+  }
 
   // 安装完成即对齐版本封印，之后升级与重新构建也会自动对齐，不需要人工点
   try {

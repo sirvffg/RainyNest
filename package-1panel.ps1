@@ -9,8 +9,10 @@
   二进制，Windows 版到 Linux 必崩），由服务器端 npm install 时按平台自行安装。
 
 .PARAMETER Mode
-  prebuilt（默认）: 包含 .next 构建产物，服务器装完依赖即可启动
+  release  （推荐）: 一次产出完整安装包与站内升级包，两者共用同一份构建
+  prebuilt（默认）: 包含 .next 构建产物，服务器装完依赖即可启动（新站安装用）
   source          : 只打源码，服务器首次启动时执行 npm run build
+  upgrade         : 站内升级包，不含 .env / data / README，带签名清单
 
 .PARAMETER ForceInstall
   强制重跑 npm ci（默认 node_modules 已存在就跳过）
@@ -27,13 +29,15 @@
 .EXAMPLE
   .\package-1panel.ps1
 .EXAMPLE
+  .\package-1panel.ps1 -Mode release
+.EXAMPLE
   .\package-1panel.ps1 -Mode source
 .EXAMPLE
   .\package-1panel.ps1 -WithDatabase -ForceInstall
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('prebuilt', 'source', 'upgrade')]
+  [ValidateSet('release', 'prebuilt', 'source', 'upgrade')]
   [string]$Mode = 'prebuilt',
 
   [switch]$ForceInstall,
@@ -47,6 +51,29 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 Set-Location $Root
+
+# ── release：一次产出完整安装包 + 站内升级包（同一份构建，版本号一致）───────
+# 完整包给新站安装（含 .env 模板、data 目录骨架、预置空库）
+# 升级包给老站上传（不含 .env / data / README，带签名清单）
+if ($Mode -eq 'release') {
+  $self = $PSCommandPath
+  $shared = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $self, '-OutDir', $OutDir)
+  if ($ForceInstall) { $shared += '-ForceInstall' }
+  if ($WithDatabase) { $shared += '-WithDatabase' }
+  if ($KeepStaging) { $shared += '-KeepStaging' }
+
+  $first = $shared + @('-Mode', 'prebuilt')
+  if ($SkipBuild) { $first += '-SkipBuild' }
+  & powershell @first
+  if ($LASTEXITCODE -ne 0) { Write-Host "`n[失败] 完整安装包生成失败" -ForegroundColor Red; exit 1 }
+
+  # 复用刚构建好的 .next，避免二次构建
+  & powershell @shared -Mode upgrade -SkipBuild
+  if ($LASTEXITCODE -ne 0) { Write-Host "`n[失败] 升级包生成失败" -ForegroundColor Red; exit 1 }
+
+  Write-Host "`n完整安装包与站内升级包均已生成，位于 $(Join-Path $Root $OutDir)" -ForegroundColor Green
+  exit 0
+}
 
 # 控制台按 UTF-8 输出，避免 npm / node 的中文日志乱码
 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -271,18 +298,46 @@ function Set-DotEnvValue {
   return $Text + $line + "`n"
 }
 
-# 源 .env 里那行「不固定 NEXTAUTH_URL」的注释说明在部署环境里是矛盾的，一并去掉
-$envText = [regex]::Replace($envText, '(?m)^[ \t]*#.*NEXTAUTH_URL.*(?:\r?\n)?', '')
+# NEXTAUTH_URL 不写死：Auth.js 在 trustHost 下按请求 Host 判断，
+# 写死 localhost 会让后台未登录访问被跳到 localhost:3000/signin，IP 与域名都不通
+# 只删启用的赋值行，注释掉的示例行保留，方便部署后照着改
+$envText = [regex]::Replace($envText, '(?m)^[ \t]*NEXTAUTH_URL[ \t]*=.*(?:\r?\n)?', '')
 # 扩展开发令牌已迁到后台「设置 → 站点 → 运维」，部署包里不再带环境变量
 $envText = [regex]::Replace($envText, '(?m)^[ \t]*EXT_DEV_TOKEN[ \t]*=.*(?:\r?\n)?', '')
-
-# NEXTAUTH_URL 固定本机 3000，不沿用开发机域名；两个会话密钥留空，交给 boot.sh 首次启动生成
-$envText = Set-DotEnvValue -Text $envText -Key 'NEXTAUTH_URL' -Value 'http://localhost:3000'
+$envText = Set-DotEnvValue -Text $envText -Key 'AUTH_TRUST_HOST' -Value 'true'
+# 两个会话密钥留空，交给 boot.sh 首次启动生成
 $envText = Set-DotEnvValue -Text $envText -Key 'NEXTAUTH_SECRET' -Value ''
 $envText = Set-DotEnvValue -Text $envText -Key 'AUTH_SECRET' -Value ''
+
+# 兜底：部署后看到的 .env 每条配置上方都要有说明，源文件里缺注释的键在这里补齐
+$envComments = [ordered]@{
+  'DATABASE_URL'           = '# 主库：文章 页面 评论 用户 附件等业务数据；相对路径基于 prisma/ 目录解析'
+  'ANALYTICS_DATABASE_URL' = '# 统计库：PV 在线人数 登录日志 聚合结果；与主库分离，损坏时可直接删除重建'
+  'RN_SCHEDULER_MODE'      = '# 定时任务归属：inline=Web 进程执行 external=独立 worker off=全部关闭'
+  'RN_DATA_DIR'            = '# 数据根目录：默认 <项目根>/data，自定义时同步修改上面两个 DATABASE_URL'
+  'BACKUP_DIR'             = '# 备份输出目录：建议指向与数据根不同的磁盘'
+  'NEXTAUTH_SECRET'        = '# 会话密钥（v4 名称）：与 AUTH_SECRET 必须一致，换掉等于全站强制登出'
+  'AUTH_SECRET'            = '# 同上同一把钥匙（v5 名称 AUTH_SECRET）：两行值必须完全一致'
+  'AUTH_TRUST_HOST'        = '# 信任请求头里的 Host 推断站点地址：反代与多域名部署必须为 true'
+}
+$envOut = New-Object System.Collections.Generic.List[string]
+foreach ($line in ($envText -split "`n")) {
+  if ($line.TrimStart() -match '^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=') {
+    $key = $Matches[1]
+    if ($envComments.Contains($key)) {
+      $prev = ''
+      if ($envOut.Count -gt 0) { $prev = $envOut[$envOut.Count - 1].TrimStart() }
+      # 上一行已经是注释就不重复插入
+      if (-not $prev.StartsWith('#')) { $envOut.Add($envComments[$key]) }
+    }
+  }
+  $envOut.Add($line)
+}
+$envText = $envOut -join "`n"
+
 [System.IO.File]::WriteAllText($envPath, $envText, (New-Object System.Text.UTF8Encoding($false)))
 if (Test-Path $envPath) {
-  Write-Ok 'NEXTAUTH_URL=http://localhost:3000，NEXTAUTH_SECRET / AUTH_SECRET 留空（服务器首次启动自动生成并写回）'
+  Write-Ok 'NEXTAUTH_URL 已移除（按请求 Host 自适应），AUTH_TRUST_HOST=true，两个会话密钥留空（服务器首次启动自动生成并写回）'
 } else {
   Write-Note '.env 不存在：请确认 DATABASE_URL 指向 data/db/blog.db'
 }
@@ -408,18 +463,22 @@ RainyNest 1Panel 部署包
 
 首次访问会进入安装向导
   访问站点根地址会自动跳到 /install，按四步完成：环境自检 -> 站点信息 -> 管理员账号 -> 完成
+  站点信息里的「自动识别访问地址」默认开启：.env 不写 NEXTAUTH_URL，IP 与域名都能登录
+  关掉它则把填写的站点地址固定进 NEXTAUTH_URL，只有该地址可用，需重启进程生效
   安装成功后写入 data/.installed 标记，之后不再出现向导
   数据库里已有站长用户的站点（例如用 -WithDatabase 迁移过来的）会被直接放行，不弹安装页
   忘记管理员密码时删除 data/.installed 无效，执行 npx tsx prisma/seed.ts 重置为 admin / admin123（npx 会自动下载 tsx）
 
 上线后必须处理
   1. 建议在后台改一次管理员密码
-  2. 用域名访问时把 .env 里的 NEXTAUTH_URL 改成 https://你的域名，或直接删掉这一行
-     （AUTH_TRUST_HOST=true 会按请求的 Host 自动判断）。保持 http://localhost:3000
-     的话登录成功会跳转到 localhost，域名访问会失败
+  2. 登录地址按请求的 Host 自动判断（AUTH_TRUST_HOST=true），IP、域名都能直接访问
+     包内已不再写 NEXTAUTH_URL；若必须固定对外地址，再在 .env 手动加 NEXTAUTH_URL=https://你的域名
   3. data/ 目录不要暴露到 Web 根目录，只有 public 下的内容对外
   4. 备份时只需打包 data/ 目录
   5. 多台服务器不要共用同一份 .env（会话密钥必须各不相同）
+  6. 站内上传升级包前，把站点 nginx 的 client_max_body_size 调到 200m 以上
+     宝塔默认 50m，近百 MB 的升级包会在 nginx 层被拒（浏览器显示 Failed to fetch）
+     命令：awk 'BEGIN{d=0} /listen[ \t]+3000;/{ if(!d){ print "    client_max_body_size 200m;"; d=1 } } {print}' 站点conf > 临时 && mv 临时 站点conf && nginx -t && nginx -s reload
 
 常见问题
   上传 zip 提示体积超限：面板设置里调大上传限制，或改用 -Mode source 打源码包
@@ -541,5 +600,5 @@ Write-Host "  3) 安装依赖：npm install" -ForegroundColor Gray
 Write-Host "  4) 启动命令：bash boot.sh" -ForegroundColor Gray
 Write-Host "  5) 反向代理到 http://127.0.0.1:3000" -ForegroundColor Gray
 Write-Host "`n首次访问站点会自动进入安装向导，按步骤设置站点信息与管理员账号" -ForegroundColor Yellow
-Write-Host "用域名访问时记得把 .env 里的 NEXTAUTH_URL 改成你的域名，否则登录会跳回 localhost" -ForegroundColor Yellow
+Write-Host "登录地址按请求 Host 自动判断，IP 与域名都能访问；反向代理需透传 Host 头" -ForegroundColor Yellow
 }

@@ -45,6 +45,8 @@ export default function InstallWizard({
   const [siteTitle, setSiteTitle] = useState(defaults.siteTitle);
   const [siteUrl, setSiteUrl] = useState(defaults.siteUrl);
   const [siteDescription, setSiteDescription] = useState(defaults.siteDescription);
+  // 默认自动识别：.env 不写 NEXTAUTH_URL，按请求 Host 判断，换域名/IP 不用改配置
+  const [autoOrigin, setAutoOrigin] = useState(true);
   const [username, setUsername] = useState('admin');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -91,7 +93,12 @@ export default function InstallWizard({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          site: { title: siteTitle.trim(), url: siteUrl.trim(), description: siteDescription.trim() || null },
+          site: {
+            title: siteTitle.trim(),
+            url: siteUrl.trim(),
+            description: siteDescription.trim() || null,
+            autoOrigin,
+          },
           admin: {
             username: username.trim(),
             email: email.trim(),
@@ -239,6 +246,17 @@ export default function InstallWizard({
                 onChange={(e) => setSiteDescription(e.target.value)}
               />
             </div>
+            <div className="flex items-start justify-between gap-4 rounded-lg border border-line px-4 py-3 transition-colors duration-300 hover:border-primary/30">
+              <div className="min-w-0">
+                <p className="text-sm">自动识别访问地址</p>
+                <p className="mt-0.5 text-xs text-fg-muted">
+                  {autoOrigin
+                    ? '开启后 .env 不写 NEXTAUTH_URL 按访问的域名自动判断 IP 与域名都能进 换域名无需改配置'
+                    : '关闭后把上方站点地址固定写入 .env 的 NEXTAUTH_URL 只有该地址能登录 重启进程后生效'}
+                </p>
+              </div>
+              <Toggle checked={autoOrigin} onChange={setAutoOrigin} label="自动识别访问地址" />
+            </div>
           </div>
         )}
 
@@ -314,7 +332,15 @@ export default function InstallWizard({
             <div className="rounded-lg bg-bg-secondary px-4 py-3 text-left text-xs leading-relaxed text-fg-muted">
               <p>站点地址 {siteUrl}</p>
               <p className="mt-1">管理员 {username}</p>
+              <p className="mt-1">
+                登录地址 {autoOrigin ? '按访问的域名自动识别' : `固定为 ${siteUrl}`}
+              </p>
             </div>
+            {!autoOrigin && (
+              <p className="rounded-lg bg-amber-500/10 px-4 py-3 text-left text-xs leading-relaxed text-amber-600">
+                已把 .env 的 NEXTAUTH_URL 固定为上面的地址 重启一次进程后生效
+              </p>
+            )}
           </div>
         )}
 

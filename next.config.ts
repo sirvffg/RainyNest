@@ -31,6 +31,9 @@ const nextConfig: NextConfig = {
       dynamic: 20,
       static: 20,
     },
+    // 经过 middleware 的请求体默认只保留前 10MB（超出部分被丢弃且不报错），
+    // 站内升级包、附件上传动辄上百 MB，必须显式放开
+    middlewareClientMaxBodySize: '300mb',
   },
   // 旧个人页面已迁移到个人中心
   async redirects() {
